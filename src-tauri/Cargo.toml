@@ -24,7 +24,7 @@ todo = "deny"
 [lib]
 name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
-# 同一套源码测试在显式目标中运行，便于单独链接 Windows 原生宿主清单。
+# 同一套源码测试由下方 app_tests 目标统一运行。
 test = false
 
 [[test]]
