@@ -107,6 +107,8 @@ export function checkCommandShapes(rustSource, commandSource, typeSource, names)
     ['RecommendationJob', 'output'], ['LibrarySnapshot', 'input'], ['LibraryDelta', 'input'],
     ['LlmConfigInput', 'input'], ['LlmConfigView', 'output'], ['LocalServerInfo', 'output'],
     ['RuntimeInfo', 'output'],
+    ['ListeningPortraitBasis', 'output'], ['ListeningPortraitDimension', 'output'],
+    ['ListeningPortrait', 'output'], ['ListeningPortraitState', 'output'],
   ];
   for (const [name, direction] of models) {
     const match = new RegExp(`((?:#\\[[^\\]]+\\]\\s*)+)(?:pub(?:\\([^)]*\\))?\\s+)?struct\\s+${name}\\s*\\{`).exec(rustSource);

@@ -2,11 +2,27 @@ use std::sync::Arc;
 
 use crate::app::error::{CommandError, CommandResult};
 use crate::recommendation::{
-    llm::ContextSongSuggestion, LibrarySnapshot, LlmConfigInput, LlmConfigView,
-    LlmProviderTestResult, RecSong, RecommendationEvent, RecommendationFeedback,
-    RecommendationItem, RecommendationJob, RecommendationMaintenanceStats, RecommendationService,
+    llm::ContextSongSuggestion, LibrarySnapshot, ListeningPortrait, ListeningPortraitState,
+    LlmConfigInput, LlmConfigView, LlmProviderTestResult, RecSong, RecommendationEvent,
+    RecommendationFeedback, RecommendationItem, RecommendationJob, RecommendationMaintenanceStats,
+    RecommendationService,
 };
 use tauri::State;
+
+#[tauri::command]
+pub(crate) async fn get_listening_portrait(
+    state: State<'_, Arc<RecommendationService>>,
+) -> CommandResult<ListeningPortraitState> {
+    let service = Arc::clone(state.inner());
+    run_recommendation_blocking(move || service.get_listening_portrait()).await
+}
+
+#[tauri::command]
+pub(crate) async fn generate_listening_portrait(
+    state: State<'_, Arc<RecommendationService>>,
+) -> CommandResult<ListeningPortrait> {
+    state.generate_listening_portrait().await
+}
 
 /// Every recommendation command that touches SQLite must run through this
 /// helper: the global connection mutex is held across synchronous SQL, so the

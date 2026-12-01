@@ -1,8 +1,8 @@
 import { useId, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { BoxesIcon, DownloadIcon, HeartIcon, HomeIcon, InfoIcon, LibraryIcon, SearchIcon,
+import { BoxesIcon, HomeIcon, InfoIcon, LibraryIcon, SearchIcon,
   SettingsIcon, SidebarCollapseIcon, SidebarExpandIcon } from '../../core/components/Icons';
-import { CircleUserRound, Laptop, Moon, Sun } from 'lucide-react';
+import { BookHeart, CircleUserRound, FolderDown, Laptop, Moon, Sun, TextSearch } from 'lucide-react';
 import { useTheme } from '../../core/contexts/ThemeContext';
 import { getCurrentWindow, isTauri } from '../../core/ipc';
 import type { DesktopView } from '../types';
@@ -12,9 +12,9 @@ import Tooltip from './Tooltip';
 const navItems: { view: DesktopView; label: string; icon: React.ReactNode }[] = [
   { view: 'home', label: '首页', icon: <HomeIcon size={17} /> },
   { view: 'search', label: '搜索', icon: <SearchIcon size={17} /> },
-  { view: 'favorites', label: '收藏', icon: <HeartIcon size={17} /> },
+  { view: 'favorites', label: '收藏', icon: <BookHeart size={17} /> },
   { view: 'playlists', label: '歌单', icon: <LibraryIcon size={17} /> },
-  { view: 'downloads', label: '下载', icon: <DownloadIcon size={17} /> },
+  { view: 'downloads', label: '下载', icon: <FolderDown size={17} /> },
   { view: 'sources', label: '音源', icon: <BoxesIcon size={17} /> },
   { view: 'accounts', label: '账号', icon: <CircleUserRound size={17} /> },
   { view: 'settings', label: '设置', icon: <SettingsIcon size={17} /> },
@@ -75,7 +75,7 @@ export function WindowBar({ view, commandQuery, onCommandQueryChange, onCommandS
       <div className="window-bar-search-zone" data-tauri-drag-region>
         {view !== 'search' && (
           <form className="command-search" onSubmit={onCommandSearch}>
-            <SearchIcon size={15} />
+            <TextSearch size={15} />
             <input aria-label="搜索音乐" value={commandQuery}
               onChange={(event) => onCommandQueryChange(event.target.value)} placeholder="搜索歌曲、歌手或专辑" />
           </form>
@@ -127,7 +127,7 @@ export function DesktopSidebar({ view, collapsed, onToggle, onViewChange }: Side
               {group.items.map((item) => (
                 <Tooltip key={item.view} label={item.label}>
                   <MotionChoice selected={view === item.view} indicatorId={indicatorId}
-                    className="nav-button" aria-pressed={undefined}
+                    className="nav-button" aria-label={item.label} aria-pressed={undefined}
                     aria-current={view === item.view ? 'page' : undefined}
                     onClick={() => onViewChange(item.view)}>
                     {item.icon}<span>{item.label}</span>

@@ -115,12 +115,14 @@
   max-width: 90%;
   color: var(--text);
   font-size: 13px;
+  line-height: 16px;
   font-weight: 600;
 }
 .transport-mini-lyric .transport-mini-lyric-sub {
   max-width: 90%;
-  margin-top: 2px;
+  margin-top: 0;
   font-size: 11px;
+  line-height: 12px;
   font-style: normal;
   opacity: .65;
 }

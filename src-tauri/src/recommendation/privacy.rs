@@ -8,7 +8,26 @@ use serde_json::{json, Value};
 use super::{
     catalog,
     model::{ProfileToken, RecSong, RecentEventSummary, RecommendationItem},
+    portrait::evidence::PortraitEvidence,
 };
+
+/// Portraits use bounded music metadata. Behaviour is omitted unless the
+/// existing recent-event upload preference is explicitly enabled.
+pub fn redact_portrait_evidence(evidence: &PortraitEvidence) -> Value {
+    let mut value = json!({
+        "track_count": evidence.basis.track_count,
+        "library_track_count": evidence.basis.library_track_count,
+        "artist_credit_count": evidence.basis.artist_count,
+        "sample_limit": 24,
+        "tracks": evidence.tracks,
+    });
+    if evidence.basis.includes_recent_plays {
+        value["recent_play_count"] = json!(evidence.basis.recent_play_count);
+        value["recent_track_count"] = json!(evidence.basis.recent_track_count);
+        value["recent_window_days"] = json!(30);
+    }
+    value
+}
 
 pub fn sanitize_base_url(input: &str) -> String {
     input.trim().trim_end_matches('/').to_string()

@@ -19,7 +19,7 @@ import {
   usePlayerQueueState,
   usePlayerSettings,
 } from '../../core/contexts/PlayerContext';
-import { Sparkles } from 'lucide-react';
+import { Radio } from 'lucide-react';
 import AudioVisualizer from '../../core/components/AudioVisualizer';
 import type { AudioQuality } from '../../core/types';
 import CoverArt from './CoverArt';
@@ -157,7 +157,7 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
               {loadingSimilar ? (
                 <span className="ai-radar-btn-pending">…</span>
               ) : (
-                <Sparkles size={11} />
+                <Radio size={14} aria-hidden="true" />
               )}
             </button>
           </Tooltip>

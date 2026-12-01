@@ -42,6 +42,12 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('首页榜单与操作', () => {
+  it('未配置画像的入口导航到 AI 设置', async () => {
+    renderHome();
+    fireEvent.click(await screen.findByRole('button', { name: '配置 AI' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('settings');
+  });
+
   it('榜单缓存复用，播放使用当前列表，收藏及撤销保留真实曲库状态', async () => {
     const view = renderHome(); await ready();
     expect(screen.getByText('我的歌单').nextElementSibling?.textContent).toBe('0');

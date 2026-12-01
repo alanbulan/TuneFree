@@ -14,6 +14,8 @@ import type {
   DownloadedFileResult,
   DownloadMetadataInput,
   LibrarySnapshot,
+  ListeningPortrait,
+  ListeningPortraitState,
   LlmConfigInput,
   LlmConfigView,
   LlmProviderTestResult,
@@ -66,6 +68,8 @@ export interface CommandMap {
     args: { event: RecommendationEvent };
     result: void;
   };
+  get_listening_portrait: { args: void; result: ListeningPortraitState };
+  generate_listening_portrait: { args: void; result: ListeningPortrait };
   sync_recommendation_library: {
     args: { snapshot: LibrarySnapshot };
     result: boolean;

@@ -1,15 +1,15 @@
 import { useId, useMemo, useRef, useSyncExternalStore } from 'react';
-import { ArrowRight, BrainCircuit, LoaderCircle, Sparkles } from 'lucide-react';
-import { PlayIcon } from '../../../core/components/Icons';
+import { ArrowRight, BrainCircuit, ListStart, LoaderCircle, MessageCircleHeart, ScanSearch } from 'lucide-react';
 import { subscribeMusicSources } from '../../../core/services/sources/manager';
 import { getSourceGeneration, topListPlatforms } from '../../../core/services/sources/registry';
 import type { Song } from '../../../core/types';
 import { getMusicSourceLabel } from '../../../core/utils/musicSource';
 import MotionChoice from '../../components/MotionChoice';
 import Tooltip from '../../components/Tooltip';
+import ListeningPortraitCard from './ListeningPortraitCard';
 
 export function HomeHero({
-  greeting, favoritesCount, playlistsCount, firstSong, selectionName, onPlay,
+  greeting, favoritesCount, playlistsCount, firstSong, selectionName, onPlay, onOpenSettings,
 }: {
   greeting: string;
   favoritesCount: number;
@@ -17,6 +17,7 @@ export function HomeHero({
   firstSong?: Song;
   selectionName: string;
   onPlay: (song: Song) => void;
+  onOpenSettings: () => void;
 }) {
   return (
     <section className="hero-grid">
@@ -28,11 +29,12 @@ export function HomeHero({
           <Tooltip label={`播放 ${selectionName || '当前歌单'}`}>
             <button type="button" className="primary-button hero-play"
               onClick={() => onPlay(firstSong)}>
-              <PlayIcon size={15} /> 播放当前歌单
+              <ListStart size={15} aria-hidden="true" /> 播放当前歌单
             </button>
           </Tooltip>
         )}
       </div>
+      <ListeningPortraitCard onOpenSettings={onOpenSettings} />
       <dl className="stat-card home-library-stats" aria-label="我的音乐库">
         <div><dt>收藏歌曲</dt><dd>{favoritesCount}</dd></div>
         <div><dt>我的歌单</dt><dd>{playlistsCount}</dd></div>
@@ -68,7 +70,7 @@ export function HomeSourceTabs({ activeSource, onChange }: { activeSource: strin
             className={`source-chip${source.key === 'recommendation' ? ' source-chip-divider' : ''}`}
             onClick={() => onChange(source.key)}>
             {source.key === 'recommendation' && <BrainCircuit size={14} />}
-            {source.key === 'embeat' && <Sparkles size={14} />}
+            {source.key === 'embeat' && <ScanSearch size={14} aria-hidden="true" />}
             <span>{source.label}</span>
           </MotionChoice>
         ))}
@@ -97,7 +99,7 @@ export function ContextSearchPanel({
     <section className="context-search-panel" aria-labelledby="context-search-title">
       <div className="context-search-head">
         <div className="context-heading">
-          <span className="context-heading-icon" aria-hidden="true"><Sparkles size={21} /></span>
+          <span className="context-heading-icon" aria-hidden="true"><MessageCircleHeart size={21} /></span>
           <div>
             <h3 id="context-search-title">这一刻，想听什么？</h3>
             <p>一种心情、一个场景，让音乐跟上你的此刻。</p>

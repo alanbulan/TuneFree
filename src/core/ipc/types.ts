@@ -135,6 +135,40 @@ export interface ThemeChangedPayload {
 // 推荐
 // ==============================
 
+export interface ListeningPortraitBasis {
+  trackCount: number;
+  libraryTrackCount: number;
+  artistCount: number;
+  recentPlayCount: number | null;
+  recentTrackCount: number | null;
+  includesRecentPlays: boolean;
+}
+
+export interface ListeningPortraitDimension {
+  key: string;
+  score: number;
+  reason: string;
+  evidenceSongs: string[];
+}
+
+export interface ListeningPortrait {
+  personality: string;
+  tagline: string;
+  summary: string;
+  tags: string[];
+  dimensions: ListeningPortraitDimension[];
+  generatedAt: number;
+  model: string;
+  basis: ListeningPortraitBasis;
+}
+
+export interface ListeningPortraitState {
+  status: string;
+  sampleTracks: number;
+  includesRecentPlays: boolean;
+  portrait: ListeningPortrait | null;
+}
+
 export interface RecommendationEvent {
   eventType: string;
   sessionId?: string;

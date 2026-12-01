@@ -8,6 +8,7 @@ pub mod llm;
 pub mod llm_config;
 pub mod migration;
 pub mod model;
+pub mod portrait;
 pub mod privacy;
 pub mod profile;
 pub mod prompt;

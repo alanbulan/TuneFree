@@ -20,7 +20,7 @@
   height: 100%;
   display: grid;
   grid-template-columns: 216px minmax(0, 1fr);
-  grid-template-rows: 54px minmax(0, 1fr) auto;
+  grid-template-rows: 54px minmax(0, 1fr) 96px;
   overflow: hidden;
   background: var(--ios-bg);
   transition: grid-template-columns .28s cubic-bezier(.2,.8,.2,1);
@@ -117,6 +117,7 @@
   grid-row: 2 / 3;
   position: relative;
   z-index: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -126,10 +127,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.sidebar-topline { display: flex; align-items: center; justify-content: space-between; min-height: 34px; margin-bottom: 26px; padding-left: 10px; }
-.sidebar-navigation { display: grid; gap: 24px; width: 100%; }
+.sidebar-topline { display: flex; align-items: center; justify-content: space-between; min-height: 34px; margin-bottom: 26px; }
+.sidebar-navigation { display: flex; flex-direction: column; gap: 24px; width: 100%; flex: 0 0 auto; }
 .sidebar-nav-section { min-width: 0; }
-.sidebar-nav-section .sidebar-section-title { margin: 0 10px 8px; }
+.sidebar-nav-section .sidebar-section-title { margin: 0 10px 8px; overflow: hidden; white-space: nowrap; }
 .nav-group-secondary { padding-top: 18px; border-top: 1px solid var(--line); }
 .sidebar-toggle {
   width: 34px;
@@ -146,7 +147,7 @@
 }
 .sidebar-toggle:hover { color: var(--text); background: var(--surface-hover); }
 .sidebar-toggle svg { display: block; }
-.sidebar-title { overflow: hidden; color: var(--text-soft); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.sidebar-title { min-width: 0; text-indent: 10px; overflow: hidden; color: var(--text-soft); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .sidebar-settings { margin-top: auto; }
 .sidebar-section-title,
 .eyebrow {
@@ -156,7 +157,8 @@
   font-weight: 600;
   letter-spacing: .04em;
 }
-.nav-group, .playlist-stack { display: grid; gap: 4px; }
+.nav-group { display: flex; flex-direction: column; gap: 4px; }
+.playlist-stack { display: grid; gap: 4px; }
 .nav-button,
 .playlist-pill,
 .source-chip,
@@ -186,6 +188,9 @@
   font-weight: 500;
   overflow: hidden;
 }
+/* 收展过程中保持单行和固定高度，避免中间宽度撑高导航项。 */
+.nav-button { flex: 0 0 auto; height: 42px; white-space: nowrap; }
+.nav-button > svg { flex-shrink: 0; }
 .nav-button > *,
 .playlist-pill > * { position: relative; z-index: 1; }
 .nav-button:hover,
@@ -198,9 +203,9 @@
 .nav-button.active { color: var(--accent); background: rgba(var(--accent-rgb),.08); font-weight: 650; }
 .playlist-pill span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .playlist-stack { max-height: 230px; overflow: auto; padding-right: 2px; }
-.sidebar-collapsed .sidebar { align-items: center; padding: 16px 10px; }
+.sidebar-collapsed .sidebar { align-items: center; padding: 16px 8px; }
 .sidebar-collapsed .sidebar-topline { justify-content: center; width: 100%; margin-bottom: 26px; padding: 0; }
-.sidebar-collapsed .nav-group { justify-items: center; gap: 6px; }
+.sidebar-collapsed .nav-group { align-items: center; gap: 6px; }
 .sidebar-collapsed .sidebar-title,
 .sidebar-collapsed .sidebar-section-title,
 .sidebar-collapsed .nav-button span:not(.selection-indicator),
@@ -253,13 +258,18 @@
   align-items: center;
   gap: 18px;
   min-height: 96px;
-  padding: 12px 22px 14px;
+  padding: 4px 22px;
   border: 0;
   background: transparent;
   z-index: 3;
   outline: none;
 }
 .mini-player { cursor: default; }
+/* 三行合计 88px，加上下内边距后保持 96px；歌词切换、翻译和空状态都不撑高底栏。 */
+.mini-player .transport-center { grid-template-rows: 28px 40px 20px; gap: 0; }
+.mini-player .transport-mini-lyric { grid-row: 1; min-height: 0; height: 28px; }
+.mini-player .transport-controls { grid-row: 2; }
+.mini-player .progress-row { grid-row: 3; margin-top: 0; }
 .mini-player > *:not(.transport-wave-bg) { position: relative; z-index: 1; }
 .mini-player-summary {
   width: 100%;
