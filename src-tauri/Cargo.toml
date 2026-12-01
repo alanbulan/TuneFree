@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "1.1.47"
+version = "1.1.48"
 description = "TuneFree Desktop - Modern desktop music player"
 authors = ["AlanBulan"]
 license = "MIT"
@@ -32,17 +32,17 @@ name = "app_tests"
 path = "src/test_host.rs"
 
 [build-dependencies]
-tauri-build = { version = "2.7.4", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 serde_json = "1.0.154"
 serde = { version = "1.0.229", features = ["derive"] }
 log = "0.4.35"
-tauri = { version = "2.12.5", features = ["macos-private-api", "protocol-asset", "tray-icon", "image-png"] }
-tauri-plugin-log = "2.10.1"
-tauri-plugin-dialog = "2.8.4"
+tauri = { version = "2.13.0", features = ["macos-private-api", "protocol-asset", "tray-icon", "image-png"] }
+tauri-plugin-log = "2.10.2"
+tauri-plugin-dialog = "2.9.0"
 tauri-plugin-updater = "2.14.1"
-tauri-plugin-opener = "2.7.2"
+tauri-plugin-opener = "2.7.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
 axum = "0.8.9"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls", "stream"] }
@@ -54,10 +54,10 @@ sha1 = "0.11.0"
 # Reuse the system RNG already present in Cargo.lock.
 getrandom = "=0.4.3"
 base64 = "0.23.1"
-url = "2.5.8"
+url = "2.5.9"
 thiserror = "2.0.21"
 async-trait = "0.1.92"
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 parking_lot = "0.13.0"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
@@ -73,4 +73,4 @@ security-framework = "3.7.0"
 core-foundation = "0.10.1"
 
 [dev-dependencies]
-tauri = { version = "2.12.5", features = ["test"] }
+tauri = { version = "2.13.0", features = ["test"] }
