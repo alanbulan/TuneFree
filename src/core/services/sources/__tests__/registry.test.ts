@@ -29,6 +29,7 @@ import { CircuitOpenError, getOpenCircuits, recordFailure, resetCircuits } from 
 import type { MusicProvider, SourceResolveRequest } from '../types';
 import { normalizeProxyPlayableUrl } from '../../playbackMediaUrl';
 import { setLocalServerInfo } from '../../config';
+import { SourceMediaError } from '../playbackVerification';
 
 /**
  * 注册表是「平台能力的唯一来源」，这里的内置 provider 用可控替身注册，
@@ -160,6 +161,21 @@ describe('registry', () => {
     });
     setCustomProviders([{ provider: provider({ platforms: ['kuwo'], getUrl: failing }), platform: 'kuwo' }]);
     await expect(resolveDirectUrl(request())).resolves.toBe('https://native.test/a.mp3');
+  });
+
+  it('试听片段让位给整曲，且不会把可用音源熔断', async () => {
+    const preview = provider({ platforms: ['kuwo'], getUrl: vi.fn(async () => 'https://preview.test/a.mp3') });
+    setCustomProviders([{ provider: preview, platform: 'kuwo' }]);
+    const verifyMedia = vi.fn(async (url: string) => {
+      if (url.startsWith('https://preview.test')) throw new SourceMediaError('试听');
+      return 242;
+    });
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await expect(resolveDirectUrl(request({ verifyMedia, durationSeconds: 242 }))).resolves.toBe('https://native.test/a.mp3');
+    }
+    expect(preview.getUrl).toHaveBeenCalledTimes(4);
+    expect(verifyMedia).toHaveBeenCalledWith('https://native.test/a.mp3', 242, undefined);
+    expect(getOpenCircuits()).toHaveLength(0);
   });
 
   it('自定义音源之间按注册顺序尝试，取消时向上抛 AbortError', async () => {

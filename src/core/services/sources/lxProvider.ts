@@ -9,6 +9,7 @@ import type { LxSandbox } from './workerHost';
 import { readSourceUrl } from './diagnostics';
 import { decodeKrcPayload } from './krcPayload';
 import { getPlatformSongDuration } from '../songDuration';
+import { SourceMediaError } from './playbackVerification';
 
 /** 解析结果缓存时长（与 GD 的 urlCache 对齐）。 */
 const URL_CACHE_TTL_MS = 5 * 60_000;
@@ -121,11 +122,13 @@ export const createLxProvider = (input: LxProviderInput): MusicProvider => {
     // 脚本声明了空的音质列表，说明该平台不提供可用链接。
     if (quality === null) return null;
 
-    const key = keyOf(request);
+    const trackKey = keyOf(request);
+    const { verifyMedia, signal, durationSeconds } = request;
+    const key = verifyMedia ? `${trackKey}:verified:${durationSeconds ?? ''}` : trackKey;
     if (!request.forceRefresh) {
       const cached = urlCache.get(key);
       if (cached && cached.expiresAt > Date.now()) {
-        urlRequested.set(key, true);
+        urlRequested.set(trackKey, true);
         return cached.url;
       }
     }
@@ -140,10 +143,11 @@ export const createLxProvider = (input: LxProviderInput): MusicProvider => {
         input.lxPlatform,
         'musicUrl',
         { type: quality, musicInfo: buildMusicInfo(request) },
-        { signal: request.signal },
+        { signal, ...(verifyMedia ? { verifyMusicUrl: (url: string) => verifyMedia(url, durationSeconds, signal) } : {}) },
       );
       throwIfAborted(request.signal);
-      urlRequested.set(key, true);
+      urlRequested.set(trackKey, true);
+      if (outcome.mediaRejected) throw new SourceMediaError(outcome.error);
       if (!outcome.ok) throw new Error(outcome.error || '音源解析失败');
       const url = readSourceUrl(outcome.result);
       if (!url) throw new Error('解析结果格式错误：未返回有效的 HTTP(S) 播放地址');

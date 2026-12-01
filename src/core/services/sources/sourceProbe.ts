@@ -2,6 +2,7 @@ import { getMusicSourceSandbox } from './manager';
 import { buildMusicInfo, pickQuality } from './platformMap';
 import type { MusicSourceEntry } from './sourceEntry';
 import type { SourceResolveRequest } from './types';
+import { verifySourceMedia } from './playbackVerification';
 
 /**
  * 音源主动检测（音源管理页「一键检测」）。
@@ -10,22 +11,22 @@ import type { SourceResolveRequest } from './types';
  * 这里绕过 registry 直接调用单个音源沙箱的 `musicUrl`：
  * - 不经过熔断器，检测失败不会把正常播放要用的通道摘掉；
  * - 不改音源顺序、不写 provider 的地址缓存；
- * - 沙箱自己会把这次调用记进诊断（成功 / 失败原因 / 耗时），界面状态随之刷新。
+ * - 返回的地址经过与播放相同的核验，结果记录到沙箱诊断。
  */
 
 /**
  * 每个平台一首检测用歌曲：统一选 BEYOND《海阔天空》（各平台均在架、标识稳定）。
  * 只测「第一个支持的平台」：按下方顺序取音源声明了播放地址的第一个平台，
  * 一个音源只发一次请求，15 个音源也只是 15 次调用；想看逐平台结果仍以实际播放记录为准。
- * 音质请求 128k（只要地址，不下载音频）；脚本没声明 128k 时沿用解析链路的回落规则。
+ * 音质请求 128k 并检查媒体元数据；脚本没声明 128k 时沿用解析链路的回落规则。
  */
 const PROBE_SONGS: Readonly<Record<string, SourceResolveRequest>> = {
-  netease: { platform: 'netease', id: '1357375695', quality: '128k', name: '海阔天空', artist: 'Beyond', album: '华纳廿三周年纪念精选系列' },
-  qq: { platform: 'qq', id: '001yS0N33yPm1B', strMediaMid: '002MX8Ea4e5RDS', quality: '128k', name: '海阔天空', artist: 'BEYOND', album: '乐与怒' },
-  kuwo: { platform: 'kuwo', id: '5886682', quality: '128k', name: '海阔天空', artist: 'BEYOND', album: '乐与怒' },
+  netease: { platform: 'netease', id: '1357375695', quality: '128k', name: '海阔天空', artist: 'Beyond', album: '华纳廿三周年纪念精选系列', durationSeconds: 239.56 },
+  qq: { platform: 'qq', id: '001yS0N33yPm1B', quality: '128k', name: '海阔天空', artist: 'BEYOND', album: '乐与怒', durationSeconds: 325 },
+  kuwo: { platform: 'kuwo', id: '5886682', quality: '128k', name: '海阔天空', artist: 'BEYOND', album: '乐与怒', durationSeconds: 325 },
   kugou: {
     platform: 'kugou', id: 'c41e80a18d1448fa47086372999c7f43', hash: 'c41e80a18d1448fa47086372999c7f43', albumId: '973001',
-    quality: '128k', name: '海阔天空', artist: 'BEYOND', album: '乐与怒',
+    quality: '128k', name: '海阔天空', artist: 'BEYOND', album: '乐与怒', durationSeconds: 325,
     qualityHashes: {
       '128k': { hash: 'c41e80a18d1448fa47086372999c7f43' },
       '320k': { hash: '0d04734e75820beae8aa202e758931db' },
@@ -72,11 +73,11 @@ export const probeMusicSource = async (entry: MusicSourceEntry, signal?: AbortSi
     platform.lxPlatform,
     'musicUrl',
     { type: pickQuality(song.quality, platform.qualitys) ?? song.quality, musicInfo: buildMusicInfo(song) },
-    { signal },
+    { signal, verifyMusicUrl: (url) => verifySourceMedia(url, song.durationSeconds, signal) },
   );
   return {
     id, ok: outcome.ok, skipped: false,
-    message: outcome.ok ? '返回有效播放地址' : outcome.error || '音源调用失败',
+    message: outcome.ok ? '通过音频核验' : outcome.error || '音源调用失败',
     durationMs: Date.now() - startedAt,
   };
 };

@@ -111,3 +111,27 @@ export const isLikelySameSong = (candidate: Song, songMeta?: SongMeta): boolean 
 
   return matchesLyricSongIdentity(candidate, songMeta, false);
 };
+
+let simplifiedConverter: Promise<(text: string) => string> | undefined;
+
+export async function prepareFallbackSearch(songMeta?: SongMeta) {
+  const original = buildFallbackQuery(songMeta);
+  if (!songMeta || !original) return null;
+  if (!/\p{Script=Han}/u.test(original) || /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(original)) {
+    return { queries: [original], matches: (candidate: Song) => isLikelySameSong(candidate, songMeta) };
+  }
+
+  simplifiedConverter ??= import('opencc-js/t2cn').then(({ Converter }) => Converter({ from: 'tw', to: 'cn' }));
+  const convert = await simplifiedConverter;
+  const simplify = <T extends SongMeta>(song: T): T => ({
+    ...song,
+    name: convert(song.name || ''),
+    artist: convert(song.artist || ''),
+  });
+  const target = simplify(songMeta);
+  const simplified = buildFallbackQuery(target);
+  return {
+    queries: simplified === original ? [original] : [simplified, original],
+    matches: (candidate: Song) => isLikelySameSong(candidate, songMeta) || isLikelySameSong(simplify(candidate), target),
+  };
+}

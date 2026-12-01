@@ -347,9 +347,11 @@ label.settings-checkbox-label {
 label.settings-checkbox-label.is-small { color: var(--text-soft); font-size: 12px; }
 .settings-number-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  align-items: start;
   gap: 8px;
 }
+.settings-number-grid .panel-field { min-width: 0; margin: 0; }
 .settings-inline-detail-list { margin: 10px 0 14px; }
 .settings-path-row { display: flex; gap: 8px; margin-top: 6px; }
 .settings-path-row .settings-path-input { flex: 1; }

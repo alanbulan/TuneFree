@@ -634,7 +634,7 @@ describe('SourcesView', () => {
       { status: 'unsupported', message: '作者未提供更新链接' },
     ]);
     setEntries(entry({ calls: [{ source: 'wy', action: 'musicUrl', quality: '128k', ok: true,
-      message: '返回合法播放地址', durationMs: 100, checkedAt: 1 }] }));
+      message: '返回合法播放地址', durationMs: 100, checkedAt: 1, mediaSeconds: 242 }] }));
     render(<SourcesView />);
     expect(screen.getAllByText('最近解析成功').length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: '检查并更新' }));

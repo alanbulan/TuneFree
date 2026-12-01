@@ -46,3 +46,15 @@ it('cross-platform matching keeps the account and actual quality of the song tha
   expect(await parseSongFull(1, 'netease', '320k', { name: '同一首歌', artist: '同一歌手' }, { deferMetadata: true }))
     .toMatchObject({ resolvedSource: 'qq', resolvedId: 'QQMID', playbackAccount: 'qq', playbackQuality: '128k' });
 });
+
+it('试播账号地址会让位给同一首歌可核验的来源', async () => {
+  const verifyMedia = vi.fn(async (url: string) => {
+    if (url.includes('/account.mp3')) throw new Error('只有试听');
+    return 231;
+  });
+  expect(await parseSongFull(1, 'netease', '320k', { durationSeconds: 231 }, { deferMetadata: true, verifyMedia }))
+    .toMatchObject({ url: 'https://script.test/full.mp3' });
+  expect(verifyMedia.mock.calls.map(([url]) => url)).toEqual([
+    'https://m701.music.126.net/account.mp3', 'https://script.test/full.mp3',
+  ]);
+});

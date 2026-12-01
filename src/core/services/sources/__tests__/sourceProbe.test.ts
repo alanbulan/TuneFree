@@ -2,13 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MusicSourceEntry, MusicSourcePlatform } from '../sourceEntry';
 import { PROBE_CONCURRENCY, pickProbePlatform, probeMusicSource, probeMusicSources } from '../sourceProbe';
 
-type CallArgs = [string, string, Record<string, unknown>, { signal?: AbortSignal }];
+type CallArgs = [string, string, Record<string, unknown>, { signal?: AbortSignal; verifyMusicUrl?: (url: string) => Promise<number> }];
 
 const sandboxes = vi.hoisted(() => new Map<string, { call: (...args: CallArgs) => Promise<unknown> }>());
+const verifyMedia = vi.hoisted(() => vi.fn(async () => 325));
 
 vi.mock('../manager', () => ({
   getMusicSourceSandbox: (id: string) => sandboxes.get(id),
 }));
+vi.mock('../playbackVerification', () => ({ verifySourceMedia: verifyMedia }));
 
 const platform = (appPlatform: string, lxPlatform: string, overrides: Partial<MusicSourcePlatform> = {}): MusicSourcePlatform => ({
   appPlatform, lxPlatform, actions: ['musicUrl'], ...overrides,
@@ -32,15 +34,19 @@ describe('sourceProbe', () => {
   });
 
   it('单个检测：直接调用沙箱 musicUrl，按声明挑音质并带上检测歌曲', async () => {
-    const call = vi.fn(async (..._args: CallArgs) => ({ ok: true, result: 'https://cdn.test/a.mp3', error: '' }));
+    const url = 'https://cdn.test/a.mp3';
+    const call = vi.fn(async (...args: CallArgs) => ({ ok: true, result: url, error: '',
+      mediaSeconds: await args[3].verifyMusicUrl?.(url) }));
     sandboxes.set('a', { call });
     const result = await probeMusicSource(entry('a', [platform('qq', 'tx', { qualitys: ['320k', 'flac'] })]));
-    expect(result).toMatchObject({ id: 'a', ok: true, skipped: false, message: '返回有效播放地址' });
+    expect(result).toMatchObject({ id: 'a', ok: true, skipped: false, message: '通过音频核验' });
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
     const [source, action, info] = call.mock.calls[0];
     // 检测音质 128k 未声明时沿用解析链路的回落规则（取最高已知音质）。
     expect([source, action, info.type]).toEqual(['tx', 'musicUrl', 'flac']);
-    expect(info.musicInfo).toMatchObject({ songmid: '001yS0N33yPm1B', strMediaMid: '002MX8Ea4e5RDS', source: 'tx' });
+    expect(info.musicInfo).toMatchObject({ songmid: '001yS0N33yPm1B', duration: 325, source: 'tx' });
+    expect(info.musicInfo).not.toHaveProperty('strMediaMid');
+    expect(verifyMedia).toHaveBeenCalledWith(url, 325, undefined);
 
     await probeMusicSource(entry('a', [platform('kugou', 'kg')]));
     expect(call.mock.calls[1][2]).toMatchObject({ type: '128k', musicInfo: { hash: 'c41e80a18d1448fa47086372999c7f43' } });

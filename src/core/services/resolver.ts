@@ -2,10 +2,9 @@ import { normalizeMusicUrl } from "./utils";
 import { resolveAutosource } from "./gdStudioExtras";
 import {
   abortReasonError,
-  buildFallbackQuery,
   firstSuccessfulWithConcurrency,
   hasPlayableId,
-  isLikelySameSong,
+  prepareFallbackSearch,
   type SongMeta,
 } from "./resolverMatch";
 import {
@@ -39,6 +38,7 @@ export interface ResolveOptions {
   signal?: AbortSignal;
   forceRefresh?: boolean;
   rejectedUrls?: readonly string[];
+  verifyMedia?: SourceResolveRequest['verifyMedia'];
   /** 播放先取 URL，歌词和封面由补充请求获取。 */
   deferMetadata?: boolean;
 }
@@ -86,9 +86,21 @@ export const getLyrics = async (
   songMeta?: SongMeta,
   options?: ResolveOptions,
 ): Promise<string> => {
-  const request = toSourceRequest(id, source, "320k", songMeta, options);
+  const request = toSourceRequest(id, source, "320k", songMeta, { ...options, verifyMedia: undefined });
   const native = hasPlayableId(id) ? await resolveLyrics(request) : '';
   return resolveLyricFallback(request, native);
+};
+
+const checkExternalUrl = async (request: SourceResolveRequest, url?: string | null): Promise<string | null> => {
+  if (!url || isRejectedUrl(request, url)) return null;
+  try {
+    await request.verifyMedia?.(url, request.durationSeconds, request.signal);
+    return normalizeMusicUrl(url) || url;
+  } catch (error) {
+    if (request.signal?.aborted) throw abortReasonError(request.signal);
+    console.warn('[Resolver] 音频核验失败：', error);
+    return null;
+  }
 };
 
 const getDirectSongUrl = async (
@@ -103,8 +115,7 @@ const getDirectSongUrl = async (
   }
   const request = toSourceRequest(id, source, quality, songMeta, options);
   const account = await resolveAccountUrl(request);
-  if (account?.url && !isRejectedUrl(request, account.url)) return normalizeMusicUrl(account.url) || account.url;
-  return resolveDirectUrl(request);
+  return await checkExternalUrl(request, account?.url) ?? resolveDirectUrl(request);
 };
 
 const resolveDirectSongFull = async (
@@ -120,9 +131,10 @@ const resolveDirectSongFull = async (
 
   const request = toSourceRequest(id, platform, quality, songMeta, options);
   const account = await resolveAccountUrl(request);
-  if (account?.url && !isRejectedUrl(request, account.url)) {
+  const accountUrl = await checkExternalUrl(request, account?.url);
+  if (account && accountUrl) {
     return {
-      url: normalizeMusicUrl(account.url) || account.url,
+      url: accountUrl,
       lrc: options?.deferMetadata ? '' : await getLyrics(id, platform, songMeta, options),
       pic: songMeta?.pic ? normalizeMusicUrl(songMeta.pic) : '',
       resolvedSource: platform, resolvedId: id, resolvedLyricId: songMeta?.lyricId || id,
@@ -194,6 +206,8 @@ const resolveNameMatchFallback = async (
           name: songMeta.name,
           artist: songMeta.artist,
           album: songMeta.album,
+          durationSeconds: songMeta.durationSeconds,
+          verifyMedia: options?.verifyMedia,
           signal,
         });
         if (!url || isRejectedUrl(options ?? {}, url)) return null;
@@ -225,8 +239,8 @@ const resolveFallbackSongFull = async (
   songMeta?: SongMeta,
   options?: ResolveOptions,
 ): Promise<ParsedSongFull | null> => {
-  const query = buildFallbackQuery(songMeta);
-  if (!query) return null;
+  const search = await prepareFallbackSearch(songMeta);
+  if (!search) return null;
 
   // 候选平台由注册表按 provider 声明派生（含「仅在存在自定义音源时参与」的 kg / mg）。
   const fallbackSources = fallbackPlatformsFor(originalSource);
@@ -240,42 +254,22 @@ const resolveFallbackSongFull = async (
     FALLBACK_TOTAL_TIMEOUT_MS,
     async (source, signal) => {
       try {
-        const results = await searchPlatformSongs(query, source, 1, FALLBACK_SEARCH_LIMIT, signal);
-        if (signal.aborted || !Array.isArray(results)) return null;
-
-        const candidates = results
-          .filter(
-            (song) =>
-              hasPlayableId(song.id) &&
-              song.source !== originalSource &&
-              isLikelySameSong(song, songMeta),
-          )
-          .slice(0, FALLBACK_CANDIDATE_LIMIT);
-
-        for (const candidate of candidates) {
-          if (signal.aborted) return null;
-          const parsed = await resolveDirectSongFull(
-            candidate.id,
-            candidate.source,
-            quality,
-            candidate,
-            { ...options, signal },
-          );
-
-          if (signal.aborted) return null;
-          if (parsed?.url) {
-            return {
-              url: parsed.url,
-              lrc: parsed.lrc,
-              pic: parsed.pic || candidate.pic || songMeta?.pic || "",
-              resolvedSource: parsed.resolvedSource,
-              resolvedId: parsed.resolvedId,
-              resolvedLyricId: parsed.resolvedLyricId,
-              resolvedPicId: parsed.resolvedPicId,
-              resolvedSongMeta: candidate,
-              ...(parsed.playbackAccount ? { playbackAccount: parsed.playbackAccount } : {}),
-              ...(parsed.playbackQuality ? { playbackQuality: parsed.playbackQuality } : {}),
-            };
+        const tried = new Set<string | number>();
+        for (const query of search.queries) {
+          if (signal.aborted || tried.size >= FALLBACK_CANDIDATE_LIMIT) return null;
+          const results = await searchPlatformSongs(query, source, 1, FALLBACK_SEARCH_LIMIT, signal);
+          if (signal.aborted || !Array.isArray(results)) return null;
+          for (const candidate of results) {
+            if (signal.aborted || tried.size >= FALLBACK_CANDIDATE_LIMIT) return null;
+            if (!hasPlayableId(candidate.id) || candidate.source === originalSource
+              || tried.has(candidate.id) || !search.matches(candidate)) continue;
+            tried.add(candidate.id);
+            const parsed = await resolveDirectSongFull(candidate.id, candidate.source, quality,
+              { ...candidate, durationSeconds: songMeta?.durationSeconds ?? candidate.durationSeconds }, { ...options, signal });
+            if (signal.aborted) return null;
+            if (parsed?.url) {
+              return { ...parsed, pic: parsed.pic || candidate.pic || songMeta?.pic || "", resolvedSongMeta: candidate };
+            }
           }
         }
       } catch (error) {
@@ -309,7 +303,8 @@ export const getSongUrl = async (
         album: songMeta.album || "",
         source: "embeat",
       }, quality, options?.signal);
-      if (autosource?.url) return autosource.url;
+      const url = await checkExternalUrl(toSourceRequest(id, source, quality, songMeta, options), autosource?.url);
+      if (url) return url;
     } catch (e) {
       if (options?.signal?.aborted) throw abortReasonError(options.signal);
       console.warn("[Resolver] resolveAutosource failed in getSongUrl, falling back:", e);
@@ -344,9 +339,11 @@ export const parseSongFull = async (
         album: songMeta.album || "",
         source: "embeat",
       }, quality, options?.signal);
-      if (autosource?.url) {
+      const url = await checkExternalUrl(toSourceRequest(id, platform, quality, songMeta, options), autosource?.url);
+      if (autosource && url) {
         return {
           ...autosource,
+          url,
           resolvedSource: autosource.resolvedSource || platform,
           resolvedId: autosource.resolvedId,
           resolvedLyricId: autosource.resolvedLyricId,

@@ -26,6 +26,7 @@
     "@tauri-apps/api": "^2.12.4",
     "framer-motion": "^14.10.0",
     "lucide-react": "^1.70.0",
+    "opencc-js": "1.4.2",
     "pako": "^3.0.3",
     "qrc-decoder": "^1.0.2",
     "react": "^19.3.1",

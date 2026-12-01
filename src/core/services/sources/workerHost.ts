@@ -19,6 +19,7 @@ import {
 } from './protocol';
 import { relaySourceRequest } from './relay';
 import { buildRuntimeSource } from './runtime/runtimeSource';
+import { getSourcePlaybackIssue } from './playbackVerification';
 
 /** 日志行首时间戳：`[HH:MM:SS]`，供诊断列表按时间阅读。 */
 export const formatLogTime = (date: Date): string => [date.getHours(), date.getMinutes(), date.getSeconds()]
@@ -44,11 +45,14 @@ export interface SandboxCallOutcome {
   ok: boolean;
   result: unknown;
   error: string;
+  mediaRejected?: boolean;
+  mediaSeconds?: number;
 }
 
 export interface SandboxCallOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  verifyMusicUrl?: (url: string) => Promise<number>;
 }
 
 export interface SandboxDependencies {
@@ -110,7 +114,7 @@ export class LxSandbox {
   private readonly pendingCalls = new Map<
     string,
     { settle: (outcome: SandboxCallOutcome) => void; timer: ReturnType<typeof setTimeout>;
-      source: string; action: string; quality: string; startedAt: number }
+      source: string; action: string; quality: string; startedAt: number; verifyMusicUrl?: SandboxCallOptions['verifyMusicUrl'] }
   >();
   private readonly pendingRelays = new Map<string, AbortController>();
   private queue: Array<{ run: () => void; cancel: () => void }> = [];
@@ -193,6 +197,7 @@ export class LxSandbox {
       options.signal?.addEventListener('abort', onAbort, { once: true });
       this.pendingCalls.set(callId, {
         source, action, quality: typeof info.type === 'string' ? info.type : '', startedAt: Date.now(),
+        verifyMusicUrl: options.verifyMusicUrl,
         settle: (outcome) => {
           options.signal?.removeEventListener('abort', onAbort);
           resolve(outcome);
@@ -305,18 +310,36 @@ export class LxSandbox {
     });
   }
 
+  private async acceptCallResult(callId: string, result: unknown): Promise<void> {
+    const entry = this.pendingCalls.get(callId);
+    if (!entry) return;
+    const accept = (mediaSeconds?: number) => this.settleCall(callId, { ok: true, result, error: '', mediaSeconds });
+    if (entry.action !== 'musicUrl') return accept();
+    const url = readSourceUrl(result);
+    if (!url) return this.settleCall(callId, { ok: false, result: null, error: '解析结果格式错误：未返回有效的 HTTP(S) 播放地址' });
+    try {
+      const issue = getSourcePlaybackIssue(url, result);
+      if (issue) throw new Error(issue);
+      if (!entry.verifyMusicUrl) return accept();
+      clearTimeout(entry.timer);
+      accept(await entry.verifyMusicUrl(url));
+    } catch (error) {
+      this.settleCall(callId, { ok: false, result: null, mediaRejected: true,
+        error: error instanceof Error ? error.message : '音频核验失败' });
+    }
+  }
+
   private settleCall(callId: string, outcome: SandboxCallOutcome): void {
     const entry = this.pendingCalls.get(callId);
     if (!entry) return;
     this.pendingCalls.delete(callId);
     clearTimeout(entry.timer);
-    if (outcome.ok && entry.action === 'musicUrl' && !readSourceUrl(outcome.result)) {
-      outcome = { ok: false, result: null, error: '解析结果格式错误：未返回有效的 HTTP(S) 播放地址' };
-    }
-    const message = outcome.ok ? '返回结果有效' : outcome.error || '音源调用失败';
+    const message = !outcome.ok ? outcome.error || '音源调用失败'
+      : outcome.mediaSeconds !== undefined ? `已核验音频时长 ${Math.round(outcome.mediaSeconds)} 秒`
+        : entry.action === 'musicUrl' ? '已返回播放地址，待核验' : '返回结果有效';
     this.callDiagnostics.set(`${entry.source}:${entry.action}`, {
       source: entry.source, action: entry.action, quality: entry.quality, ok: outcome.ok,
-      message, durationMs: Date.now() - entry.startedAt, checkedAt: Date.now(),
+      message, durationMs: Date.now() - entry.startedAt, checkedAt: Date.now(), mediaSeconds: outcome.mediaSeconds,
     });
     this.appendLog(`[${outcome.ok ? '调用成功' : '调用失败'}] ${entry.source} · ${entry.action}${entry.quality ? ` · ${entry.quality}` : ''}：${message}`);
     entry.settle(outcome);
@@ -440,7 +463,7 @@ export class LxSandbox {
         this.handleRequest(message.callId, message.payload);
         return;
       case 'invoke-result':
-        this.settleCall(message.callId, { ok: true, result: message.result, error: '' });
+        void this.acceptCallResult(message.callId, message.result);
         return;
       case 'invoke-error':
         this.settleCall(message.callId, { ok: false, result: null, error: message.message });

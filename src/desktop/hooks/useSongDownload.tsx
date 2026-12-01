@@ -16,6 +16,7 @@ import {
   type UnlistenFn,
 } from '../../core/ipc';
 import { getSongUrl, triggerDownload } from '../../core/services/api';
+import { verifySourceMedia } from '../../core/services/sources/playbackVerification';
 import { notifyOfflineChanged } from '../../core/services/offlineDownloads';
 import { stripRuntimeSongFields } from '../../core/services/songStorage';
 import { logRecommendationEvent } from '../../core/services/recommendation';
@@ -184,7 +185,7 @@ export function DownloadProvider({ children }: PropsWithChildren) {
       setDownloadProgress(0);
       setIsCancelling(false);
       try {
-        const url = await getSongUrl(song.id, song.source, quality, song);
+        const url = await getSongUrl(song.id, song.source, quality, song, { verifyMedia: verifySourceMedia });
         if (!canContinueDownloadTask(
           taskId,
           activeTaskIdRef.current,

@@ -98,19 +98,19 @@ export default function RecommendationSettingsCard({ model }: { model: SettingsV
       <MotionDisclosure label="高级参数">
         <div className="settings-number-grid">
           <div className="panel-field">
-            <label>超时（毫秒）</label>
-            <input className="panel-input" type="number" min={1000} max={180000} value={model.llmConfig.timeoutMs} onChange={(event) => updateConfig({ timeoutMs: Number(event.target.value) })} />
-            <p className="settings-note">默认等待 60 秒，最长 180 秒。生成完整歌单通常比连接测试耗时更长。</p>
+            <label htmlFor="llm-timeout">超时（毫秒）</label>
+            <input id="llm-timeout" aria-describedby="llm-timeout-note" className="panel-input" type="number" min={1000} max={180000} value={model.llmConfig.timeoutMs} onChange={(event) => updateConfig({ timeoutMs: Number(event.target.value) })} />
           </div>
           <div className="panel-field">
-            <label>候选上限</label>
-            <input className="panel-input" type="number" min={1} max={120} value={model.llmConfig.maxCandidates} onChange={(event) => updateConfig({ maxCandidates: Number(event.target.value) })} />
+            <label htmlFor="llm-candidate-limit">候选上限</label>
+            <input id="llm-candidate-limit" className="panel-input" type="number" min={1} max={120} value={model.llmConfig.maxCandidates} onChange={(event) => updateConfig({ maxCandidates: Number(event.target.value) })} />
           </div>
           <div className="panel-field">
-            <label>缓存（秒）</label>
-            <input className="panel-input" type="number" min={60} value={model.llmConfig.cacheTtlSeconds} onChange={(event) => updateConfig({ cacheTtlSeconds: Number(event.target.value) })} />
+            <label htmlFor="llm-cache-ttl">缓存（秒）</label>
+            <input id="llm-cache-ttl" className="panel-input" type="number" min={60} value={model.llmConfig.cacheTtlSeconds} onChange={(event) => updateConfig({ cacheTtlSeconds: Number(event.target.value) })} />
           </div>
         </div>
+        <p id="llm-timeout-note" className="settings-note">超时默认 60 秒，最长 180 秒。生成完整歌单通常比连接测试耗时更长。</p>
       </MotionDisclosure>
       <div className="panel-field">
         <label>隐私</label>

@@ -12,6 +12,7 @@ import {
 } from './types';
 import type { ParsedSongFull } from '../resolver';
 import { BUILTIN_PROVIDERS } from './builtin';
+import { SourceMediaError } from './playbackVerification';
 import { getPlaybackGeneration, invalidatePlayback } from './generation';
 import {
   CircuitOpenError,
@@ -179,6 +180,10 @@ const runProvider = async <T>(
       releaseCircuitProbe(provider.id, platform, capability);
       throw abortReasonError(request.signal);
     }
+    if (error instanceof SourceMediaError) {
+      releaseCircuitProbe(provider.id, platform, capability);
+      return null;
+    }
     recordFailure(provider.id, platform, capability, error);
     console.warn(`[Sources] ${capability} 失败（${provider.label} / ${platform}）：`, error);
     return null;
@@ -194,6 +199,7 @@ export const resolveDirectUrl = async (
     const url = await runProvider(provider, request.platform, 'url', request, async () => {
       const candidate = await provider.getUrl!(request);
       rejectFailedUrl(request, candidate);
+      if (candidate && provider.kind !== 'lx') await request.verifyMedia?.(candidate, request.durationSeconds, request.signal);
       return candidate;
     });
     if (url) return finalize(url);
@@ -237,6 +243,7 @@ export const resolveFull = async (
     const parsed = await runProvider(provider, request.platform, 'full', request, async () => {
       const full = await provider.resolveFull!(request);
       rejectFailedUrl(request, full?.url);
+      if (full?.url) await request.verifyMedia?.(full.url, request.durationSeconds, request.signal);
       return full;
     });
     if (parsed) return parsed;

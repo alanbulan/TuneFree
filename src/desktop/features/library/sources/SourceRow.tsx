@@ -82,9 +82,10 @@ export default function SourceRow({ entry, model }: { entry: MusicSourceEntry; m
         </p> : <ul className="source-call-list">
           {/* 只留最近的几条：这段是逐平台的解析记录，攒多了会把整页顶出首屏，
               而排查时真正关心的是「最近一次」而不是全部历史。 */}
-          {visibleCalls.map((call) => <li key={`${call.source}-${call.action}-${call.checkedAt}`} className={call.ok ? 'is-success' : 'is-failed'}>
+          {visibleCalls.map((call) => <li key={`${call.source}-${call.action}-${call.checkedAt}`}
+            className={!call.ok ? 'is-failed' : call.mediaSeconds === undefined ? undefined : 'is-success'}>
             <span className="source-call-platform">{model.platformLabel(platforms.find((platform) => platform.lxPlatform === call.source)?.appPlatform ?? call.source)}</span>
-            <span>{call.ok ? '返回有效播放地址' : sourceDisplayText(call.message)}</span>
+            <span>{sourceDisplayText(call.message)}</span>
             <small>{call.quality} · {(call.durationMs / 1000).toFixed(1)} 秒 · {new Date(call.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}</small>
           </li>)}
           {hiddenCallCount > 0 && <li className="source-call-more">另有 {hiddenCallCount} 条更早的解析记录</li>}

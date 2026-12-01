@@ -7,8 +7,10 @@ export function sourceStatus(entry: MusicSourceEntry) {
   if (entry.status === 'idle') return { tone: 'idle', label: '未启动' } as const;
   const calls = entry.calls.filter((call) => call.action === 'musicUrl');
   if (calls.length === 0) return { tone: 'unverified', label: '已加载 · 待验证' } as const;
+  const verified = calls.some((call) => call.ok && call.mediaSeconds !== undefined);
   if (calls.some((call) => !call.ok)) {
-    return { tone: 'failed', label: calls.some((call) => call.ok) ? '部分解析失败' : '最近解析失败' } as const;
+    return { tone: 'failed', label: verified ? '部分解析失败' : '最近解析失败' } as const;
   }
-  return { tone: 'success', label: '最近解析成功' } as const;
+  return verified ? { tone: 'success', label: '最近解析成功' } as const
+    : { tone: 'unverified', label: '已取得地址 · 待验证' } as const;
 }

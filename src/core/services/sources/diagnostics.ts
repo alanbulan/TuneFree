@@ -8,6 +8,7 @@ export interface SourceCallDiagnostic {
   message: string;
   durationMs: number;
   checkedAt: number;
+  mediaSeconds?: number;
 }
 
 /** 播放地址必须是完整 HTTP(S) URL，错误文案与任意对象都不能当作解析成功。 */

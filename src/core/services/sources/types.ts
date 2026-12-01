@@ -1,6 +1,7 @@
 import type { ParsedSongFull } from '../resolver';
 import type { SongMeta } from '../resolverMatch';
 import type { Song, TopList } from '../../types';
+import type { verifySourceMedia } from './playbackVerification';
 
 /**
  * 通用解析层：内置平台、GD 音乐台、酷狗/咪咕搜索、用户导入的洛雪音源，
@@ -35,6 +36,7 @@ export interface SourceResolveRequest {
   forceRefresh?: boolean;
   /** 播放器刚刚播放失败的地址：provider 再返回它时按解析失败处理，链路改试下一个音源。 */
   rejectedUrls?: readonly string[];
+  verifyMedia?: typeof verifySourceMedia;
   signal?: AbortSignal;
 }
 
@@ -103,7 +105,7 @@ export const providerLists = (provider: MusicProvider, platform: string): boolea
 export const toSourceResolveRequest = (
   song: Pick<Song, 'id' | 'source'> & SongMeta,
   quality: string,
-  options: { forceRefresh?: boolean; rejectedUrls?: readonly string[]; signal?: AbortSignal } = {},
+  options: Pick<SourceResolveRequest, 'forceRefresh' | 'rejectedUrls' | 'verifyMedia' | 'signal'> = {},
 ): SourceResolveRequest => ({
   platform: String(song.source || ''),
   id: song.id,
@@ -121,5 +123,6 @@ export const toSourceResolveRequest = (
   lyricId: song.lyricId,
   forceRefresh: options.forceRefresh,
   rejectedUrls: options.rejectedUrls,
+  ...(options.verifyMedia ? { verifyMedia: options.verifyMedia } : {}),
   signal: options.signal,
 });

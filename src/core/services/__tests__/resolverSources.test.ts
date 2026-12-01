@@ -96,6 +96,20 @@ describe('自定义音源接入解析链路', () => {
     expect(requested.some((url) => url.includes('platform=qq'))).toBe(false);
   });
 
+  it('旧 JOOX 歌名用简体跨源搜索，排除同名翻唱和 Live 版并保留原录音身份', async () => {
+    const target = { name: '不能説的祕密', artist: '周杰倫', album: '不能説的·祕密' };
+    vi.mocked(searchQQ).mockImplementation(async (query) => query === '不能说的秘密 周杰伦' ? [
+      { id: 'cover', source: 'qq', name: '不能说的秘密', artist: '另一位', album: '' },
+      { id: 'live', source: 'qq', name: '不能说的秘密（Live）', artist: '周杰伦', album: '' },
+      { id: 'original', source: 'qq', name: '不能说的秘密', artist: '周杰伦', album: '不能说的秘密', durationSeconds: 296 },
+    ] : []);
+    const verifyMedia = vi.fn(async () => 296);
+    const parsed = await parseSongFull('joox-id', 'joox', '128k', target, { deferMetadata: true, verifyMedia });
+    expect(parsed).toMatchObject({ resolvedSource: 'qq', resolvedId: 'original', resolvedSongMeta: { durationSeconds: 296 } });
+    expect(verifyMedia).toHaveBeenCalledWith('https://native.test/x.mp3', 296, expect.any(AbortSignal));
+    expect(target).toEqual({ name: '不能説的祕密', artist: '周杰倫', album: '不能説的·祕密' });
+  });
+
   it('自定义音源已有真实逐字时立即使用，不再请求原生歌词', async () => {
     const lyrics = '[1000,1000](1000,500,0)自定义(1500,500,0)歌词';
     register('netease', { getLyrics: async () => lyrics });
