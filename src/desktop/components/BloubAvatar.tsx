@@ -2,11 +2,10 @@ import { memo, useEffect, useId, useRef, useState } from 'react';
 import { BotEngine, type BotFrame } from '../../../vendor/bloub/src/bot/engine';
 import { NOTIF_BLUE } from '../../../vendor/bloub/src/bot/decor';
 import { DEFAULT_EXPRESSION, EXPRESSION_BY_ID, type ExpressionId } from '../../../vendor/bloub/src/bot/expressions';
-import { clamp, easings } from '../../../vendor/bloub/src/bot/math';
 import { DEMI_VIEWBOX as VB, RAYON as R } from '../../../vendor/bloub/src/bot/repere';
 import { COLOR_BY_ID, DEFAULT_SHAPE, SHAPE_BY_ID, mixHex, type ShapeId } from '../../../vendor/bloub/src/bot/skins';
 import { POSES, STATE_BY_ID, type StateId } from '../../../vendor/bloub/src/bot/states';
-import { lookTarget, TURN_TIME } from '../../../vendor/bloub/src/ui/gaze';
+import { createBloubBeatReader } from './bloubRhythm';
 
 interface BloubAvatarProps {
   state: StateId;
@@ -14,6 +13,7 @@ interface BloubAvatarProps {
   expression?: ExpressionId;
   shape?: ShapeId;
   followPointer?: boolean;
+  rhythmAnalyser?: AnalyserNode | null;
 }
 
 const createEngine = (state: StateId, expression: ExpressionId, shape: ShapeId) => new BotEngine(
@@ -23,78 +23,84 @@ const createEngine = (state: StateId, expression: ExpressionId, shape: ShapeId) 
 const IDLE_FRAME_INTERVAL_MS = 1000 / 30;
 const INTERACTIVE_FRAME_INTERVAL_MS = 1000 / 60;
 
-/** 仅适配官方组件的时钟与指针生命周期，测量数据和形变计算仍来自上游。 */
-function useBloubFrame(state: StateId, frozen: boolean, expression: ExpressionId, shape: ShapeId, followPointer: boolean) {
+function useBloubFrame({ state, frozen, expression, shape, followPointer, rhythmAnalyser }: Required<BloubAvatarProps>) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [engine] = useState(() => createEngine(state, expression, shape));
   const clockRef = useRef(0);
   const transitionUntilRef = useRef(0);
-  const [frame, setFrame] = useState(() => engine.sample(frozen ? POSES[state] : 0));
+  const beatReader = useRef<ReturnType<typeof createBloubBeatReader> | null>(null);
+  const [display, setDisplay] = useState(() => ({ frame: engine.sample(frozen ? POSES[state] : 0), pulse: 0 }));
+
+  useEffect(() => {
+    beatReader.current = !frozen && rhythmAnalyser ? createBloubBeatReader(rhythmAnalyser) : null;
+  }, [frozen, rhythmAnalyser]);
 
   useEffect(() => {
     engine.setState(state, clockRef.current);
     engine.setExpression(EXPRESSION_BY_ID.get(expression) ?? null, clockRef.current);
     engine.setShape(SHAPE_BY_ID.get(shape)?.radii ?? null, clockRef.current);
-    transitionUntilRef.current = clockRef.current + Math.max(TURN_TIME, STATE_BY_ID.get(state)!.morph, BotEngine.SHAPE_MORPH);
+    transitionUntilRef.current = clockRef.current + Math.max(STATE_BY_ID.get(state)!.morph, BotEngine.SHAPE_MORPH);
     // 在当前状态进入完成后取一个静止帧；恢复时从这一帧继续，避免回跳。
     if (frozen) clockRef.current += Math.max(POSES[state], STATE_BY_ID.get(state)!.morph);
-    setFrame(engine.sample(clockRef.current));
+    setDisplay({ frame: engine.sample(clockRef.current), pulse: 0 });
   }, [engine, state, frozen, expression, shape]);
 
   useEffect(() => {
     if (frozen) return;
-    const loop = { raf: 0, last: 0, interactiveUntil: 0, pointer: null as { x: number; y: number } | null,
-      aiming: false, turnSince: clockRef.current };
-    const bounds = { rect: null as DOMRect | null };
-    const invalidateBox = () => { bounds.rect = null; };
+    const loop = { raf: 0, last: 0, interactiveUntil: 0, pulse: 0 };
+    const gaze = { pointer: null as { x: number; y: number } | null, aiming: false, dirty: true };
+    const invalidateBox = () => { gaze.dirty = true; };
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType !== 'touch') {
-        loop.pointer = { x: event.clientX, y: event.clientY };
-        loop.interactiveUntil = performance.now() + TURN_TIME * 1000;
+        gaze.pointer = { x: event.clientX, y: event.clientY };
+        loop.interactiveUntil = performance.now() + BotEngine.LOOK_MORPH * 1000;
         invalidateBox();
       }
     };
     const onPointerLeave = () => {
-      loop.pointer = null;
-      loop.interactiveUntil = performance.now() + TURN_TIME * 1000;
+      gaze.pointer = null;
+      loop.interactiveUntil = performance.now() + BotEngine.LOOK_MORPH * 1000;
     };
     const aim = () => {
       const clock = clockRef.current;
-      if (!STATE_BY_ID.get(engine.state)?.baseFace) {
-        if (loop.aiming) engine.setLook(null, clock, TURN_TIME);
-        loop.aiming = false;
+      const { pointer } = gaze;
+      if (!pointer || (engine.state !== 'orbit' && !STATE_BY_ID.get(engine.state)?.baseFace)) {
+        if (gaze.aiming) engine.setLook(null, clock);
+        gaze.aiming = false;
         return;
       }
-      bounds.rect ??= svgRef.current?.getBoundingClientRect() ?? null;
-      const box = bounds.rect;
+      if (gaze.aiming && !gaze.dirty) return;
+      const box = svgRef.current?.getBoundingClientRect();
       if (!box || box.width === 0 || box.height === 0) return;
-      if (!loop.aiming) loop.turnSince = clock;
-      engine.setLook(lookTarget({
-        nx: loop.pointer ? clamp((loop.pointer.x - box.left - box.width / 2) / Math.max(1, window.innerWidth / 2), -1, 1) : 0,
-        ny: loop.pointer ? clamp((loop.pointer.y - box.top - box.height / 2) / Math.max(1, window.innerHeight / 2), -1, 1) : 0,
-        tour: easings.easeOutQuint(clamp((clock - loop.turnSince) / TURN_TIME)),
-        pointer: loop.pointer !== null,
-      }), clock);
-      loop.aiming = true;
+      const dx = pointer.x - box.left - box.width / 2;
+      const dy = pointer.y - box.top - box.height / 2;
+      const distance = Math.max(box.width, Math.min(window.innerWidth, window.innerHeight) * 0.24, Math.hypot(dx, dy));
+      engine.setLook({ yaw: 35 * dx / distance, pitch: -29 * dy / distance, mix: 1, spin: 0, wander: 0 }, clock);
+      gaze.aiming = true;
+      gaze.dirty = false;
     };
     const tick = (ms: number) => {
-      // 形变和指针交互保持 60Hz，空闲装饰降至 30Hz；时钟仍按真实时间前进。
       const morphing = clockRef.current < transitionUntilRef.current;
-      const interval = morphing || ms < loop.interactiveUntil ? INTERACTIVE_FRAME_INTERVAL_MS : IDLE_FRAME_INTERVAL_MS;
+      const responsive = morphing || ms < loop.interactiveUntil || beatReader.current || loop.pulse > 0;
+      const interval = responsive ? INTERACTIVE_FRAME_INTERVAL_MS : IDLE_FRAME_INTERVAL_MS;
       if (loop.last && ms - loop.last < interval - 1) {
         loop.raf = window.requestAnimationFrame(tick);
         return;
       }
       // 沿用官方 64ms 上限，恢复窗口时不跳过一大段动画。
-      clockRef.current += loop.last ? Math.min((ms - loop.last) / 1000, 0.064) : 0;
+      const elapsed = loop.last ? Math.min((ms - loop.last) / 1000, 0.064) : 0;
+      clockRef.current += elapsed;
       loop.last = ms;
       if (followPointer) aim();
-      setFrame(engine.sample(clockRef.current));
+      const beat = beatReader.current?.(clockRef.current, elapsed) ?? 0;
+      loop.pulse = Math.max(beat, loop.pulse > 0.015 ? loop.pulse * Math.exp(-elapsed / 0.14) : 0);
+      setDisplay({ frame: engine.sample(clockRef.current), pulse: loop.pulse });
       loop.raf = window.requestAnimationFrame(tick);
     };
     if (followPointer) {
-      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      window.addEventListener('pointermove', onPointerMove, { passive: true, capture: true });
       document.addEventListener('pointerleave', onPointerLeave);
+      window.addEventListener('blur', onPointerLeave);
       window.addEventListener('resize', invalidateBox);
       window.addEventListener('scroll', invalidateBox, true);
     }
@@ -103,16 +109,17 @@ function useBloubFrame(state: StateId, frozen: boolean, expression: ExpressionId
     loop.raf = window.requestAnimationFrame(tick);
     return () => {
       window.cancelAnimationFrame(loop.raf);
-      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointermove', onPointerMove, true);
       document.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('blur', onPointerLeave);
       window.removeEventListener('resize', invalidateBox);
       window.removeEventListener('scroll', invalidateBox, true);
       observer?.disconnect();
-      engine.setLook(null, clockRef.current, TURN_TIME);
+      if (gaze.aiming) engine.setLook(null, clockRef.current);
     };
   }, [engine, frozen, followPointer]);
 
-  return { frame, svgRef };
+  return { ...display, svgRef };
 }
 
 function BotDots({ dots, ink, paper }: { dots: BotFrame['dots']; ink: string; paper: string }) {
@@ -130,8 +137,9 @@ function BotDots({ dots, ink, paper }: { dots: BotFrame['dots']; ink: string; pa
 }
 
 /** 官方 SVG 结构的 React 适配；不是上游发布的 React 组件。 */
-function BloubAvatar({ state, frozen, expression = DEFAULT_EXPRESSION, shape = DEFAULT_SHAPE, followPointer = true }: BloubAvatarProps) {
-  const { frame, svgRef } = useBloubFrame(state, frozen, expression, shape, followPointer);
+function BloubAvatar({ state, frozen, expression = DEFAULT_EXPRESSION, shape = DEFAULT_SHAPE, followPointer = true,
+  rhythmAnalyser = null }: BloubAvatarProps) {
+  const { frame, pulse, svgRef } = useBloubFrame({ state, frozen, expression, shape, followPointer, rhythmAnalyser });
   const uid = `bloub-${useId().replace(/:/g, '')}`;
   const maskId = `${uid}-mask`;
   const [palette, setPalette] = useState({ ink: '#0a0a0c', paper: '#f6f6f8' });
@@ -170,27 +178,29 @@ function BloubAvatar({ state, frozen, expression = DEFAULT_EXPRESSION, shape = D
           </linearGradient>
         ))}
       </defs>
-      <g fill="none" strokeLinecap="round">
-        {frame.arcs.map((arc) => (
-          <path key={arc.id} d={arc.back} stroke={`url(#${uid}-${arc.id})`}
-            strokeWidth={arc.width} opacity={arc.opacity} />
-        ))}
-      </g>
-      {frame.dotsBehind && <BotDots dots={frame.dots} {...palette} />}
-      <g opacity={frame.bodyAlpha}>
-        {/* 官方的眼睛是遮罩开孔；底色阻止后方轨道从眼睛中透出。 */}
-        <path d={frame.bodyPath} fill={palette.paper} />
-        <g mask={`url(#${maskId})`}>
-          <rect x={-VB} y={-VB} width={VB * 2} height={VB * 2} fill={palette.ink} />
+      <g className="bloub-motion" transform={pulse > 0 ? `translate(0 ${-12 * pulse}) scale(${1 + 0.12 * pulse})` : undefined}>
+        <g fill="none" strokeLinecap="round">
+          {frame.arcs.map((arc) => (
+            <path key={arc.id} d={arc.back} stroke={`url(#${uid}-${arc.id})`}
+              strokeWidth={arc.width} opacity={arc.opacity} />
+          ))}
         </g>
-      </g>
-      {!frame.dotsBehind && <BotDots dots={frame.dots} {...palette} />}
-      {frame.notif && <circle cx={frame.notif.x} cy={frame.notif.y} r={frame.notif.r} fill={NOTIF_BLUE} />}
-      <g fill="none" strokeLinecap="round">
-        {frame.arcs.map((arc) => (
-          <path key={arc.id} d={arc.front} stroke={`url(#${uid}-${arc.id})`}
-            strokeWidth={arc.width} opacity={arc.opacity} />
-        ))}
+        {frame.dotsBehind && <BotDots dots={frame.dots} {...palette} />}
+        <g opacity={frame.bodyAlpha}>
+          {/* 官方的眼睛是遮罩开孔；底色阻止后方轨道从眼睛中透出。 */}
+          <path d={frame.bodyPath} fill={palette.paper} />
+          <g mask={`url(#${maskId})`}>
+            <rect x={-VB} y={-VB} width={VB * 2} height={VB * 2} fill={palette.ink} />
+          </g>
+        </g>
+        {!frame.dotsBehind && <BotDots dots={frame.dots} {...palette} />}
+        {frame.notif && <circle cx={frame.notif.x} cy={frame.notif.y} r={frame.notif.r} fill={NOTIF_BLUE} />}
+        <g fill="none" strokeLinecap="round">
+          {frame.arcs.map((arc) => (
+            <path key={arc.id} d={arc.front} stroke={`url(#${uid}-${arc.id})`}
+              strokeWidth={arc.width} opacity={arc.opacity} />
+          ))}
+        </g>
       </g>
     </svg>
   );

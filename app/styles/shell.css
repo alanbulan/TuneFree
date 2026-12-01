@@ -20,7 +20,7 @@
   height: 100%;
   display: grid;
   grid-template-columns: 216px minmax(0, 1fr);
-  grid-template-rows: 54px minmax(0, 1fr) 96px;
+  grid-template-rows: 54px minmax(0, 1fr) auto;
   overflow: hidden;
   background: var(--ios-bg);
   transition: grid-template-columns .28s cubic-bezier(.2,.8,.2,1);
@@ -123,7 +123,8 @@
   padding: 14px;
   border-right: 1px solid var(--line);
   background: var(--surface-soft-2);
-  overflow: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .sidebar-topline { display: flex; align-items: center; justify-content: space-between; min-height: 34px; margin-bottom: 26px; padding-left: 10px; }
 .sidebar-navigation { display: grid; gap: 24px; width: 100%; }
@@ -248,12 +249,11 @@
   grid-row: 3;
   position: relative;
   display: grid;
-  grid-template-columns: 300px minmax(320px, 1fr) 430px;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1fr) fit-content(46%);
   align-items: center;
   gap: 18px;
   min-height: 96px;
   padding: 12px 22px 14px;
-  overflow: hidden;
   border: 0;
   background: transparent;
   z-index: 3;
@@ -307,7 +307,7 @@
 .transport-mini-lyric:hover { color: var(--accent); background: var(--glass-bg-soft); }
 .transport-controls,
 .transport-tools { display: flex; align-items: center; justify-content: center; gap: 10px; }
-.transport-tools { justify-content: flex-end; gap: 7px; }
+.transport-tools { min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .control-button { width: 32px; height: 32px; border-radius: 999px; }
 .control-button:hover { color: var(--accent); background: rgba(var(--accent-rgb),.08); }
 .control-button.primary { width: 40px; height: 40px; color: #fff; background: var(--accent); box-shadow: 0 3px 10px rgba(var(--accent-rgb),.16); }

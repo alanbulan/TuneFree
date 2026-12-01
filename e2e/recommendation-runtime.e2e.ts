@@ -74,6 +74,15 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByRole('button', { name: /^Bloub 音乐伙伴，正在为你挑选音乐/ })).toBeVisible();
     const navigate = (name: string) => page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name, exact: true }).click();
     await navigate('设置');
+    const advanced = page.getByRole('button', { name: '高级参数', exact: true });
+    await advanced.click();
+    const fields = page.getByRole('region', { name: '高级参数' }).getByRole('spinbutton');
+    await expect(fields).toHaveCount(3);
+    const boxes = await Promise.all([0, 1, 2].map((index) => fields.nth(index).boundingBox()));
+    expect(boxes.every((box) => box && box.y === boxes[0]?.y && box.height === boxes[0]?.height)).toBe(true);
+    const gridBox = await page.locator('.settings-number-grid').boundingBox();
+    expect(boxes[2]!.x + boxes[2]!.width).toBeCloseTo(gridBox!.x + gridBox!.width, 0);
+    await advanced.click();
     const card = page.locator('.task-progress-card');
     await expect(card.locator('.task-progress-row').nth(0).getByText('已完成', { exact: true })).toBeVisible();
     await expect(card.getByText('运行中', { exact: true })).toBeVisible();

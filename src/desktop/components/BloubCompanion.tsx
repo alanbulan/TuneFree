@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { usePlayerNowPlaying } from '../../core/contexts/PlayerContext';
+import { usePlayerAnalyser, usePlayerNowPlaying } from '../../core/contexts/PlayerContext';
 import type { StateId } from '../../../vendor/bloub/src/bot/states';
 import { useCompanionThinking } from '../hooks/useCompanionThinking';
 import { useCompanionPosition, useReducedMotion } from './useCompanionPosition';
@@ -31,6 +31,7 @@ export default function BloubCompanion({ aiBusy = false }: { aiBusy?: boolean })
   const [selection, setSelection] = useState<BloubSelection | null>(null);
   const handleRef = useRef<HTMLDivElement>(null);
   const { currentSong, isPlaying, isLoading, isNearEnd } = usePlayerNowPlaying();
+  const { analyser } = usePlayerAnalyser();
   const thinking = useCompanionThinking(aiBusy);
   const reducedMotion = useReducedMotion();
   const { petRef, position, dragging, movementAction, handlePointerDown,
@@ -123,6 +124,7 @@ export default function BloubCompanion({ aiBusy = false }: { aiBusy?: boolean })
             <BloubAvatar state={state} frozen={reducedMotion}
               expression={expression}
               shape={selection?.kind === 'shape' ? selection.id : undefined}
+              rhythmAnalyser={state === 'orbit' && mood === 'playing' && !selection ? analyser : null}
               followPointer={selection?.kind !== 'expression'} />
           </Suspense>
         )}

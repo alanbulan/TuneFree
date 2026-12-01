@@ -78,9 +78,9 @@ describe('Bloub 官方帧的 React 适配', () => {
     expect(frames.size).toBe(0);
   });
 
-  it('跟随鼠标但忽略触摸，离开/切换无脸动画时释放注视', () => {
+  it('播放时眼睛能朝左、右和下方看，忽略触摸并在指针离开时释放注视', () => {
     const look = vi.spyOn(BotEngine.prototype, 'setLook');
-    const view = render(<BloubAvatar state="idle" frozen={false} />);
+    const view = render(<BloubAvatar state="orbit" frozen={false} />);
     const svg = view.container.querySelector('svg')!;
     step(10); // 零尺寸窗口不会向引擎写入无效坐标。
     expect(look).not.toHaveBeenCalled();
@@ -88,16 +88,52 @@ describe('Bloub 官方帧的 React 适配', () => {
       width: 112, height: 112, right: 132, bottom: 132, toJSON: () => ({}) });
     fireEvent.pointerMove(window, { pointerType: 'touch', clientX: 200, clientY: 100 });
     step(26);
-    fireEvent.pointerMove(window, { pointerType: 'mouse', clientX: 200, clientY: 100 });
-    step(42);
-    expect(look).toHaveBeenCalled();
-    expect(JSON.stringify(look.mock.calls)).not.toContain('NaN');
-    fireEvent.pointerLeave(document); step(58);
-    view.rerender(<BloubAvatar state="orbit" frozen={false} />); step(74);
-    expect(look.mock.calls.some(([target]) => target === null)).toBe(true);
-    view.rerender(<BloubAvatar state="idle" frozen={false} followPointer={false} />);
-    look.mockClear(); step(90);
     expect(look).not.toHaveBeenCalled();
+    fireEvent.pointerMove(window, { pointerType: 'mouse', clientX: 200, clientY: 76 });
+    step(42);
+    expect(look.mock.lastCall?.[0]?.yaw).toBeGreaterThan(0);
+    fireEvent.pointerMove(window, { pointerType: 'mouse', clientX: 1, clientY: 220 });
+    step(58);
+    expect(look.mock.lastCall?.[0]?.yaw).toBeLessThan(0);
+    expect(look.mock.lastCall?.[0]?.pitch).toBeLessThan(0);
+    view.rerender(<BloubAvatar state="thinking" frozen={false} />); step(74);
+    expect(look.mock.lastCall?.[0]).toBeNull();
+    view.rerender(<BloubAvatar state="orbit" frozen={false} />); step(90);
+    fireEvent.pointerLeave(document); step(106);
+    expect(look.mock.lastCall?.[0]).toBeNull();
+    view.rerender(<BloubAvatar state="idle" frozen={false} followPointer={false} />);
+    look.mockClear(); step(122);
+    expect(look).not.toHaveBeenCalled();
+  });
+
+  it('只在可读取的低频起音上产生节拍动作，暂停后衰减', () => {
+    let level = -Infinity;
+    const read = vi.fn((spectrum: Float32Array) => spectrum.fill(level));
+    const context = { state: 'running', sampleRate: 48_000 };
+    const analyser = { context, fftSize: 2048, frequencyBinCount: 1024, getFloatFrequencyData: read } as unknown as AnalyserNode;
+    const view = render(<BloubAvatar state="orbit" frozen={false} rhythmAnalyser={analyser} />);
+    const transform = () => view.container.querySelector('.bloub-motion')?.getAttribute('transform');
+    step(16); step(32);
+    expect(transform()).toBeNull();
+    level = -27;
+    step(48);
+    expect(transform()).toContain('scale(1.12)');
+    for (let time = 64; time <= 800; time += 16) step(time);
+    expect(transform()).toBeNull();
+    level = -Infinity;
+    for (let time = 816; time <= 1152; time += 16) step(time);
+    level = -26;
+    step(1168);
+    expect(transform()).not.toBeNull();
+    view.rerender(<BloubAvatar state="idle" frozen={false} />);
+    read.mockClear();
+    for (let time = 1184; time <= 1904; time += 16) step(time);
+    expect(transform()).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    context.state = 'suspended';
+    view.rerender(<BloubAvatar state="orbit" frozen={false} rhythmAnalyser={analyser} />);
+    step(1920);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('深浅主题同步官方配色，多个实例的 SVG 标识互不冲突', async () => {
@@ -119,10 +155,10 @@ describe('Bloub 官方帧的 React 适配', () => {
     sample.mockClear();
     for (let time = 8; time <= 1000; time += 8) step(time);
     expect(sample.mock.calls.length).toBeLessThanOrEqual(63);
-    expect(bounds).toHaveBeenCalledOnce();
+    expect(bounds).not.toHaveBeenCalled();
     fireEvent.pointerMove(window, { pointerType: 'mouse', clientX: 400, clientY: 200 });
-    step(1024); expect(bounds).toHaveBeenCalledTimes(2);
-    fireEvent.resize(window); step(1040); expect(bounds).toHaveBeenCalledTimes(3);
+    step(1024); expect(bounds).toHaveBeenCalledOnce();
+    fireEvent.resize(window); step(1040); expect(bounds).toHaveBeenCalledTimes(2);
     view.unmount(); expect(frames.size).toBe(0);
   });
 
@@ -138,8 +174,8 @@ describe('Bloub 官方帧的 React 适配', () => {
     expect(after - before).toBeGreaterThan(0.9);
     fireEvent.pointerMove(window, { pointerType: 'mouse', clientX: 400, clientY: 200 });
     sample.mockClear();
-    for (let time = 3008; time <= 3500; time += 8) step(time);
-    expect(sample.mock.calls.length).toBeGreaterThanOrEqual(28);
+    for (let time = 3008; time <= 3240; time += 8) step(time);
+    expect(sample.mock.calls.length).toBeGreaterThanOrEqual(13);
     fireEvent.pointerLeave(document);
     for (let time = 3508; time <= 5000; time += 8) step(time);
     view.rerender(<BloubAvatar state="orbit" frozen={false} />);

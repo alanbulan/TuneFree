@@ -98,12 +98,16 @@ describe('原生音频元素事件', () => {
 describe('播放器音频生命周期', () => {
   it('仅初始化一个元素，进度按阈值刷新，暂停停止帧，卸载释放音源与请求', () => {
     const h = harness(); h.runtime.isPlaying = true;
-    const { result, rerender, unmount } = renderHook(() => useAudioLifecycle(h.runtime, h.recommendation, h.recovery));
+    const { result, rerender, unmount } = renderHook(
+      (runtime) => useAudioLifecycle(runtime, h.recommendation, h.recovery),
+      { initialProps: h.runtime },
+    );
     const audio = h.refs.audio.current as unknown as TestAudio;
     expect(frames.size).toBe(1); audio.currentTime = 0.05; act(step); expect(h.runtime.setCurrentTime).not.toHaveBeenCalled();
     audio.currentTime = 1.2; act(step); expect(h.runtime.setCurrentTime).toHaveBeenLastCalledWith(1.2);
     act(() => result.current.updateCurrentTimeState(NaN)); expect(h.runtime.setCurrentTime).toHaveBeenLastCalledWith(0);
-    h.runtime.isPlaying = false; rerender(); expect(frames.size).toBe(0);
+    rerender({ ...h.runtime, isPlaying: false }); expect(frames.size).toBe(0);
+    expect(h.refs.audio.current).toBe(audio);
     act(() => result.current.clearActiveAudioSource()); expect(audio.load).toHaveBeenCalledOnce(); expect(h.setDuration).toHaveBeenLastCalledWith(0);
     h.refs.playAbort.current = new AbortController(); h.refs.preloadAbort.current = new AbortController();
     const playSignal = h.refs.playAbort.current.signal, preloadSignal = h.refs.preloadAbort.current.signal;
@@ -113,6 +117,23 @@ describe('播放器音频生命周期', () => {
     expect(h.refs.progressFrame.current).toBeNull();
     expect(audio.load).toHaveBeenCalledTimes(2); expect(h.refs.audio.current).toBeNull();
     expect(h.refs.audioContext.current).toBeNull(); expect(h.refs.handlers.current).toBeNull();
+  });
+
+  it('显式换源时使用最近提交的事件回调，同时保留正在使用的音频元素', () => {
+    const h = harness();
+    const { result, rerender } = renderHook(
+      (recommendation) => useAudioLifecycle(h.runtime, recommendation, h.recovery),
+      { initialProps: h.recommendation },
+    );
+    const first = h.refs.audio.current;
+    const logPlaybackEvent = vi.fn();
+    rerender({ ...h.recommendation, logPlaybackEvent });
+    expect(h.refs.audio.current).toBe(first);
+    const audio = result.current.createAudioElement(false);
+    audio.currentTime = 32;
+    act(() => audio.dispatchEvent(new Event('timeupdate')));
+    expect(logPlaybackEvent).toHaveBeenCalledWith('play_30s', song('1'), 32, 100);
+    expect(h.recommendation.logPlaybackEvent).not.toHaveBeenCalled();
   });
 
   it('音频图只连接一次，恢复可见页面中的暂停上下文并发布媒体会话', async () => {

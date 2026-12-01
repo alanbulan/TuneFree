@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { parseSongFull } from "../services/api";
 import { getSourceGeneration } from "../services/sources/registry";
+import { verifySourceMedia } from "../services/sources/playbackVerification";
 import { pruneExpiredEntries } from "../utils/boundedCache";
 import { throwIfAborted } from "../services/proxy";
 import type { ResolveOptions } from "../services/resolver";
@@ -54,7 +55,8 @@ export const useSongResolver = (runtime: PlayerRuntime) => {
     if (cached && cached.expiresAt > Date.now()) return { parsed: cached.data, cacheKey };
     if (cached) parsedSongCacheRef.current.delete(cacheKey);
     try {
-      const parsed = await parseSongFull(song.id, song.source, quality, song, { ...options, deferMetadata: true });
+      const parsed = await parseSongFull(song.id, song.source, quality, song,
+        { ...options, deferMetadata: true, verifyMedia: verifySourceMedia });
       throwIfAborted(options?.signal);
       // A login/logout during resolution invalidates both script and account URLs.
       if (getParsedSongCacheKey(song, quality) !== cacheKey) {

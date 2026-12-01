@@ -91,6 +91,20 @@ describe('lxProvider', () => {
     expect(sandbox.calls[0].info.type).toBe('320k');
   });
 
+  it('未经媒体核验的缓存不会用于严格播放解析', async () => {
+    const url = 'https://cdn.test/preview.mp3';
+    const sandbox = createSandboxStub(() => urlOutcome(url));
+    const provider = createProvider(sandbox, {});
+    await expect(provider.getUrl!(request())).resolves.toBe(url);
+    sandbox.call = vi.fn(async (_source, _action, _info, options) => {
+      await options?.verifyMusicUrl?.(url);
+      return { ok: false, mediaRejected: true, result: null, error: '只有试听' };
+    });
+    const verifyMedia = vi.fn(async () => 60);
+    await expect(provider.getUrl!(request({ verifyMedia, durationSeconds: 260 }))).rejects.toThrow('只有试听');
+    expect(verifyMedia).toHaveBeenCalledWith(url, 260, undefined);
+  });
+
   it('声明的音质列表为空或未声明 musicUrl 时直接返回 null', async () => {
     const empty = createSandboxStub(() => urlOutcome('u'));
     expect(await createProvider(empty, { qualitys: [] }).getUrl!(request())).toBeNull();

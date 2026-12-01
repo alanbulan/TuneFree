@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { Song } from "../types";
 import { createManagedAudioElement, detachAudioHandlers } from "./audioElement";
 import { getFiniteAudioDuration } from "./playerUtils";
@@ -7,6 +7,12 @@ import type { PlayerRuntime } from "./usePlayerRuntime";
 import type { RecommendationPlayback } from "./useRecommendationPlayback";
 import type { PlayerRefs } from "./types";
 import { canAnalyseMediaUrl } from '../services/playbackMediaUrl';
+
+const cancelProgressFrame = (refs: PlayerRefs): void => {
+  if (refs.progressFrame.current === null) return;
+  window.cancelAnimationFrame(refs.progressFrame.current);
+  refs.progressFrame.current = null;
+};
 
 const disposeAudio = (refs: PlayerRefs): void => {
   const audio = refs.audio.current;
@@ -20,10 +26,7 @@ const disposeAudio = (refs: PlayerRefs): void => {
   }
   refs.playAbort.current?.abort();
   refs.preloadAbort.current?.abort();
-  if (refs.progressFrame.current !== null) {
-    window.cancelAnimationFrame(refs.progressFrame.current);
-    refs.progressFrame.current = null;
-  }
+  cancelProgressFrame(refs);
   if (refs.audioContext.current) void refs.audioContext.current.close().catch(() => {});
   refs.audioContext.current = null;
   refs.sourceNode.current = null;
@@ -31,10 +34,55 @@ const disposeAudio = (refs: PlayerRefs): void => {
   refs.audioContextConnected.current = false;
 };
 
-const cancelProgressFrame = (refs: PlayerRefs): void => {
-  if (refs.progressFrame.current === null) return;
-  window.cancelAnimationFrame(refs.progressFrame.current);
-  refs.progressFrame.current = null;
+const startProgressFrames = (refs: PlayerRefs, syncPlaybackTime: () => void): (() => void) => {
+  const tick = () => {
+    syncPlaybackTime();
+    refs.progressFrame.current = window.requestAnimationFrame(tick);
+  };
+  refs.progressFrame.current = window.requestAnimationFrame(tick);
+  return () => cancelProgressFrame(refs);
+};
+
+const recordPlaybackTime = (refs: PlayerRefs, setCurrentTime: (time: number) => void, time: number): void => {
+  const nextTime = Number.isFinite(time) ? Math.max(0, time) : 0;
+  refs.lastProgressTime.current = nextTime;
+  setCurrentTime(nextTime);
+};
+
+const connectAudioAnalyser = (
+  refs: PlayerRefs,
+  setAnalyser: (analyser: AnalyserNode) => void,
+  restorePlainAudio: (media: HTMLAudioElement) => HTMLAudioElement,
+): void => {
+  const media = refs.audio.current;
+  if (refs.isIOS.current || refs.audioContext.current || !media) return;
+  // 没有 CORS 的跨域媒体接入 Web Audio 会被规范强制静音，不能为了频谱破坏播放。
+  if (!media.crossOrigin && !canAnalyseMediaUrl(media.src)) return;
+  let context: AudioContext | undefined;
+  let boundToContext = false;
+  try {
+    const AudioContextClass = window.AudioContext ||
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return;
+    context = new AudioContextClass();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.7;
+    const source = context.createMediaElementSource(media);
+    boundToContext = true;
+    source.connect(analyser);
+    analyser.connect(context.destination);
+    refs.audioContext.current = context;
+    refs.sourceNode.current = source;
+    refs.audioContextConnected.current = true;
+    refs.analyser.current = analyser;
+    setAnalyser(analyser);
+  } catch (error) {
+    // 已绑定 MediaElementSource 的元素不能从关闭的 context 脱离；更换元素恢复普通播放。
+    void context?.close().catch(() => {});
+    if (boundToContext) restorePlainAudio(media);
+    console.warn("音频分析不可用，频谱已停止，普通播放仍可使用", error);
+  }
 };
 
 export const useAudioLifecycle = (
@@ -44,11 +92,12 @@ export const useAudioLifecycle = (
 ) => {
   const { refs, isPlaying, setAnalyser, setCurrentTime, setDuration, setPlaybackOrigin } = runtime;
   const dependenciesRef = useRef({ runtime, recommendation, recovery });
-  dependenciesRef.current = { runtime, recommendation, recovery };
+  useLayoutEffect(() => {
+    dependenciesRef.current = { runtime, recommendation, recovery };
+  }, [runtime, recommendation, recovery]);
+
   const updateCurrentTimeState = useCallback((time: number) => {
-    const nextTime = Number.isFinite(time) ? Math.max(0, time) : 0;
-    refs.lastProgressTime.current = nextTime;
-    setCurrentTime(nextTime);
+    recordPlaybackTime(refs, setCurrentTime, time);
   }, [refs, setCurrentTime]);
 
   const clearActiveAudioSource = useCallback(() => {
@@ -90,9 +139,7 @@ export const useAudioLifecycle = (
   useEffect(() => {
     createAudioElement(false);
     return () => disposeAudio(refs);
-    // Audio 元素只在 Provider 生命周期内初始化一次，重建由播放源策略显式触发。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [createAudioElement, refs]);
 
   const restorePlainAudio = useCallback((media: HTMLAudioElement): HTMLAudioElement => {
     const settings = { src: media.src, time: media.currentTime, volume: media.volume,
@@ -118,35 +165,7 @@ export const useAudioLifecycle = (
   }, [createAudioElement, refs]);
 
   const initAudioContext = useCallback(() => {
-    if (refs.isIOS.current || refs.audioContext.current || !refs.audio.current) return;
-    // 没有 CORS 的跨域媒体接入 Web Audio 会被规范强制静音，不能为了频谱破坏播放。
-    if (!refs.audio.current.crossOrigin && !canAnalyseMediaUrl(refs.audio.current.src)) return;
-    let context: AudioContext | undefined;
-    const media = refs.audio.current;
-    let boundToContext = false;
-    try {
-      const AudioContextClass = window.AudioContext ||
-        (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioContextClass) return;
-      context = new AudioContextClass();
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.7;
-      const source = context.createMediaElementSource(media);
-      boundToContext = true;
-      source.connect(analyser);
-      analyser.connect(context.destination);
-      refs.audioContext.current = context;
-      refs.sourceNode.current = source;
-      refs.audioContextConnected.current = true;
-      refs.analyser.current = analyser;
-      setAnalyser(analyser);
-    } catch (error) {
-      // 已绑定 MediaElementSource 的元素不能从关闭的 context 脱离；更换元素恢复普通播放。
-      void context?.close().catch(() => {});
-      if (boundToContext) restorePlainAudio(media);
-      console.warn("音频分析不可用，频谱已停止，普通播放仍可使用", error);
-    }
+    connectAudioAnalyser(refs, setAnalyser, restorePlainAudio);
   }, [refs, setAnalyser, restorePlainAudio]);
 
   const resumeAudioContext = useCallback(async (): Promise<HTMLAudioElement | null> => {
@@ -216,12 +235,7 @@ export const useAudioLifecycle = (
       syncPlaybackTime(true);
       return;
     }
-    const tick = () => {
-      syncPlaybackTime();
-      refs.progressFrame.current = window.requestAnimationFrame(tick);
-    };
-    refs.progressFrame.current = window.requestAnimationFrame(tick);
-    return () => cancelProgressFrame(refs);
+    return startProgressFrames(refs, syncPlaybackTime);
   }, [isPlaying, refs, syncPlaybackTime]);
 
   return useMemo(() => ({

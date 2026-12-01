@@ -18,6 +18,7 @@ const progressHook = vi.hoisted(() => vi.fn(() => ({
 
 vi.mock('../../../core/contexts/PlayerContext', () => ({
   usePlayerNowPlaying: () => nowPlaying,
+  usePlayerAnalyser: () => ({ analyser: null }),
   usePlayerProgress: progressHook,
 }));
 

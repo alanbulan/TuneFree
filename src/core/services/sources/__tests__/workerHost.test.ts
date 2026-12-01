@@ -936,6 +936,28 @@ describe('LxSandbox', () => {
     expect(emptyError.sandbox.getSnapshot().error).toBe('沙箱运行期错误');
   });
 
+  it('区分地址、实际整曲和脚本声明的试听', async () => {
+    const { sandbox, controls } = await mountSandbox();
+    const url = 'https://media.test/song.mp3';
+    const verifyMusicUrl = vi.fn(async () => 240.6);
+    const invoke = (result: unknown, verify = true) => {
+      const call = sandbox.call('wy', 'musicUrl', { type: '128k' }, verify ? { verifyMusicUrl } : {});
+      const message = lastOf(controls.posted);
+      if (message?.kind !== 'invoke') throw new Error('测试沙箱未发出调用');
+      controls.emit({ kind: 'invoke-result', callId: message.callId, result });
+      return call;
+    };
+    await expect(invoke(url, false)).resolves.toMatchObject({ ok: true });
+    expect(sandbox.getSnapshot().calls[0]).toMatchObject({ message: '已返回播放地址，待核验' });
+    await expect(invoke({ url, freeTrialInfo: { end: 60 } })).resolves.toMatchObject({ ok: false, mediaRejected: true });
+    expect(verifyMusicUrl).not.toHaveBeenCalled();
+    await expect(invoke(url)).resolves.toMatchObject({ ok: true, mediaSeconds: 240.6 });
+    expect(sandbox.getSnapshot().calls[0]).toMatchObject({ message: '已核验音频时长 241 秒', mediaSeconds: 240.6 });
+    verifyMusicUrl.mockRejectedValueOnce(new Error('音频只有 60 秒'));
+    await expect(invoke(url)).resolves.toMatchObject({ ok: false, error: '音频只有 60 秒', mediaRejected: true });
+    expect(sandbox.getSnapshot().calls[0]).toMatchObject({ ok: false, message: '音频只有 60 秒' });
+  });
+
   it('脚本未处理的 Promise 异常会中止已初始化沙箱，并结算在途调用', async () => {
     const { sandbox, controls } = await mountSandbox();
     const pending = sandbox.call('wy', 'musicUrl', { type: '128k' });
