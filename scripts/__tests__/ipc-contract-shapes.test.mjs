@@ -12,13 +12,14 @@ const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\
 const rust = stripComments([...rustTree('src-tauri/src/app'), read('src-tauri/src/recommendation/model.rs')].join('\n'));
 const commands = stripComments(read('src/core/ipc/commands.ts'));
 const types = stripComments(read('src/core/ipc/types.ts'));
-const names = ['download_song_to_local', 'sync_recommendation_library', 'mark_frontend_ready', 'get_runtime_info'];
+const names = ['download_song_to_local', 'sync_recommendation_library', 'mark_frontend_ready', 'get_runtime_info',
+  'get_listening_portrait', 'generate_listening_portrait'];
 const check = (commandText = commands, typeText = types, rustText = rust) =>
   checkCommandShapes(rustText, commandText, typeText, names);
 
 describe('IPC 参数和数据结构门禁', () => {
   it('检查真实代码，并排除 Tauri 注入的窗口和 State 参数', () => {
-    expect(check()).toBe(11);
+    expect(check()).toBe(15);
   });
   it('参数名称或返回类型漂移时失败', () => {
     expect(() => check(commands.replace('taskId: string; metadata:', 'task_id: string; metadata:'))).toThrow(/字段不一致/);
@@ -36,5 +37,9 @@ describe('IPC 参数和数据结构门禁', () => {
   it('原生系统信息字段漂移时失败', () => {
     expect(() => check(commands, types.replace('os: string;', 'platform: string;'))).toThrow(/RuntimeInfo 字段不一致/);
     expect(() => check(commands, types.replace('arch: string;', 'arch: number;'))).toThrow(/RuntimeInfo.arch 不一致/);
+  });
+  it('听歌画像样本和证据字段漂移时失败', () => {
+    expect(() => check(commands, types.replace('sampleTracks: number;', 'sampleTracks: string;'))).toThrow(/ListeningPortraitState.sampleTracks 不一致/);
+    expect(() => check(commands, types.replace('evidenceSongs: string[];', 'evidenceSongs: string;'))).toThrow(/ListeningPortraitDimension.evidenceSongs 不一致/);
   });
 });

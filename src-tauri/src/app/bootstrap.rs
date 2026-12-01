@@ -406,6 +406,8 @@ fn build_application(context: BootstrapContext) -> tauri::App {
             system_commands::get_runtime_info,
             system_commands::mark_frontend_ready,
             recommendation_commands::log_recommendation_event,
+            recommendation_commands::get_listening_portrait,
+            recommendation_commands::generate_listening_portrait,
             recommendation_commands::sync_recommendation_library,
             recommendation_commands::get_similar_songs,
             recommendation_commands::get_recommendation_job,

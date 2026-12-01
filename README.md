@@ -20,7 +20,7 @@
 
 TuneFree Desktop 是 TuneFree 的 Tauri v2 桌面客户端，主开发分支为 `tauri`。界面由 React 与 TypeScript 构建，Rust 承担账号登录与解析、系统集成、本地代理和推荐数据管理；应用复用系统 WebView。
 
-当前桌面正式版为 [v1.1.46](https://github.com/alanbulan/TuneFree/releases/tag/v1.1.46)（2026-11-15）。本页介绍桌面端；仓库中历史移动端版本使用独立版本标签。
+桌面安装包与当前正式版本见 [GitHub Releases](https://github.com/alanbulan/TuneFree/releases/latest)。本页介绍桌面端；仓库中历史移动端版本使用独立版本标签。
 
 ## 下载安装
 
@@ -181,11 +181,11 @@ scripts/                      架构、IPC、发布和运行验收脚本
 
 目录职责与新增模块约定见[代码与目录约定](./docs/code-structure.md)；最新测量方法、优化与边界见[桌面性能检测](./docs/performance-review-2026-11-15.md)。
 
-**v1.1.46** 调整音乐伙伴、频谱与桌面歌词的更新频率，减少持续播放和空闲时的绘制工作；推荐数据库迁移按日期和顺序拆成独立 SQL 文件，保留旧库升级行为。详情见[版本说明](./docs/releases/v1.1.46.md)。
+**v1.1.49** 新增 AI 听歌人格、五维雷达与音乐依据解读；颜色随画像动态生成，分析区域和弹窗带过渡动画。继续优化最小窗口、侧栏收展和歌词布局，播放栏保持 96px。详情见[版本说明](./docs/releases/v1.1.49.md)。
 
 ## 开发与验证
 
-v1.1.46 的 CI 环境使用 Node.js 26.13.0、npm 12.2.1、Rust 1.99.1（`rust-toolchain.toml` 固定；最低 Rust 版本为 1.95）。Windows 需要 Visual Studio C++ Build Tools 与 WebView2；macOS 需要 Xcode Command Line Tools。沿用已有开发环境与项目锁文件，具体安装和构建见[安装指南](./INSTALL_GUIDE.md#开发环境)。
+CI 环境使用 Node.js 26.13.0、npm 12.2.1、Rust 1.99.1（`rust-toolchain.toml` 固定；最低 Rust 版本为 1.95）。Windows 需要 Visual Studio C++ Build Tools 与 WebView2；macOS 需要 Xcode Command Line Tools。沿用已有开发环境与项目锁文件，具体安装和构建见[安装指南](./INSTALL_GUIDE.md#开发环境)。
 
 ```sh
 npm ci

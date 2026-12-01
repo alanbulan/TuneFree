@@ -18,6 +18,7 @@ import type {
 import type { Song } from '../types';
 import { normalizeMusicUrl } from './utils';
 import { stripRuntimeSongFields } from './songStorage';
+import { notifyListeningEvidenceChanged } from './listeningPortrait';
 
 export const RECOMMENDATION_CHANGED_EVENT = 'tunefree:recommendation-changed';
 export type RecommendationChangeReason = 'config' | 'cleared';
@@ -77,6 +78,7 @@ export async function logRecommendationEvent(event: RecommendationEvent): Promis
   await invokeCommand('log_recommendation_event', { event: { ...event,
     ...(event.song ? { song: stripRuntimeSongFields(event.song) } : {}),
   } });
+  if (event.eventType === 'play_start') notifyListeningEvidenceChanged();
 }
 
 export async function syncRecommendationLibrary(snapshot: LibrarySnapshot): Promise<boolean> {
@@ -88,7 +90,9 @@ export async function syncRecommendationLibrary(snapshot: LibrarySnapshot): Prom
     currentSong: snapshot.currentSong ? stripRuntimeSongFields(snapshot.currentSong) : null,
     ...(snapshot.delta ? { delta: { ...snapshot.delta, upsertSongs: snapshot.delta.upsertSongs.map(stripRuntimeSongFields) } } : {}),
   };
-  return invokeCommand('sync_recommendation_library', { snapshot: stableSnapshot });
+  const synced = await invokeCommand('sync_recommendation_library', { snapshot: stableSnapshot });
+  if (synced) notifyListeningEvidenceChanged();
+  return synced;
 }
 
 export async function getRecommendationJob(jobId: string): Promise<RecommendationJob | null> {

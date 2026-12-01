@@ -476,7 +476,7 @@
 @media (max-width: 1100px) {
   .desktop-shell { grid-template-columns: 188px minmax(0,1fr); }
   .desktop-shell.sidebar-collapsed { grid-template-columns: 64px minmax(0,1fr); }
-  .transport { padding: 8px 18px 10px; }
+  .transport { padding: 4px 18px; }
   .transport-tools { gap: 4px 5px; }
   .transport-tools .icon-button { width: 26px; height: 26px; }
   .transport-tools .quality-button { min-height: 26px; padding: 0 7px; font-size: 10px; }
@@ -545,6 +545,6 @@
 @media (max-height: 780px) {
   .sidebar .sidebar-topline { flex-shrink: 0; margin-bottom: 14px; }
   .sidebar-navigation { gap: 12px; }
-  .sidebar .nav-button { min-height: 38px; }
+  .sidebar .nav-button { height: 38px; min-height: 38px; }
   .nav-group-secondary { padding-top: 12px; }
 }

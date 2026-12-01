@@ -2,6 +2,48 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ListeningPortraitBasis {
+    pub track_count: usize,
+    pub library_track_count: usize,
+    pub artist_count: usize,
+    pub recent_play_count: Option<usize>,
+    pub recent_track_count: Option<usize>,
+    pub includes_recent_plays: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningPortraitDimension {
+    pub key: String,
+    pub score: u8,
+    pub reason: String,
+    pub evidence_songs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningPortrait {
+    pub personality: String,
+    pub tagline: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub dimensions: Vec<ListeningPortraitDimension>,
+    pub generated_at: i64,
+    pub model: String,
+    pub basis: ListeningPortraitBasis,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningPortraitState {
+    pub status: String,
+    pub sample_tracks: usize,
+    pub includes_recent_plays: bool,
+    pub portrait: Option<ListeningPortrait>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RecSong {
     pub id: serde_json::Value,
     pub source: String,

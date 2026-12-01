@@ -2,6 +2,7 @@ mod candidates;
 mod feedback;
 mod jobs;
 mod library;
+mod portrait;
 mod storage;
 
 #[cfg(test)]
@@ -98,6 +99,8 @@ pub struct RecommendationService {
     recommendation_generation: Arc<AtomicU64>,
     weak_signal_count: Arc<AtomicU64>,
     cloud_cancel: Arc<Mutex<watch::Sender<bool>>>,
+    portrait_generation: Arc<AtomicU64>,
+    portrait_request: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl RecommendationService {
@@ -122,6 +125,8 @@ impl RecommendationService {
             recommendation_generation: Arc::new(AtomicU64::new(1)),
             weak_signal_count: Arc::new(AtomicU64::new(0)),
             cloud_cancel: Arc::new(Mutex::new(watch::channel(false).0)),
+            portrait_generation: Arc::new(AtomicU64::new(0)),
+            portrait_request: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 

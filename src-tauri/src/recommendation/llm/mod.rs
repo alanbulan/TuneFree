@@ -102,7 +102,7 @@ pub(super) fn load_request_context(conn: &Connection) -> Result<LlmRequestContex
     })
 }
 
-pub(super) async fn request_json_with_fallback(
+pub(crate) async fn request_json_with_fallback(
     provider: &OpenAiCompatibleProvider,
     config: &LlmConfig,
     api_key: &str,

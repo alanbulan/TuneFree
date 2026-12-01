@@ -23,6 +23,11 @@ impl RecommendationService {
         {
             let conn = conn.lock();
             llm_config::save_config(&conn, config)?;
+            self.portrait_generation.fetch_add(1, Ordering::SeqCst);
+            conn.execute(
+                "DELETE FROM recommendation_cache WHERE cache_key = ?1",
+                [crate::recommendation::portrait::CACHE_KEY],
+            )?;
         }
         self.initial_library_synced.store(false, Ordering::SeqCst);
         self.invalidate_and_schedule_refresh("推荐配置更新");
@@ -143,6 +148,7 @@ impl RecommendationService {
         let _ = cancel.send(true);
         let clear_result = {
             let conn = conn_handle.lock();
+            self.portrait_generation.fetch_add(1, Ordering::SeqCst);
             clear_recommendation_storage(&conn)
         };
         if let Err(error) = clear_result {

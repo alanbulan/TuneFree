@@ -217,7 +217,7 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
         playlistsCount={playlists.filter((playlist) => playlist.id !== 'favorites').length}
         firstSong={featuredSongs[0]}
         selectionName={selectedTopListName}
-        onPlay={handlePlay}
+        onPlay={handlePlay} onOpenSettings={() => onViewChange('settings')}
       />
       <HomeSourceTabs activeSource={activeSource} onChange={changeSource} />
       <MotionPanel transitionKey={`${activeSource}:${selectedTopListId ?? ''}`}>
