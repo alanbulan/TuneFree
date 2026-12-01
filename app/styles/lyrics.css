@@ -2,9 +2,10 @@
 .full-lyrics-stage {
   position: relative;
   min-width: 0;
-  min-height: 560px;
+  min-height: 0;
   display: grid;
-  align-content: stretch;
+  grid-template-rows: minmax(0, 1fr);
+  container-type: size;
   justify-items: center;
   overflow: hidden;
   border: 1px solid var(--border-glass);
@@ -21,12 +22,12 @@
 .lyric-scrollable {
   position: relative;
   height: 100%;
-  max-height: calc(100dvh - 250px);
-  min-height: 500px;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-anchor: none;
-  padding: 40vh 12px;
+  padding: 24vh 12px;
+  padding-block: min(40cqh, 24vh);
   text-align: center;
   mask-image: linear-gradient(to bottom, transparent 0%, #000 25%, #000 75%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 25%, #000 75%, transparent 100%);

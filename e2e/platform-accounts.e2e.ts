@@ -52,7 +52,7 @@ async function nativeFixture(page: Page, theme: 'light' | 'dark', seeded = false
 }
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`desktop accounts connect, import and logout at minimum window size (${theme})`, async ({ page }, testInfo) => {
+  test(`desktop accounts connect, import and logout at a compact viewport (${theme})`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 900, height: 640 });
     await nativeFixture(page, theme);
     await page.goto('/');
