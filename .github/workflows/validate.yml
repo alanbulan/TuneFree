@@ -13,8 +13,12 @@ jobs:
     name: Frontend (lint / typecheck / test)
     runs-on: windows-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -22,7 +26,8 @@ jobs:
           cache: npm
 
       - run: npm install --global npm@12.2.1
-      - run: npm ci
+      # 当前依赖树所有原生二进制均通过 optionalDependencies 分发，无需执行安装脚本。
+      - run: npm ci --ignore-scripts
 
       - run: npm run version:check
       - run: npm run lint
@@ -55,8 +60,12 @@ jobs:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -81,7 +90,7 @@ jobs:
           workspaces: src-tauri
 
       - run: npm install --global npm@12.2.1
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       # lint 姿态固化在 src-tauri/Cargo.toml 的 [lints] 段，这里只负责把告警提升为错误。
@@ -101,3 +110,34 @@ jobs:
         run: npm run smoke
 
       - run: git diff --exit-code
+
+  # Rust 依赖漏洞与许可证供应链门禁（规则固化在根 deny.toml）。
+  rust-deny:
+    name: Rust supply chain (advisories / licenses)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Rust toolchain
+        id: rust
+        run: |
+          version=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 2026-10-16
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny@0.22.2
+
+      - name: Check Rust advisories and licenses
+        run: cargo deny --config deny.toml --manifest-path src-tauri/Cargo.toml --locked check advisories licenses

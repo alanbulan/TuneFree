@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   MUSIC_SOURCES_STORAGE_KEY,
   TOTAL_SCRIPT_BYTES_LIMIT,
+  cachedSourcesFor,
   compressScript,
   createSourceRecord,
   decompressScript,
@@ -117,5 +118,19 @@ describe('store', () => {
     const record = await makeRecord();
     expect(totalScriptBytes([record, { ...record, bytes: 5 }])).toBe(record.bytes + 5);
     expect(TOTAL_SCRIPT_BYTES_LIMIT).toBeGreaterThan(0);
+  });
+
+  it('按脚本内容哈希持久化并校验声明能力缓存', async () => {
+    const record = await makeRecord();
+    const withCache: MusicSourceRecord = {
+      ...record,
+      declaredSources: { wy: { name: '网易', actions: ['musicUrl'], qualitys: ['320k'] } },
+      declaredSourcesHash: record.id,
+    };
+    expect(persistSourceRecords([withCache])).toEqual({ ok: true });
+    const loaded = loadSourceRecords()[0];
+    expect(cachedSourcesFor(loaded)).toEqual(withCache.declaredSources);
+    expect(cachedSourcesFor({ ...loaded, declaredSourcesHash: 'stale-hash' })).toBeNull();
+    expect(cachedSourcesFor({ ...loaded, declaredSources: {} })).toBeNull();
   });
 });

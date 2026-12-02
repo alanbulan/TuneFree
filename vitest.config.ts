@@ -13,7 +13,7 @@ export default defineConfig({
             reporter: ['text', 'lcov', 'json-summary'],
             reportsDirectory: './coverage',
             reportOnFailure: true,
-            thresholds: { lines: 100 },
+            thresholds: { lines: 100, branches: 91 },
             include: ['src/**/*.{ts,tsx}', 'app/**/*.{ts,tsx}'],
             exclude: [
                 '**/__tests__/**',

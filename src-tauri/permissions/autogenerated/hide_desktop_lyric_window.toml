@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hide-desktop-lyric-window"
+description = "Enables the hide_desktop_lyric_window command without any pre-configured scope."
+commands.allow = ["hide_desktop_lyric_window"]
+
+[[permission]]
+identifier = "deny-hide-desktop-lyric-window"
+description = "Denies the hide_desktop_lyric_window command without any pre-configured scope."
+commands.deny = ["hide_desktop_lyric_window"]

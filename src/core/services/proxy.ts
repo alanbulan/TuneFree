@@ -124,7 +124,7 @@ export const proxyFetchJson = async (
   url: string,
   timeoutMs = 8000,
   signal?: AbortSignal,
-): Promise<any> => {
+): Promise<unknown> => {
   const proxies = getProxies();
 
   for (const proxy of proxies) {
@@ -140,14 +140,14 @@ export const proxyFetchJson = async (
       if (!resp.ok) warnDegradedResponse(url, resp.status);
 
       const text = await resp.text();
-      let data: any = null;
+      let data: unknown = null;
 
       try {
         data = JSON.parse(text);
       } catch {
         // JSONP 兜底：MusicJsonCallback({...}) 或 callback({...})
         const m = text.match(/^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s);
-        if (m) {
+        if (m?.[1]) {
           try {
             data = JSON.parse(m[1]);
           } catch {
@@ -218,12 +218,24 @@ export const proxyFetch = async (
  * 通过代理列表发起请求，遍历所有代理，对每个代理的响应执行 validator 校验，
  * 返回第一个校验通过的 JSON 数据。适用于 QQ 音乐等需要 POST 且需结构校验的场景。
  */
-export const proxyFetchJsonWithValidator = async <T = any>(
+export async function proxyFetchJsonWithValidator<T>(
+  url: string,
+  options: Omit<RequestInit, "credentials" | "mode">,
+  validator: (data: unknown) => data is T,
+  timeoutMs?: number,
+): Promise<T | null>;
+export async function proxyFetchJsonWithValidator(
+  url: string,
+  options?: Omit<RequestInit, "credentials" | "mode">,
+  validator?: (data: unknown) => boolean,
+  timeoutMs?: number,
+): Promise<unknown>;
+export async function proxyFetchJsonWithValidator(
   url: string,
   options: Omit<RequestInit, "credentials" | "mode"> = {},
-  validator: (data: any) => boolean = () => true,
+  validator: (data: unknown) => boolean = () => true,
   timeoutMs = 8000,
-): Promise<T | null> => {
+): Promise<unknown> {
   const proxies = getProxies();
 
   for (const proxy of proxies) {
@@ -238,14 +250,14 @@ export const proxyFetchJsonWithValidator = async <T = any>(
       );
       if (!resp.ok) warnDegradedResponse(url, resp.status);
 
-      let data: any = null;
+      let data: unknown = null;
       try {
         data = await resp.json();
       } catch {
         throwIfAborted(options.signal ?? undefined);
       }
 
-      if (data && validator(data)) return data as T;
+      if (data && validator(data)) return data;
     } catch {
       throwIfAborted(options.signal ?? undefined);
       /* 继续下一个代理 */
@@ -255,4 +267,4 @@ export const proxyFetchJsonWithValidator = async <T = any>(
   }
 
   return null;
-};
+}

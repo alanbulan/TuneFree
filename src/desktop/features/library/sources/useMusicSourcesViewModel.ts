@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { isTauri, invokeCommand } from '../../../../core/ipc';
 import {
+  applyMusicSourceUpdate,
   getMusicSourcesSnapshot,
   checkMusicSourceUpdates,
   importMusicSourceFiles,
@@ -14,6 +15,7 @@ import {
   type ImportOutcome,
   type MusicSourceEntry,
 } from '../../../../core/services/sources/manager';
+import { parseHttpsSourceUrl } from '../../../../core/services/sources/sourceUpdates';
 import { getMusicSourceLabel } from '../../../../core/utils/musicSource';
 import {
   getOpenCircuits,
@@ -113,8 +115,8 @@ export const useMusicSourcesViewModel = () => {
   const importFromUrl = useCallback(async () => {
     if (importingRef.current) return;
     const url = urlInput.trim();
-    if (!/^https?:\/\//i.test(url)) {
-      showToast('请输入以 http(s) 开头的脚本链接', 'warning');
+    if (!parseHttpsSourceUrl(url)) {
+      showToast('请输入以 https:// 开头的脚本链接', 'warning');
       return;
     }
     importingRef.current = true;
@@ -171,13 +173,43 @@ export const useMusicSourcesViewModel = () => {
     updatingRef.current = true; setCheckingUpdates(true);
     try {
       const results = await checkMusicSourceUpdates();
-      const updated = results.filter((result) => result.status === 'updated').length;
+      const available = results.filter((result) => result.status === 'available').length;
       const failed = results.filter((result) => result.status === 'failed').length;
       const unsupported = results.filter((result) => result.status === 'unsupported').length;
-      showToast(`更新检查完成：${updated} 个已更新${failed ? `，${failed} 个失败` : ''}${unsupported ? `，${unsupported} 个未提供更新链接` : ''}`, failed ? 'warning' : 'success');
+      showToast(
+        `更新检查完成：${available} 个有可用更新${failed ? `，${failed} 个失败` : ''}${unsupported ? `，${unsupported} 个未提供更新链接` : ''}`,
+        failed ? 'warning' : 'success',
+      );
     } catch (error) { showToast(error instanceof Error ? error.message : '检查更新失败', 'error'); }
     finally { updatingRef.current = false; setCheckingUpdates(false); }
   }, [showToast]);
+
+  const confirmUpdate = useCallback(
+    async (entry: MusicSourceEntry) => {
+      const candidate = entry.update?.candidate;
+      if (entry.record.builtin || !candidate || updatingRef.current) return;
+      const confirmed = await confirmDialog({
+        title: '确认更新音源',
+        message: [
+          `确认将「${entry.record.name}」更新至 ${candidate.version}？`,
+          `更新链接：${candidate.updateUrl}`,
+          `SHA-256：${candidate.sha256}`,
+        ].join('\n'),
+        confirmLabel: '确认更新',
+      });
+      if (!confirmed) return;
+      updatingRef.current = true; setCheckingUpdates(true);
+      try {
+        const result = await applyMusicSourceUpdate(entry.record.id);
+        showToast(result.message, result.status === 'updated' ? 'success' : 'error');
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '应用更新失败', 'error');
+      } finally {
+        updatingRef.current = false; setCheckingUpdates(false);
+      }
+    },
+    [confirmDialog, showToast],
+  );
 
   /**
    * 主动检测：逐个音源用检测歌曲真实解析一次播放地址（限并发、可取消、不可重入）。
@@ -186,7 +218,9 @@ export const useMusicSourcesViewModel = () => {
    */
   const probeSources = useCallback(async (targets: MusicSourceEntry[]) => {
     if (probeRef.current) return;
-    const candidates = targets.filter((entry) => entry.record.enabled && entry.status === 'ready');
+    const candidates = targets.filter(
+      (entry) => entry.record.enabled && (entry.status === 'ready' || entry.status === 'standby'),
+    );
     if (candidates.length === 0) {
       showToast('没有可检测的音源（需已启用并加载完成）', 'warning');
       return;
@@ -283,6 +317,7 @@ export const useMusicSourcesViewModel = () => {
     reloading,
     checkingUpdates: checkingUpdates || snapshot.entries.some((entry) => entry.update?.status === 'checking'),
     checkUpdates,
+    confirmUpdate,
     probe,
     probeSources,
     cancelProbe,

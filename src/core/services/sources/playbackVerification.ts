@@ -7,16 +7,26 @@ import { readSongDuration } from '../songDuration';
 export class SourceMediaError extends Error {}
 
 const truthyFlag = (value: unknown): boolean => value === true || value === 1 || value === '1' || value === 'true';
-const trialFlags = ['isTrial', 'isPreview', 'trial', 'preview', 'freeTrial'];
+const trialFlags = [
+  'isTrial', 'is_trial',
+  'isPreview', 'is_preview',
+  'trial', 'preview',
+  'freeTrial', 'free_trial',
+];
+const trialInfoKeys = ['freeTrialInfo', 'free_trial_info'];
+const trialDurationKeys = ['trialDuration', 'trial_duration'];
+const previewUrlKeys = ['previewUrl', 'preview_url'];
 
 /** 解析脚本的返回值和 CDN 地址都可能明确标注试听。 */
 export function getSourcePlaybackIssue(url: string, result?: unknown): string | undefined {
   const payload = result && typeof result === 'object' ? result as Record<string, unknown> : {};
-  const media = new URL(stableMusicUrl(url) || url);
+  const stable = stableMusicUrl(url);
+  if (!stable) return '播放地址无效或不被允许';
+  const media = new URL(stable);
   const preview = trialFlags.some((key) => truthyFlag(payload[key]) || truthyFlag(media.searchParams.get(key)))
-    || (payload.freeTrialInfo && typeof payload.freeTrialInfo === 'object')
-    || readSongDuration(payload.trialDuration) || readSongDuration(media.searchParams.get('trialDuration'))
-    || payload.previewUrl === payload.url && typeof payload.previewUrl === 'string'
+    || trialInfoKeys.some((key) => Boolean(payload[key] && typeof payload[key] === 'object'))
+    || trialDurationKeys.some((key) => Boolean(readSongDuration(payload[key]) || readSongDuration(media.searchParams.get(key))))
+    || previewUrlKeys.some((key) => typeof payload[key] === 'string' && payload[key] === payload.url)
     || /\/(?:preview|trial|tryplay)(?:[/_.-]|$)/i.test(media.pathname)
     || /(?:^|\.)qqmusic\.qq\.com$/.test(media.hostname) && /\/RS\d{2}/i.test(media.pathname);
   if (preview) return '该地址仅提供试听，已跳过';
@@ -27,7 +37,7 @@ export function getSourcePlaybackIssue(url: string, result?: unknown): string | 
 }
 
 const MEDIA_TIMEOUT_MS = 6_500;
-const UNVERIFIED_SHORT_SECONDS = 90;
+export const UNVERIFIED_SHORT_SECONDS = 90;
 const DURATION_TOLERANCE_SECONDS = 3;
 
 /** 播放前只读媒体元数据。旧收藏缺少时长时，短音频需要另一个有时长的同曲结果。 */
@@ -35,6 +45,7 @@ export async function verifySourceMedia(url: string, expected?: number, signal?:
   throwIfAborted(signal);
   const issue = getSourcePlaybackIssue(url);
   if (issue) throw new SourceMediaError(issue);
+  const normalized = normalizeMusicUrl(url);
   const duration = await new Promise<number>((resolve, reject) => {
     const audio = new Audio();
     const cleanUp = () => {
@@ -55,7 +66,7 @@ export async function verifySourceMedia(url: string, expected?: number, signal?:
     };
     audio.onerror = () => fail(new SourceMediaError('播放地址无法加载或解码'));
     audio.preload = 'metadata';
-    audio.src = normalizeProxyPlayableUrl(normalizeMusicUrl(url) || url);
+    audio.src = normalizeProxyPlayableUrl(normalized);
     audio.load();
   });
   if (!Number.isFinite(duration) || duration <= 0) throw new SourceMediaError('播放地址未提供有效音频时长');

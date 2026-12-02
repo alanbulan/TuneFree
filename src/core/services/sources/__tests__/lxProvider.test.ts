@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from '../../../__tests__/deferred';
+import { recordFailure, resetCircuits } from '../circuitBreaker';
 import { createLxProvider } from '../lxProvider';
 import type { LxSourceDeclaration } from '../protocol';
 import type { LxSandbox, SandboxCallOutcome } from '../workerHost';
@@ -55,6 +56,8 @@ const request = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('lxProvider', () => {
+  afterEach(() => resetCircuits());
+
   it('暴露标识与平台能力', () => {
     const provider = createProvider(createSandboxStub(() => urlOutcome('u')), {});
     expect(provider.kind).toBe('lx');
@@ -89,6 +92,35 @@ describe('lxProvider', () => {
     const provider = createProvider(sandbox, { qualitys: ['128k', '320k'] });
     await provider.getUrl!(request({ quality: 'flac24bit' }));
     expect(sandbox.calls[0].info.type).toBe('320k');
+  });
+
+  it('播放、在途预加载和缓存命中都能读到已协商的同一档位', async () => {
+    const pending = deferred<SandboxCallOutcome>();
+    const sandbox = createSandboxStub(() => pending.promise);
+    const provider = createProvider(sandbox, { qualitys: ['128k'] });
+    const callbacks = [vi.fn(), vi.fn(), vi.fn()];
+    const resolve = (index: number) => provider.getUrl!(request({ onResolvedQuality: callbacks[index] }));
+    const preload = resolve(0);
+    const play = resolve(1);
+    pending.resolve(urlOutcome('https://cdn.test/audio'));
+    await Promise.all([preload, play]);
+    await resolve(2);
+    expect(sandbox.calls).toHaveLength(1);
+    expect(sandbox.calls[0].info.type).toBe('128k');
+    for (const callback of callbacks) expect(callback.mock.calls).toEqual([['128k']]);
+  });
+
+  it.each([
+    [{ bitrate: 128000 }, '128k'],
+    [{ quality: 'FLAC' }, 'flac'],
+    [{ quality: 'Hi-Res' }, 'flac24bit'],
+    [{ quality: 'other', br: '999' }, '320k'],
+  ] as const)('显式音质优先，无法识别时沿用脚本协商档位 %o', async (report, expected) => {
+    const sandbox = createSandboxStub(() => urlOutcome({ url: 'https://cdn.test/audio', ...report }));
+    const provider = createProvider(sandbox, { qualitys: ['320k'] });
+    const onResolvedQuality = vi.fn();
+    await provider.getUrl!(request({ onResolvedQuality }));
+    expect(onResolvedQuality).toHaveBeenCalledWith(expected);
   });
 
   it('未经媒体核验的缓存不会用于严格播放解析', async () => {
@@ -195,7 +227,58 @@ describe('lxProvider', () => {
     expect(sandbox.calls.map((call) => call.action)).toEqual(['musicUrl', 'lyric', 'lyric']);
   });
 
-  it('歌词：字符串结果、失败与未声明的情况', async () => {
+  it('FE-2：播放与预加载共享同一 cacheKey 的在途脚本调用，单独取消不互相影响，全取消才中止底层', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const pending = deferred<SandboxCallOutcome>();
+    const sandbox = {
+      calls: [] as CallRecord[],
+      call: vi.fn((source: string, action: string, info: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+        sandbox.calls.push({ source, action, info });
+        signals.push(options?.signal);
+        return pending.promise;
+      }),
+    } as unknown as LxSandbox & { calls: CallRecord[] };
+    const provider = createProvider(sandbox, { actions: ['musicUrl'] });
+
+    // 播放 + 预加载各自持信号，只触发一次脚本调用；取消预加载不影响播放
+    const playAbort = new AbortController();
+    const preloadAbort = new AbortController();
+    const playPromise = provider.getUrl!(request({ signal: playAbort.signal }));
+    const preloadPromise = provider.getUrl!(request({ signal: preloadAbort.signal }));
+    expect(sandbox.calls).toHaveLength(1);
+
+    preloadAbort.abort();
+    await expect(preloadPromise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals[0]?.aborted).toBe(false);
+
+    pending.resolve(urlOutcome('https://cdn.test/shared.mp3'));
+    await expect(playPromise).resolves.toBe('https://cdn.test/shared.mp3');
+
+    // 两个调用方全部取消后才真正中止底层脚本调用
+    const secondPending = deferred<SandboxCallOutcome>();
+    sandbox.call = vi.fn((source: string, action: string, info: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
+      sandbox.calls.push({ source, action, info });
+      signals.push(options?.signal);
+      return secondPending.promise;
+    });
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = provider.getUrl!(request({ id: 99, signal: c1.signal }));
+    const p2 = provider.getUrl!(request({ id: 99, signal: c2.signal }));
+    expect(sandbox.calls).toHaveLength(2);
+
+    c1.abort();
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals[1]?.aborted).toBe(false);
+
+    c2.abort();
+    await expect(p2).rejects.toMatchObject({ name: 'AbortError' });
+    expect(signals[1]?.aborted).toBe(true);
+    secondPending.reject(new Error('aborted'));
+    await Promise.resolve();
+  });
+
+  it('歌词：字符串结果、显式失败抛错与空成功结果的区别', async () => {
     const stringLyric = createSandboxStub((record) =>
       record.action === 'lyric' ? { ok: true, result: '纯文本歌词', error: '' } : urlOutcome('u'),
     );
@@ -203,14 +286,36 @@ describe('lxProvider', () => {
       '纯文本歌词',
     );
 
+    // FE-4：脚本显式失败必须抛错，才能被上层熔断器计入失败
     const failing = createSandboxStub((record) =>
       record.action === 'lyric' ? { ok: false, result: null, error: '炸' } : urlOutcome('u'),
     );
-    expect(await createProvider(failing, { actions: ['musicUrl', 'lyric'] }).getLyrics!(request())).toBe('');
+    await expect(createProvider(failing, { actions: ['musicUrl', 'lyric'] }).getLyrics!(request())).rejects.toThrow('炸');
+
+    const failingEmpty = createSandboxStub((record) =>
+      record.action === 'lyric' ? { ok: false, result: null, error: '' } : urlOutcome('u'),
+    );
+    await expect(createProvider(failingEmpty, { actions: ['musicUrl', 'lyric'] }).getLyrics!(request())).rejects.toThrow('音源歌词获取失败');
+
+    // 空但成功的结果返回空字符串而非抛错
+    const emptyOk = createSandboxStub((record) =>
+      record.action === 'lyric' ? { ok: true, result: null, error: '' } : urlOutcome('u'),
+    );
+    expect(await createProvider(emptyOk, { actions: ['musicUrl', 'lyric'] }).getLyrics!(request())).toBe('');
 
     const unsupported = createSandboxStub(() => urlOutcome('u'));
     expect(await createProvider(unsupported, { actions: ['musicUrl'] }).getLyrics!(request())).toBe('');
     expect(unsupported.calls).toHaveLength(0);
+  });
+
+  it('FE-4：url 熔断打开时，ensureUrlRequested 跳过前置 musicUrl 调用', async () => {
+    for (let i = 0; i < 3; i += 1) recordFailure('lx:script-1:kw', 'kuwo', 'url', new Error('挂了'));
+    const sandbox = createSandboxStub((record) =>
+      record.action === 'lyric' ? { ok: true, result: '[00:01]直出歌词', error: '' } : urlOutcome('https://cdn.test/a.mp3'),
+    );
+    const provider = createProvider(sandbox, { actions: ['musicUrl', 'lyric'] });
+    await expect(provider.getLyrics!(request())).resolves.toBe('[00:01]直出歌词');
+    expect(sandbox.calls.map((call) => call.action)).toEqual(['lyric']);
   });
 
   it('内置脚本可独立补歌词与封面，不占用 musicUrl 请求', async () => {
@@ -338,7 +443,7 @@ describe('lxProvider', () => {
     expect(plain.searchTier).toBeUndefined();
   });
 
-  it('封面：声明了 pic 时返回地址', async () => {
+  it('封面：声明了 pic 时返回地址，显式失败则抛错以计入熔断', async () => {
     const sandbox = createSandboxStub((record) =>
       record.action === 'pic' ? { ok: true, result: 'https://img.test/cover.jpg', error: '' } : urlOutcome('u'),
     );
@@ -348,9 +453,312 @@ describe('lxProvider', () => {
     const failingPic = createSandboxStub((record) =>
       record.action === 'pic' ? { ok: false, result: null, error: '炸' } : urlOutcome('u'),
     );
-    expect(await createProvider(failingPic, { actions: ['musicUrl', 'pic'] }).getPic!(request())).toBe('');
+    await expect(createProvider(failingPic, { actions: ['musicUrl', 'pic'] }).getPic!(request())).rejects.toThrow('炸');
+
+    const failingPicEmpty = createSandboxStub((record) =>
+      record.action === 'pic' ? { ok: false, result: null, error: '' } : urlOutcome('u'),
+    );
+    await expect(createProvider(failingPicEmpty, { actions: ['musicUrl', 'pic'] }).getPic!(request())).rejects.toThrow('音源封面获取失败');
 
     const unsupported = createSandboxStub(() => urlOutcome('u'));
     expect(await createProvider(unsupported, { actions: ['musicUrl'] }).getPic!(request())).toBe('');
+  });
+
+  it('待机音源的第一次解析先唤醒拿到实时声明，再按最新音质发起调用', async () => {
+    let status: 'standby' | 'ready' = 'standby';
+    let sources: Record<string, { actions?: string[]; qualitys?: string[] }> = {
+      kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k'] },
+    };
+    const calls: CallRecord[] = [];
+    const sandbox = {
+      getSnapshot: () => ({ status, sources }),
+      ensureReady: vi.fn(async () => {
+        status = 'ready';
+        sources = {
+          kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k', '320k', 'flac'] },
+        };
+      }),
+      call: vi.fn(async (source: string, action: string, info: Record<string, unknown>) => {
+        calls.push({ source, action, info });
+        return action === 'lyric'
+          ? { ok: true, result: '[00:01]歌词', error: '' }
+          : urlOutcome('https://cdn.test/flac.mp3');
+      }),
+    } as unknown as LxSandbox;
+
+    // 注册时仍持旧的缓存声明（仅 ['128k']）
+    const provider = createProvider(sandbox, { actions: ['musicUrl', 'lyric'], qualitys: ['128k'] });
+    await expect(provider.getUrl!(request({ quality: 'flac' }))).resolves.toBe('https://cdn.test/flac.mp3');
+    expect(calls[0]).toMatchObject({ action: 'musicUrl', info: { type: 'flac' } });
+
+    // 待机态直接查歌词（metadataRequiresUrl: false）也会先唤醒再使用实时音质
+    status = 'standby';
+    sources = { kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k'] } };
+    const independent = createLxProvider({
+      scriptId: 'gd', scriptName: 'GD', appPlatform: 'kuwo', lxPlatform: 'kw',
+      declaration: { actions: ['musicUrl', 'lyric'], qualitys: ['128k'] },
+      sandbox, nameMatchFallback: false, metadataRequiresUrl: false,
+    });
+    await expect(independent.getLyrics!(request({ quality: 'flac' }))).resolves.toBe('[00:01]歌词');
+    expect(calls[1]).toMatchObject({ action: 'lyric', info: { type: 'flac' } });
+
+    // 若唤醒后实时声明移除了 musicUrl 或清空了音质列表，首次调用安全返回 null
+    const revokedSandbox = {
+      getSnapshot: () => ({ status: revokedStatus, sources: revokedSources }),
+      ensureReady: vi.fn(async () => {
+        revokedStatus = 'ready';
+        revokedSources = { kw: { actions: ['lyric'], qualitys: [] } };
+      }),
+      call: vi.fn(async () => urlOutcome('https://cdn.test/never.mp3')),
+    };
+    let revokedStatus: 'standby' | 'ready' = 'standby';
+    let revokedSources: Record<string, { actions?: string[]; qualitys?: string[] }> = {
+      kw: { actions: ['musicUrl', 'lyric'], qualitys: ['320k'] },
+    };
+    const revokedProvider = createProvider(
+      revokedSandbox as unknown as LxSandbox,
+      { actions: ['musicUrl', 'lyric'], qualitys: ['320k'] },
+    );
+    await expect(revokedProvider.getUrl!(request({ quality: '320k' }))).resolves.toBeNull();
+    expect(revokedSandbox.call).not.toHaveBeenCalled();
+
+    // 若唤醒后实时声明清空了音质但保留 musicUrl，同样返回 null
+    revokedStatus = 'standby';
+    revokedSandbox.ensureReady = vi.fn(async () => {
+      revokedStatus = 'ready';
+      revokedSources = { kw: { actions: ['musicUrl'], qualitys: [] } };
+    });
+    await expect(revokedProvider.getUrl!(request({ quality: '320k' }))).resolves.toBeNull();
+    // 若唤醒后实时声明移除了 lyric，歌词调用返回空串
+    await expect(revokedProvider.getLyrics!(request({ quality: '320k' }))).resolves.toBe('');
+  });
+
+  it('旧缓存仅声明歌词时，点击播放仍会唤醒待机自定义脚本并使用恢复后的音质', async () => {
+    let status: 'standby' | 'ready' = 'standby';
+    let sources: Record<string, { actions?: string[]; qualitys?: string[] }> = {
+      kw: { actions: ['lyric'], qualitys: [] },
+    };
+    const calls: CallRecord[] = [];
+    const sandbox = {
+      getSnapshot: () => ({ status, sources }),
+      ensureReady: vi.fn(async () => {
+        status = 'ready';
+        sources = { kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k'] } };
+      }),
+      call: vi.fn(async (source: string, action: string, info: Record<string, unknown>) => {
+        calls.push({ source, action, info });
+        return action === 'lyric'
+          ? { ok: true, result: '[00:01]新歌词', error: '' }
+          : urlOutcome('https://cdn.test/128.mp3');
+      }),
+    } as unknown as LxSandbox;
+
+    const provider = createProvider(sandbox, { actions: ['lyric'], qualitys: [] });
+    expect(provider.canResolveUrl).toBe(false);
+    await expect(provider.getUrl!(request({ quality: '320k' }))).resolves.toBe('https://cdn.test/128.mp3');
+    expect(sandbox.ensureReady).toHaveBeenCalledTimes(1);
+    expect(calls[0]).toMatchObject({ source: 'kw', action: 'musicUrl', info: { type: '128k' } });
+
+    // 旧缓存仅声明 musicUrl 时，查歌词也会唤醒待机自定义脚本以获取新增的 lyric 能力
+    status = 'standby';
+    sources = { kw: { actions: ['musicUrl'], qualitys: ['128k'] } };
+    const lyricProvider = createProvider(sandbox, { actions: ['musicUrl'], qualitys: ['128k'] }, {
+      metadataRequiresUrl: false,
+    });
+    expect(lyricProvider.canResolveUrl).toBe(true);
+    await expect(lyricProvider.getLyrics!(request({ quality: '320k' }))).resolves.toBe('[00:01]新歌词');
+    expect(calls[1]).toMatchObject({ source: 'kw', action: 'lyric', info: { type: '128k' } });
+  });
+
+  it('待机音源唤醒后若已撤销某平台，首次播放与歌词立即跳过而不向脚本发请求', async () => {
+    let status: 'standby' | 'ready' = 'standby';
+    let sources: Record<string, { actions?: string[]; qualitys?: string[] }> = {
+      kg: { actions: ['musicUrl', 'lyric'], qualitys: ['320k'] },
+    };
+    const sandbox = {
+      getSnapshot: () => ({ status, sources }),
+      ensureReady: vi.fn(async () => {
+        status = 'ready';
+        // 本次初始化只保留 tx，不再声明 kg
+        sources = { tx: { actions: ['musicUrl'], qualitys: ['320k'] } };
+      }),
+      call: vi.fn(async () => urlOutcome('https://cdn.test/never.mp3')),
+    };
+
+    const provider = createLxProvider({
+      scriptId: 'script-revoked',
+      scriptName: '撤销平台音源',
+      appPlatform: 'kugou',
+      lxPlatform: 'kg',
+      declaration: { actions: ['musicUrl', 'lyric'], qualitys: ['320k'] },
+      sandbox: sandbox as unknown as LxSandbox,
+      nameMatchFallback: false,
+    });
+
+    await expect(provider.getUrl!(request({ platform: 'kugou', quality: '320k' }))).resolves.toBeNull();
+    await expect(provider.getLyrics!(request({ platform: 'kugou', quality: '320k' }))).resolves.toBe('');
+    expect(sandbox.ensureReady).toHaveBeenCalledTimes(1);
+    expect(sandbox.call).not.toHaveBeenCalled();
+
+    // 内置脚本在无播放能力的平台待机时不额外唤醒沙箱
+    const builtinSandbox = {
+      getSnapshot: () => ({ status: 'standby' as const, sources: {} }),
+      ensureReady: vi.fn(async () => {}),
+      call: vi.fn(async () => urlOutcome('https://cdn.test/never.mp3')),
+    };
+    const builtinJoox = createLxProvider({
+      scriptId: 'builtin:gd',
+      scriptName: 'GD',
+      appPlatform: 'joox',
+      lxPlatform: 'joox',
+      declaration: { actions: ['lyric', 'search'], qualitys: [] },
+      sandbox: builtinSandbox as unknown as LxSandbox,
+      nameMatchFallback: false,
+      builtin: true,
+    });
+    expect(builtinJoox.canResolveUrl).toBe(false);
+    await expect(builtinJoox.getUrl!(request({ platform: 'joox', quality: '320k' }))).resolves.toBeNull();
+    await expect(builtinJoox.getPic!(request({ platform: 'joox' }))).resolves.toBe('');
+    expect(builtinSandbox.ensureReady).not.toHaveBeenCalled();
+    expect(builtinSandbox.call).not.toHaveBeenCalled();
+  });
+
+  it('脚本连续超时后，首次并发补取歌词和封面会等待重建并读取新增的能力', async () => {
+    const cached = { actions: ['musicUrl'], qualitys: ['320k'] };
+    const wake = deferred<void>();
+    let status: 'failed' | 'loading' | 'ready' = 'failed';
+    let declaration = cached;
+    const image = 'https://img.test/recovered.jpg';
+    const lyric = '[00:01]重建后歌词';
+    const sandbox = {
+      getSnapshot: () => ({ status, sources: { kw: declaration } }),
+      canRecover: () => status === 'failed',
+      ensureReady: () => { status = 'loading'; return wake.promise; },
+      call: vi.fn(async (_source: string, action: string, _info: Record<string, unknown>) => {
+        if (action === 'musicUrl') return urlOutcome('https://cdn.test/song.mp3');
+        return urlOutcome(action === 'lyric' ? lyric : image);
+      }),
+    };
+    const provider = createProvider(sandbox as unknown as LxSandbox, cached);
+    const pending = Promise.all([provider.getLyrics!(request()), provider.getPic!(request())]);
+    expect(sandbox.call).not.toHaveBeenCalled();
+    status = 'ready';
+    declaration = { actions: ['musicUrl', 'lyric', 'pic'], qualitys: ['128k'] };
+    wake.resolve();
+    await expect(pending).resolves.toEqual([lyric, image]);
+    const calls = sandbox.call.mock.calls.map(([, action, info]) => [action, info.type]);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toEqual(['musicUrl', '128k']);
+    expect(calls.slice(1)).toEqual(expect.arrayContaining([['lyric', '128k'], ['pic', '128k']]));
+  });
+
+  it('超时进入可恢复 failed 状态后，首次下载/播放会先等待重建再按新音质请求', async () => {
+    let status: 'failed' | 'ready' = 'failed';
+    let recoverable = true;
+    let sources: Record<string, { actions?: string[]; qualitys?: string[] }> = {
+      kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k', '320k'] },
+    };
+    const calls: CallRecord[] = [];
+    const sandbox = {
+      getSnapshot: () => ({ status, sources }),
+      canRecover: () => recoverable,
+      ensureReady: vi.fn(async () => {
+        status = 'ready';
+        recoverable = false;
+        // 重建后只声明 128k
+        sources = { kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k'] } };
+      }),
+      call: vi.fn(async (source: string, action: string, info: Record<string, unknown>) => {
+        calls.push({ source, action, info });
+        return action === 'lyric'
+          ? { ok: true, result: '[00:01]重建后歌词', error: '' }
+          : urlOutcome('https://cdn.test/recovered-128.mp3');
+      }),
+    };
+
+    const provider = createProvider(
+      sandbox as unknown as LxSandbox,
+      { actions: ['musicUrl', 'lyric'], qualitys: ['128k', '320k'] },
+    );
+
+    // 首次解析必须等待重建完成并降级到 128k，而不是发送旧的 320k
+    await expect(provider.getUrl!(request({ quality: '320k' }))).resolves.toBe('https://cdn.test/recovered-128.mp3');
+    expect(sandbox.ensureReady).toHaveBeenCalledTimes(1);
+    expect(calls[0]).toMatchObject({ source: 'kw', action: 'musicUrl', info: { type: '128k' } });
+
+    // 再次进入可恢复 failed 状态时，歌词解析也会先等待重建再使用新音质
+    status = 'failed';
+    recoverable = true;
+    sources = { kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k', '320k'] } };
+    const lyricOnly = createProvider(
+      sandbox as unknown as LxSandbox,
+      { actions: ['musicUrl', 'lyric'], qualitys: ['128k', '320k'] },
+      { metadataRequiresUrl: false },
+    );
+    await expect(lyricOnly.getLyrics!(request({ quality: '320k' }))).resolves.toBe('[00:01]重建后歌词');
+    expect(sandbox.ensureReady).toHaveBeenCalledTimes(2);
+    expect(calls[1]).toMatchObject({ source: 'kw', action: 'lyric', info: { type: '128k' } });
+
+    // 不可恢复的 failed 状态不会触发 ensureReady
+    status = 'failed';
+    recoverable = false;
+    sandbox.call = vi.fn(async () => ({ ok: false, result: null, error: '沙箱不可用' }));
+    await expect(provider.getUrl!(request({ forceRefresh: true, quality: '320k' }))).rejects.toThrow('沙箱不可用');
+    expect(sandbox.ensureReady).toHaveBeenCalledTimes(2);
+  });
+
+  it('超时后旧的纯歌词声明不会挡住已恢复的播放能力，撤销搜索时 search 返回 null 供上层回落内置搜索', async () => {
+    let status: 'failed' | 'standby' | 'ready' = 'failed';
+    let recoverable = true;
+    let sources: Record<string, { actions?: string[]; qualitys?: string[] }> = {
+      kw: { actions: ['lyric'], qualitys: [] },
+    };
+    const calls: CallRecord[] = [];
+    const sandbox = {
+      getSnapshot: () => ({ status, sources }),
+      canRecover: () => recoverable,
+      ensureReady: vi.fn(async () => {
+        status = 'ready';
+        recoverable = false;
+        sources = { kw: { actions: ['musicUrl', 'lyric'], qualitys: ['128k'] } };
+      }),
+      call: vi.fn(async (source: string, action: string, info: Record<string, unknown>) => {
+        calls.push({ source, action, info });
+        return action === 'search'
+          ? { ok: true, result: [{ id: 'S9', name: '搜索曲' }], error: '' }
+          : urlOutcome('https://cdn.test/recovered-from-lyric.mp3');
+      }),
+    };
+
+    const recoveredPlay = createProvider(
+      sandbox as unknown as LxSandbox,
+      { actions: ['lyric'], qualitys: [] },
+    );
+    await expect(recoveredPlay.getUrl!(request({ quality: '320k' }))).resolves.toBe(
+      'https://cdn.test/recovered-from-lyric.mp3',
+    );
+    expect(sandbox.ensureReady).toHaveBeenCalledTimes(1);
+    expect(calls[0]).toMatchObject({ source: 'kw', action: 'musicUrl', info: { type: '128k' } });
+
+    // 待机或超时恢复后若脚本撤销了 search，search() 先唤醒再返回 null，不向脚本发 search 请求
+    status = 'standby';
+    sources = { kw: { actions: ['search', 'musicUrl'], qualitys: ['320k'] } };
+    const revokedSearch = createProvider(
+      sandbox as unknown as LxSandbox,
+      { actions: ['search', 'musicUrl'], qualitys: ['320k'] },
+    );
+    await expect(revokedSearch.search!('晴天', 'kuwo', 1, 5)).resolves.toBeNull();
+    expect(sandbox.ensureReady).toHaveBeenCalledTimes(2);
+    expect(calls.filter((call) => call.action === 'search')).toHaveLength(0);
+
+    // 唤醒后仍保留 search 时正常调用脚本并返回结果
+    status = 'standby';
+    sandbox.ensureReady = vi.fn(async () => {
+      status = 'ready';
+      sources = { kw: { actions: ['search', 'musicUrl'], qualitys: ['128k'] } };
+    });
+    await expect(revokedSearch.search!('晴天', 'kuwo', 1, 5)).resolves.toEqual([
+      expect.objectContaining({ id: 'S9', name: '搜索曲', source: 'kuwo' }),
+    ]);
   });
 });

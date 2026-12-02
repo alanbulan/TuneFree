@@ -1,10 +1,13 @@
 import { BoundedCache } from '../../utils/boundedCache';
 import { mergeLyricTracks } from '../../utils/lyrics';
 import { throwIfAborted } from '../proxy';
+import { abortReasonError } from '../resolverMatch';
 import type { Song } from '../../types';
+import { isCircuitOpen } from './circuitBreaker';
 import { buildMusicInfo, pickQuality } from './platformMap';
 import type { LxSourceDeclaration } from './protocol';
-import type { MusicProvider, SourceResolveRequest } from './types';
+import type { MusicProvider, ResolvedPlaybackUrl, SourceResolveRequest } from './types';
+import { readReportedQuality } from '../playbackQuality';
 import type { LxSandbox } from './workerHost';
 import { readSourceUrl } from './diagnostics';
 import { decodeKrcPayload } from './krcPayload';
@@ -14,6 +17,13 @@ import { SourceMediaError } from './playbackVerification';
 /** 解析结果缓存时长（与 GD 的 urlCache 对齐）。 */
 const URL_CACHE_TTL_MS = 5 * 60_000;
 const URL_CACHE_LIMIT = 200;
+
+interface SharedPendingUrl {
+  promise: Promise<ResolvedPlaybackUrl | null>;
+  activeCallers: number;
+  settled: boolean;
+  cancel: (reason: Error) => void;
+}
 
 export interface LxProviderInput {
   scriptId: string;
@@ -34,6 +44,8 @@ export interface LxProviderInput {
   gdStudioQuota?: boolean;
   /** GD 等内置脚本可独立查询歌词和封面，无需先消耗一次 URL 请求。 */
   metadataRequiresUrl?: boolean;
+  /** 内置脚本的预声明能力随包固定，不需要在无播放能力的平台上额外唤醒沙箱。 */
+  builtin?: boolean;
 }
 
 /**
@@ -94,6 +106,37 @@ const extractSong = (raw: unknown, fallbackSource: string): Song | null => {
   };
 };
 
+/** 把单个调用方挂到共享在途请求：单独取消只退出自己，全部调用方都取消后才中止底层脚本调用。 */
+const attachSharedCaller = (entry: SharedPendingUrl, signal?: AbortSignal): Promise<ResolvedPlaybackUrl | null> => {
+  throwIfAborted(signal);
+  entry.activeCallers += 1;
+  if (!signal) {
+    return entry.promise.finally(() => {
+      entry.activeCallers -= 1;
+    });
+  }
+  return new Promise<ResolvedPlaybackUrl | null>((resolve, reject) => {
+    let done = false;
+    const detach = (): boolean => {
+      if (done) return false;
+      done = true;
+      signal.removeEventListener('abort', onAbort);
+      entry.activeCallers -= 1;
+      return true;
+    };
+    const onAbort = () => {
+      if (!detach()) return;
+      const reason = abortReasonError(signal);
+      if (entry.activeCallers === 0 && !entry.settled) entry.cancel(reason);
+      reject(reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void entry.promise
+      .then((value) => { if (detach()) resolve(value); })
+      .catch((error) => { if (detach()) reject(error); });
+  });
+};
+
 /**
  * 单个（脚本 × 平台）的 provider。
  *
@@ -102,69 +145,119 @@ const extractSong = (raw: unknown, fallbackSource: string): Song | null => {
  * `musicUrl`，否则拿到空结果。
  */
 export const createLxProvider = (input: LxProviderInput): MusicProvider => {
+  const providerId = `lx:${input.scriptId}:${input.lxPlatform}`;
   const actions = new Set(input.declaration.actions ?? ['musicUrl']);
-  const urlCache = new BoundedCache<string, { url: string; expiresAt: number }>(
+  const urlCache = new BoundedCache<string, ResolvedPlaybackUrl>(
     URL_CACHE_LIMIT,
     URL_CACHE_TTL_MS,
   );
   const urlRequested = new BoundedCache<string, boolean>(URL_CACHE_LIMIT, URL_CACHE_TTL_MS);
-  // 仅共享同一取消信号的请求，播放和预加载不会相互取消。
-  const pendingUrls = new Map<string, Map<AbortSignal | undefined, Promise<string | null>>>();
+  // 同一个 cacheKey 共享一次在途脚本调用；播放和预加载各自持信号，仅当全部调用方取消时才中止底层请求。
+  const pendingUrls = new Map<string, SharedPendingUrl>();
   const keyOf = (request: SourceResolveRequest): string => JSON.stringify([
     String(request.id).trim() || [request.name || '', request.artist || '', request.album || ''],
     request.quality,
   ]);
 
-  const resolveUrl = async (request: SourceResolveRequest): Promise<string | null> => {
+  const isPendingWake = (): boolean => {
+    const snapshot = input.sandbox.getSnapshot?.();
+    if (!snapshot) return false;
+    return snapshot.status === 'standby'
+      || snapshot.status === 'loading'
+      || (snapshot.status === 'failed' && Boolean(input.sandbox.canRecover?.()));
+  };
+
+  // 脚本完成初始化（ready）后以实时声明为唯一真相；缺少该平台说明本次已撤销，绝不回落旧缓存。
+  const liveDeclaration = (): LxSourceDeclaration | null => {
+    const snapshot = input.sandbox.getSnapshot?.();
+    if (!snapshot) return input.declaration;
+    if (snapshot.status === 'ready') return snapshot.sources[input.lxPlatform] ?? null;
+    return snapshot.sources[input.lxPlatform] ?? input.declaration;
+  };
+
+  const resolveUrl = async (request: SourceResolveRequest): Promise<ResolvedPlaybackUrl | null> => {
     throwIfAborted(request.signal);
-    if (!actions.has('musicUrl')) return null;
-    const quality = pickQuality(request.quality, input.declaration.qualitys);
-    // 脚本声明了空的音质列表，说明该平台不提供可用链接。
-    if (quality === null) return null;
+    const allowPendingWake = isPendingWake() && !input.builtin;
+    if (!allowPendingWake) {
+      const current = liveDeclaration();
+      if (!current || !new Set(current.actions ?? ['musicUrl']).has('musicUrl')) return null;
+      if (pickQuality(request.quality, current.qualitys) === null) return null;
+    }
 
     const trackKey = keyOf(request);
     const { verifyMedia, signal, durationSeconds } = request;
     const key = verifyMedia ? `${trackKey}:verified:${durationSeconds ?? ''}` : trackKey;
     if (!request.forceRefresh) {
       const cached = urlCache.get(key);
-      if (cached && cached.expiresAt > Date.now()) {
+      if (cached) {
         urlRequested.set(trackKey, true);
-        return cached.url;
+        return cached;
       }
+      const existing = pendingUrls.get(key);
+      if (existing) return attachSharedCaller(existing, signal);
+    } else {
+      urlCache.delete(key);
     }
 
-    let pending = pendingUrls.get(key);
-    const existing = pending?.get(request.signal);
-    if (existing) return existing;
-    if (!pending) pendingUrls.set(key, (pending = new Map()));
-    if (request.forceRefresh) urlCache.delete(key);
-    const resolution = (async () => {
-      const outcome = await input.sandbox.call(
-        input.lxPlatform,
-        'musicUrl',
-        { type: quality, musicInfo: buildMusicInfo(request) },
-        { signal, ...(verifyMedia ? { verifyMusicUrl: (url: string) => verifyMedia(url, durationSeconds, signal) } : {}) },
-      );
-      throwIfAborted(request.signal);
-      urlRequested.set(trackKey, true);
-      if (outcome.mediaRejected) throw new SourceMediaError(outcome.error);
-      if (!outcome.ok) throw new Error(outcome.error || '音源解析失败');
-      const url = readSourceUrl(outcome.result);
-      if (!url) throw new Error('解析结果格式错误：未返回有效的 HTTP(S) 播放地址');
-      if (url) urlCache.set(key, { url, expiresAt: Date.now() + URL_CACHE_TTL_MS });
-      return url;
+    const controller = new AbortController();
+    const callSignal = signal ? controller.signal : undefined;
+    const entry: SharedPendingUrl = {
+      promise: Promise.resolve(null),
+      activeCallers: 0,
+      settled: false,
+      cancel: (reason) => {
+        if (pendingUrls.get(key) === entry) pendingUrls.delete(key);
+        controller.abort(reason);
+      },
+    };
+    entry.promise = (async () => {
+      try {
+        // 待机或初始化中的音源先唤醒拿到实时声明，再按最新平台/音质/动作发起首次解析。
+        if (isPendingWake()) {
+          await input.sandbox.ensureReady?.(callSignal);
+          throwIfAborted(callSignal);
+        }
+        const activeDeclaration = liveDeclaration();
+        if (!activeDeclaration) return null;
+        const activeActions = new Set(activeDeclaration.actions ?? ['musicUrl']);
+        if (!activeActions.has('musicUrl')) return null;
+        const quality = pickQuality(request.quality, activeDeclaration.qualitys);
+        if (quality === null) return null;
+
+        const outcome = await input.sandbox.call(
+          input.lxPlatform,
+          'musicUrl',
+          { type: quality, musicInfo: buildMusicInfo(request) },
+          {
+            signal: callSignal,
+            ...(verifyMedia ? { verifyMusicUrl: (url: string) => verifyMedia(url, durationSeconds, callSignal) } : {}),
+          },
+        );
+        throwIfAborted(callSignal);
+        urlRequested.set(trackKey, true);
+        if (outcome.mediaRejected) throw new SourceMediaError(outcome.error);
+        if (!outcome.ok) throw new Error(outcome.error || '音源解析失败');
+        const url = readSourceUrl(outcome.result);
+        if (!url) throw new Error('解析结果格式错误：未返回有效的 HTTP(S) 播放地址');
+        const resolved = { url, quality: readReportedQuality(outcome.result, input.gdStudioQuota) ?? quality };
+        urlCache.set(key, resolved);
+        return resolved;
+      } finally {
+        entry.settled = true;
+        if (pendingUrls.get(key) === entry) pendingUrls.delete(key);
+      }
     })();
-    pending.set(request.signal, resolution);
-    try {
-      return await resolution;
-    } finally {
-      pending.delete(request.signal);
-      if (pending.size === 0) pendingUrls.delete(key);
-    }
+    // 所有调用方都已自行取消时，吞掉共享底层 Promise 的拒绝以免触发未处理拒绝。
+    entry.promise.catch(() => {});
+    pendingUrls.set(key, entry);
+    return attachSharedCaller(entry, signal);
   };
 
   const ensureUrlRequested = async (request: SourceResolveRequest): Promise<void> => {
-    if (input.metadataRequiresUrl === false || !actions.has('musicUrl')) return;
+    if (input.metadataRequiresUrl === false) return;
+    const current = liveDeclaration();
+    if (!current || !new Set(current.actions ?? ['musicUrl']).has('musicUrl')) return;
+    if (isCircuitOpen(providerId, input.appPlatform, 'url', false)) return;
     const key = keyOf(request);
     if (urlRequested.has(key)) return;
     try {
@@ -179,28 +272,46 @@ export const createLxProvider = (input: LxProviderInput): MusicProvider => {
     request: SourceResolveRequest,
   ): Promise<unknown> => {
     throwIfAborted(request.signal);
-    if (!actions.has(action)) return null;
+    if (isPendingWake()) {
+      if (input.builtin && !liveDeclaration()?.actions?.includes(action)) return null;
+      await input.sandbox.ensureReady?.(request.signal);
+      throwIfAborted(request.signal);
+    }
+    const activeDeclaration = liveDeclaration();
+    if (!activeDeclaration?.actions?.includes(action)) return null;
     await ensureUrlRequested(request);
     throwIfAborted(request.signal);
     const outcome = await input.sandbox.call(
       input.lxPlatform,
       action,
-      { musicInfo: buildMusicInfo(request), type: pickQuality(request.quality, input.declaration.qualitys) },
+      { musicInfo: buildMusicInfo(request), type: pickQuality(request.quality, activeDeclaration.qualitys) },
       { signal: request.signal },
     );
-    return outcome.ok ? outcome.result : null;
+    if (!outcome.ok) {
+      throw new Error(outcome.error || (action === 'lyric' ? '音源歌词获取失败' : '音源封面获取失败'));
+    }
+    return outcome.result;
   };
 
   const supportsSearch = actions.has('search');
+  const canResolveUrl = actions.has('musicUrl')
+    && (input.declaration.qualitys === undefined || input.declaration.qualitys.length > 0);
+  const capabilitySignature = JSON.stringify({
+    actions: [...actions].sort(),
+    qualitys: Array.isArray(input.declaration.qualitys) ? input.declaration.qualitys : null,
+    metadataRequiresUrl: input.metadataRequiresUrl ?? true,
+  });
 
   return {
     kind: 'lx',
-    id: `lx:${input.scriptId}:${input.lxPlatform}`,
+    id: providerId,
     label: input.scriptName,
     platforms: [input.appPlatform],
     // 只有声明了 search 的脚本才参与搜索（洛雪协议本身没有搜索，这是我们的扩展）
     ...(supportsSearch ? { searchPlatforms: [input.appPlatform] } : {}),
     nameMatch: input.nameMatchFallback,
+    capabilitySignature,
+    canResolveUrl,
     ...(input.priority === undefined ? {} : { priority: input.priority }),
     ...(input.lyricsPriority === undefined ? {} : { lyricsPriority: input.lyricsPriority }),
     ...(input.fallback === undefined ? {} : { fallback: input.fallback }),
@@ -209,7 +320,10 @@ export const createLxProvider = (input: LxProviderInput): MusicProvider => {
     getUrl: async (request) => {
       const hasId = String(request.id ?? '').trim().length > 0;
       if (!hasId && !input.nameMatchFallback) return null;
-      return resolveUrl(request);
+      const resolved = await resolveUrl(request);
+      if (!resolved) return null;
+      request.onResolvedQuality?.(resolved.quality);
+      return resolved.url;
     },
     getLyrics: async (request) =>
       extractLyric(await callWithFallbackGate('lyric', request), input.appPlatform),
@@ -217,6 +331,15 @@ export const createLxProvider = (input: LxProviderInput): MusicProvider => {
     ...(supportsSearch
       ? {
           search: async (keyword: string, _platform: string, page: number, limit: number, signal?: AbortSignal) => {
+            throwIfAborted(signal);
+            if (isPendingWake()) {
+              await input.sandbox.ensureReady?.(signal);
+              throwIfAborted(signal);
+            }
+            const activeDeclaration = liveDeclaration();
+            if (!activeDeclaration || !new Set(activeDeclaration.actions ?? ['musicUrl']).has('search')) {
+              return null;
+            }
             const outcome = await input.sandbox.call(
               input.lxPlatform,
               'search',

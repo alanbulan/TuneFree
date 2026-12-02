@@ -116,6 +116,16 @@ export function useSettingsViewModel() {
     }
   };
 
+  const updateShowPet = (visible: boolean) => {
+    setTempShowPet(visible);
+    try {
+      localStorage.setItem('tunefree_desktop_show_pet', visible ? 'true' : 'false');
+    } catch {
+      return;
+    }
+    window.dispatchEvent(new Event('tunefree_pet_toggle'));
+  };
+
   const saveCoreSettings = () => {
     if (!library.setCorsProxy(tempProxy)) return;
     localStorage.setItem('tunefree_desktop_show_pet', tempShowPet ? 'true' : 'false');
@@ -252,7 +262,7 @@ export function useSettingsViewModel() {
   const storageOverview = useStorageOverview(library.favorites, library.playlists, llmConfig);
 
   return {
-    core: { tempProxy, setTempProxy, tempShowPet, setTempShowPet, downloadPath, selectDownloadDir, resetDownloadDir, saveCoreSettings, ...preferences, showToast },
+    core: { tempProxy, setTempProxy, tempShowPet, setTempShowPet: updateShowPet, downloadPath, selectDownloadDir, resetDownloadDir, saveCoreSettings, ...preferences, showToast },
     appearance: { ...theme, lyricDisplayMode, changeLyricDisplayMode, showToast },
     recommendation: { localRecommendationEnabled, setLocalRecommendationEnabled, llmConfig, setLlmConfig, apiKey, setApiKey, clearApiKey, setClearApiKey, modelList, testingLlm, savingLlm, maintainingRecommendation, initializing: recommendationInitializing, saveRecommendationSettings, testProvider, maintainRecommendation },
     backup: { pendingImport, setPendingImport, favorites: library.favorites, playlists: library.playlists, exportLibrary, importFile, applyPendingImport, storageOverview },

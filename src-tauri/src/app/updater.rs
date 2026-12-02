@@ -1,9 +1,9 @@
-use tauri::Emitter;
+use tauri::{Emitter, Runtime};
 use tauri_plugin_updater::UpdaterExt;
 
 use super::error::{CommandError, CommandResult, ErrorCode};
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/updater_http.rs"]
 mod integration_tests;
 
@@ -28,9 +28,8 @@ fn update_error(message: &str, error: impl std::fmt::Display) -> CommandError {
     CommandError::new(ErrorCode::UpdateFailed, message)
 }
 
-#[tauri::command]
-pub(crate) async fn check_for_update(
-    app_handle: tauri::AppHandle,
+async fn check_for_update_inner<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
 ) -> CommandResult<Option<AvailableUpdate>> {
     if super::smoke::is_enabled() {
         return Ok(None);
@@ -48,6 +47,13 @@ pub(crate) async fn check_for_update(
     }))
 }
 
+#[tauri::command]
+pub(crate) async fn check_for_update(
+    app_handle: tauri::AppHandle,
+) -> CommandResult<Option<AvailableUpdate>> {
+    check_for_update_inner(&app_handle).await
+}
+
 fn calculate_update_progress(downloaded: u64, total: Option<u64>) -> u8 {
     total
         .filter(|total| *total > 0)
@@ -55,10 +61,9 @@ fn calculate_update_progress(downloaded: u64, total: Option<u64>) -> u8 {
         .unwrap_or(0)
 }
 
-/// Downloads, verifies and installs the update selected by the official
-/// Tauri updater for the current platform and CPU architecture.
-#[tauri::command]
-pub(crate) async fn download_and_install_update(app_handle: tauri::AppHandle) -> CommandResult<()> {
+async fn download_and_install_update_inner<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> CommandResult<()> {
     if super::smoke::is_enabled() {
         return Err(CommandError::cancelled("冒烟测试不执行自动更新"));
     }
@@ -101,6 +106,13 @@ pub(crate) async fn download_and_install_update(app_handle: tauri::AppHandle) ->
         installed?;
         app_handle.restart()
     }
+}
+
+/// Downloads, verifies and installs the update selected by the official
+/// Tauri updater for the current platform and CPU architecture.
+#[tauri::command]
+pub(crate) async fn download_and_install_update(app_handle: tauri::AppHandle) -> CommandResult<()> {
+    download_and_install_update_inner(&app_handle).await
 }
 
 #[cfg(test)]

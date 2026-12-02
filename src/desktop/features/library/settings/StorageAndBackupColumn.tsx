@@ -1,5 +1,4 @@
 import { UploadIcon } from '../../../../core/components/Icons';
-import RecommendationTaskProgressCard from '../components/RecommendationTaskProgressCard';
 import StorageOverviewCard from '../components/StorageOverviewCard';
 import type { SettingsViewModel } from './useSettingsViewModel';
 
@@ -44,7 +43,6 @@ export default function StorageAndBackupColumn({ model }: { model: SettingsViewM
           </label>
         </div>
       </div>
-      <RecommendationTaskProgressCard />
       <StorageOverviewCard {...model.storageOverview} />
     </div>
   );

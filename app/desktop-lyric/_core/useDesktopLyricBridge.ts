@@ -54,7 +54,12 @@ export const useDesktopLyricBridge = () => {
   const isTauri = detectTauri();
   const [styleState, setStyleState] = useState<DesktopLyricStyleState>(() => {
     const preferences = readThemePreferences(localStorage);
-    return { size: preferences.lyricSize, font: preferences.lyricFont, lock: preferences.lockDesktopLyric };
+    return {
+      size: preferences.lyricSize,
+      font: preferences.lyricFont,
+      lock: preferences.lockDesktopLyric,
+      stroke: preferences.desktopLyricStroke,
+    };
   });
 
   useLayoutEffect(() => {

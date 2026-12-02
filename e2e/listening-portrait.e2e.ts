@@ -62,7 +62,7 @@ for (const theme of ['light', 'dark']) {
     await page.evaluate(() => (window as unknown as { __portraitFixture: { configure: () => void } }).__portraitFixture.configure());
     await card.getByRole('button', { name: '生成我的画像' }).click();
     await expect(card.getByRole('heading', { name: '旋律收藏型' })).toBeVisible();
-    await expect(card.locator('.recharts-radar-polygon')).toBeVisible();
+    await expect(card.locator('.listening-radar-polygon')).toBeVisible();
     for (const width of [1100, 1440, 1100]) {
       await page.setViewportSize({ width, height: 720 });
       await expect(page.locator('.mini-player')).toHaveJSProperty('offsetHeight', 96);
@@ -91,7 +91,7 @@ for (const theme of ['light', 'dark']) {
     await expect(card.getByRole('heading', { name: '旋律收藏型' })).toBeVisible();
     await page.evaluate(() => (window as unknown as { __portraitFixture: { clear: () => void } }).__portraitFixture.clear());
     await expect(card.getByRole('heading', { name: '让音乐慢慢勾勒你' })).toBeVisible();
-    await expect(card.locator('.recharts-radar-polygon')).toHaveCount(0);
+    await expect(card.locator('.listening-radar-polygon')).toHaveCount(0);
     expect(await page.pageErrors()).toEqual([]);
   });
 

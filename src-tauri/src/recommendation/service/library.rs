@@ -1,3 +1,5 @@
+use rusqlite::TransactionBehavior;
+
 use super::*;
 
 #[cfg(test)]
@@ -7,15 +9,30 @@ mod boundary_tests;
 impl RecommendationService {
     pub fn sync_library(&self, snapshot: LibrarySnapshot) -> CommandResult<bool> {
         let conn = self.conn_handle()?;
-        let library_changed = {
+        let sync_result = {
             let mut conn = conn.lock();
-            if !llm_config::load_recommendation_enabled(&conn)? {
+            if !llm_config::load_recommendation_enabled(&conn)
+                .map_err(|error| CommandError::from_sqlite("读取推荐开关失败", error))?
+            {
                 return Ok(false);
             }
             if let Some(delta) = snapshot.delta.as_ref() {
-                apply_library_delta(&mut conn, delta).map_err(CommandError::database)?
+                apply_library_delta(&mut conn, delta)
             } else {
-                sync_library_snapshot(&mut conn, &snapshot).map_err(CommandError::database)?
+                sync_library_snapshot(&mut conn, &snapshot)
+            }
+        };
+
+        let library_changed = match sync_result {
+            Ok(changed) => {
+                *self.initial_sync_error.lock() = None;
+                changed
+            }
+            Err(error) => {
+                if !self.initial_library_synced.load(Ordering::SeqCst) {
+                    *self.initial_sync_error.lock() = Some(error.message.clone());
+                }
+                return Err(error);
             }
         };
 
@@ -37,30 +54,123 @@ impl RecommendationService {
         Ok(true)
     }
 
+    /// 手动重建共现索引：与定期维护、迁移重建串行化；磁盘库使用独立维护连接，
+    /// 在写事务外完成内存聚合，不阻塞全局连接的常规读写。
     pub fn rebuild_index(&self) -> CommandResult<()> {
-        let conn = self.conn_handle()?;
-        let mut conn = conn.lock();
-        let tx = conn
-            .transaction()
-            .map_err(|e| CommandError::database(format!("开启共现索引事务失败: {}", e)))?;
-        rebuild_cooccurrence_index(&tx)
-            .map_err(|e| CommandError::database(format!("重建共现索引失败: {}", e)))?;
-        tx.commit()
-            .map_err(|e| CommandError::database(format!("提交共现索引事务失败: {}", e)))?;
-        Ok(())
+        let _maintenance_guard = self.maintenance_lock.lock();
+        let handle = self.db_handle()?;
+        if handle.path.as_os_str().is_empty() {
+            let mut conn = handle.conn.lock();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| CommandError::from_sqlite("开启共现索引事务失败", error))?;
+            rebuild_cooccurrence_index(&tx)
+                .map_err(|error| CommandError::from_sqlite("重建共现索引失败", error))?;
+            tx.commit()
+                .map_err(|error| CommandError::from_sqlite("提交共现索引事务失败", error))?;
+            return Ok(());
+        }
+
+        let mut conn = db::open_maintenance_connection(&handle.path).map_err(|error| {
+            log::warn!("打开共现重建连接失败: {}", error);
+            CommandError::database("打开推荐数据库失败")
+        })?;
+        rebuild_cooccurrence_on_connection_with_hook(&mut conn, || {})
     }
+}
+
+pub(super) fn rebuild_cooccurrence_on_connection_with_hook<F>(
+    conn: &mut Connection,
+    before_commit_tx: F,
+) -> CommandResult<()>
+where
+    F: FnOnce(),
+{
+    let (snapshot_max_id, snapshot_count, pairs) = {
+        let read_tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|error| CommandError::from_sqlite("开启共现只读快照失败", error))?;
+        let snapshot_max_id: i64 = read_tx
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM play_events", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| CommandError::from_sqlite("读取播放事件水位失败", error))?;
+        let snapshot_count: i64 = read_tx
+            .query_row(
+                "SELECT COUNT(*) FROM play_events WHERE id <= ?1 AND event_type = 'play_start' AND track_key IS NOT NULL AND session_id LIKE 'playback:%'",
+                [snapshot_max_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| CommandError::from_sqlite("读取共现事件数量失败", error))?;
+        let pairs = events::compute_session_cooccurrence(&read_tx, None, Some(snapshot_max_id))
+            .map_err(|error| CommandError::from_sqlite("聚合共现索引失败", error))?;
+        (snapshot_max_id, snapshot_count, pairs)
+    };
+    before_commit_tx();
+
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| CommandError::from_sqlite("开启共现索引事务失败", error))?;
+    let current_count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM play_events WHERE id <= ?1 AND event_type = 'play_start' AND track_key IS NOT NULL AND session_id LIKE 'playback:%'",
+            [snapshot_max_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| CommandError::from_sqlite("校验共现事件数量失败", error))?;
+    if current_count != snapshot_count {
+        rebuild_cooccurrence_index(&tx)
+            .map_err(|error| CommandError::from_sqlite("重建共现索引失败", error))?;
+    } else {
+        events::replace_session_cooccurrence(&tx, &pairs, catalog::now_ms())
+            .map_err(|error| CommandError::from_sqlite("重建共现索引失败", error))?;
+        // 补齐聚合阶段与开启写事务之间新到达的尾部 `play_start` 事件，避免覆盖新建关联。
+        let tail_events = {
+            let mut stmt = tx
+                .prepare_cached(
+                    r#"
+                    SELECT id, track_key, session_id
+                    FROM play_events
+                    WHERE id > ?1
+                      AND event_type = 'play_start'
+                      AND track_key IS NOT NULL
+                      AND session_id LIKE 'playback:%'
+                    ORDER BY created_at, id
+                    "#,
+                )
+                .map_err(|error| CommandError::from_sqlite("准备尾部共现事件查询失败", error))?;
+            let rows = stmt
+                .query_map([snapshot_max_id], |row| {
+                    Ok(events::InsertedRecommendationEvent {
+                        id: row.get(0)?,
+                        track_key: row.get(1)?,
+                        session_id: row.get(2)?,
+                    })
+                })
+                .map_err(|error| CommandError::from_sqlite("读取尾部共现事件失败", error))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|error| CommandError::from_sqlite("解析尾部共现事件失败", error))?
+        };
+        for inserted in &tail_events {
+            events::update_session_cooccurrence_for_event(&tx, inserted)
+                .map_err(|error| CommandError::from_sqlite("补齐尾部共现索引失败", error))?;
+        }
+    }
+    tx.commit()
+        .map_err(|error| CommandError::from_sqlite("提交共现索引事务失败", error))?;
+    Ok(())
 }
 
 pub(super) fn sync_library_snapshot(
     conn: &mut Connection,
     snapshot: &LibrarySnapshot,
-) -> Result<bool, String> {
+) -> CommandResult<bool> {
     let (new_memberships, library_tracks) = build_library_memberships(snapshot);
     let tx = conn
-        .transaction()
-        .map_err(|e| format!("开启曲库同步事务失败: {}", e))?;
-    let old_memberships =
-        load_library_memberships(&tx).map_err(|e| format!("读取曲库成员失败: {}", e))?;
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| CommandError::from_sqlite("开启曲库同步事务失败", error))?;
+    let old_memberships = load_library_memberships(&tx)
+        .map_err(|error| CommandError::from_sqlite("读取曲库成员失败", error))?;
     let added_memberships = new_memberships
         .difference(&old_memberships)
         .cloned()
@@ -69,12 +179,12 @@ pub(super) fn sync_library_snapshot(
         .difference(&new_memberships)
         .cloned()
         .collect::<Vec<_>>();
+    let existing_tracks = catalog::get_tracks(&tx, library_tracks.keys().map(String::as_str))
+        .map_err(|error| CommandError::from_sqlite("读取曲库歌曲失败", error))?;
     let mut upsert_songs = Vec::new();
     for (track_key, song) in &library_tracks {
-        let existing =
-            catalog::get_track(&tx, track_key).map_err(|e| format!("读取曲库歌曲失败: {}", e))?;
-        if existing
-            .as_ref()
+        if existing_tracks
+            .get(track_key)
             .map(|current| !song_metadata_equal(current, song))
             .unwrap_or(true)
         {
@@ -85,34 +195,36 @@ pub(super) fn sync_library_snapshot(
         apply_library_changes(&tx, &upsert_songs, &added_memberships, &removed_memberships)?;
 
     for song in &snapshot.queue {
-        catalog::upsert_track(&tx, song).map_err(|e| format!("同步播放队列失败: {}", e))?;
+        catalog::upsert_track(&tx, song)
+            .map_err(|error| CommandError::from_sqlite("同步播放队列失败", error))?;
     }
     if let Some(song) = &snapshot.current_song {
-        catalog::upsert_track(&tx, song).map_err(|e| format!("同步当前歌曲失败: {}", e))?;
+        catalog::upsert_track(&tx, song)
+            .map_err(|error| CommandError::from_sqlite("同步当前歌曲失败", error))?;
     }
 
     tx.commit()
-        .map_err(|e| format!("提交曲库同步事务失败: {}", e))?;
+        .map_err(|error| CommandError::from_sqlite("提交曲库同步事务失败", error))?;
     Ok(library_changed)
 }
 
 pub(super) fn apply_library_delta(
     conn: &mut Connection,
     delta: &LibraryDelta,
-) -> Result<bool, String> {
+) -> CommandResult<bool> {
     let added_memberships = delta
         .added_memberships
         .iter()
         .map(library_membership_from_change)
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<CommandResult<Vec<_>>>()?;
     let removed_memberships = delta
         .removed_memberships
         .iter()
         .map(library_membership_from_change)
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<CommandResult<Vec<_>>>()?;
     let tx = conn
-        .transaction()
-        .map_err(|e| format!("开启曲库增量同步事务失败: {}", e))?;
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| CommandError::from_sqlite("开启曲库增量同步事务失败", error))?;
     let changed = apply_library_changes(
         &tx,
         &delta.upsert_songs,
@@ -120,7 +232,7 @@ pub(super) fn apply_library_delta(
         &removed_memberships,
     )?;
     tx.commit()
-        .map_err(|e| format!("提交曲库增量同步事务失败: {}", e))?;
+        .map_err(|error| CommandError::from_sqlite("提交曲库增量同步事务失败", error))?;
     Ok(changed)
 }
 
@@ -129,7 +241,7 @@ fn apply_library_changes(
     upsert_songs: &[RecSong],
     added_memberships: &[LibraryMembershipKey],
     removed_memberships: &[LibraryMembershipKey],
-) -> Result<bool, String> {
+) -> CommandResult<bool> {
     if upsert_songs.is_empty() && added_memberships.is_empty() && removed_memberships.is_empty() {
         return Ok(false);
     }
@@ -139,11 +251,13 @@ fn apply_library_changes(
     remove_memberships(conn, removed_memberships)?;
 
     for song in upsert_songs {
-        catalog::upsert_track(conn, song).map_err(|e| format!("更新曲库歌曲失败: {}", e))?;
+        catalog::upsert_track(conn, song)
+            .map_err(|error| CommandError::from_sqlite("更新曲库歌曲失败", error))?;
     }
     add_memberships(conn, added_memberships)?;
     update_affected_profiles(conn, &affected_keys, 1.0, "读取变更后曲库歌曲失败")?;
-    profile::prune_library_profile(conn).map_err(|e| format!("清理曲库画像失败: {}", e))?;
+    profile::prune_library_profile(conn)
+        .map_err(|error| CommandError::from_sqlite("清理曲库画像失败", error))?;
     Ok(true)
 }
 
@@ -165,13 +279,11 @@ fn update_affected_profiles(
     track_keys: &HashSet<String>,
     direction: f64,
     error_context: &str,
-) -> Result<(), String> {
-    for track_key in track_keys {
-        if let Some(song) = catalog::get_track(conn, track_key)
-            .map_err(|error| format!("{}: {}", error_context, error))?
-        {
-            apply_membership_profile(conn, track_key, &song, direction)?;
-        }
+) -> CommandResult<()> {
+    let tracks = catalog::get_tracks(conn, track_keys.iter().map(String::as_str))
+        .map_err(|error| CommandError::from_sqlite(error_context, error))?;
+    for (track_key, song) in &tracks {
+        apply_membership_profile(conn, track_key, song, direction)?;
     }
     Ok(())
 }
@@ -179,31 +291,53 @@ fn update_affected_profiles(
 fn remove_memberships(
     conn: &Connection,
     memberships: &[LibraryMembershipKey],
-) -> Result<(), String> {
-    for item in memberships {
-        conn.execute(
+) -> CommandResult<()> {
+    if memberships.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare_cached(
             "DELETE FROM library_membership WHERE container_type = ?1 AND container_id = ?2 AND track_key = ?3",
-            params![&item.container_type, &item.container_id, &item.track_key],
         )
-        .map_err(|error| format!("删除曲库成员失败: {}", error))?;
+        .map_err(|error| CommandError::from_sqlite("删除曲库成员失败", error))?;
+    for item in memberships {
+        stmt.execute(params![
+            &item.container_type,
+            &item.container_id,
+            &item.track_key
+        ])
+        .map_err(|error| CommandError::from_sqlite("删除曲库成员失败", error))?;
     }
     Ok(())
 }
 
-fn add_memberships(conn: &Connection, memberships: &[LibraryMembershipKey]) -> Result<(), String> {
+fn add_memberships(conn: &Connection, memberships: &[LibraryMembershipKey]) -> CommandResult<()> {
+    if memberships.is_empty() {
+        return Ok(());
+    }
+    let existing =
+        catalog::get_tracks(conn, memberships.iter().map(|item| item.track_key.as_str()))
+            .map_err(|error| CommandError::from_sqlite("检查曲库歌曲失败", error))?;
     let now = catalog::now_ms();
-    for item in memberships {
-        if catalog::get_track(conn, &item.track_key)
-            .map_err(|error| format!("检查曲库歌曲失败: {}", error))?
-            .is_none()
-        {
-            return Err(format!("新增曲库成员缺少歌曲信息: {}", item.track_key));
-        }
-        conn.execute(
+    let mut stmt = conn
+        .prepare_cached(
             "INSERT OR IGNORE INTO library_membership (container_type, container_id, track_key, updated_at) VALUES (?1, ?2, ?3, ?4)",
-            params![&item.container_type, &item.container_id, &item.track_key, now],
         )
-        .map_err(|error| format!("新增曲库成员失败: {}", error))?;
+        .map_err(|error| CommandError::from_sqlite("新增曲库成员失败", error))?;
+    for item in memberships {
+        if !existing.contains_key(&item.track_key) {
+            return Err(CommandError::invalid_argument(format!(
+                "新增曲库成员缺少歌曲信息: {}",
+                item.track_key
+            )));
+        }
+        stmt.execute(params![
+            &item.container_type,
+            &item.container_id,
+            &item.track_key,
+            now
+        ])
+        .map_err(|error| CommandError::from_sqlite("新增曲库成员失败", error))?;
     }
     Ok(())
 }
@@ -213,14 +347,14 @@ fn apply_membership_profile(
     track_key: &str,
     song: &RecSong,
     direction: f64,
-) -> Result<(), String> {
+) -> CommandResult<()> {
     let mut stmt = conn
-        .prepare("SELECT container_type FROM library_membership WHERE track_key = ?1")
-        .map_err(|e| format!("读取曲库成员画像失败: {}", e))?;
+        .prepare_cached("SELECT container_type FROM library_membership WHERE track_key = ?1")
+        .map_err(|error| CommandError::from_sqlite("读取曲库成员画像失败", error))?;
     let memberships = stmt
         .query_map([track_key], |row| row.get::<_, String>(0))
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-        .map_err(|e| format!("读取曲库成员画像失败: {}", e))?;
+        .map_err(|error| CommandError::from_sqlite("读取曲库成员画像失败", error))?;
     for container_type in memberships {
         profile::add_library_profile_for_song(
             conn,
@@ -228,19 +362,19 @@ fn apply_membership_profile(
             direction * membership_profile_weight(&container_type),
             None,
         )
-        .map_err(|e| format!("更新曲库画像失败: {}", e))?;
+        .map_err(|error| CommandError::from_sqlite("更新曲库画像失败", error))?;
     }
     Ok(())
 }
 
 fn library_membership_from_change(
     change: &LibraryMembershipChange,
-) -> Result<LibraryMembershipKey, String> {
+) -> CommandResult<LibraryMembershipKey> {
     if !matches!(change.container_type.as_str(), "favorite" | "playlist")
         || change.container_id.trim().is_empty()
         || change.track_key.trim().is_empty()
     {
-        return Err("曲库增量成员参数无效".to_string());
+        return Err(CommandError::invalid_argument("曲库增量成员参数无效"));
     }
     Ok(LibraryMembershipKey {
         container_type: change.container_type.clone(),
@@ -292,8 +426,8 @@ fn build_library_memberships(
 }
 
 fn load_library_memberships(conn: &Connection) -> rusqlite::Result<HashSet<LibraryMembershipKey>> {
-    let mut stmt =
-        conn.prepare("SELECT container_type, container_id, track_key FROM library_membership")?;
+    let mut stmt = conn
+        .prepare_cached("SELECT container_type, container_id, track_key FROM library_membership")?;
     let rows = stmt.query_map([], |row| {
         Ok(LibraryMembershipKey {
             container_type: row.get(0)?,

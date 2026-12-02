@@ -1,8 +1,13 @@
 use super::*;
+use crate::recommendation::service::tests::mock_app;
 use crate::test_support::TempDir;
 
-fn with_database(app: &tauri::App, database: db::RecommendationDatabase) -> RecommendationService {
-    let service = RecommendationService::new_deferred(app.handle().clone(), reqwest::Client::new());
+fn with_database(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    database: db::RecommendationDatabase,
+) -> RecommendationService {
+    let service =
+        RecommendationService::new_deferred_mock(app.handle().clone(), reqwest::Client::new());
     assert!(service
         .db
         .set(DbHandle {
@@ -15,8 +20,9 @@ fn with_database(app: &tauri::App, database: db::RecommendationDatabase) -> Reco
 
 #[tokio::test]
 async fn deferred_rebuilds_work_for_disk_memory_and_a_failed_secondary_connection() {
-    let app = crate::test_support::app();
-    let pending = RecommendationService::new_deferred(app.handle().clone(), reqwest::Client::new());
+    let app = mock_app();
+    let pending =
+        RecommendationService::new_deferred_mock(app.handle().clone(), reqwest::Client::new());
     pending.run_pending_rebuilds_in_background().await;
     assert!(pending.db.get().is_none());
     let directory = TempDir::new();
@@ -42,7 +48,7 @@ async fn deferred_rebuilds_work_for_disk_memory_and_a_failed_secondary_connectio
 
 #[tokio::test]
 async fn a_failed_background_rebuild_keeps_the_database_available() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = tests::initialized_service(&app);
     let conn = service.conn_handle().unwrap();
     conn.lock()

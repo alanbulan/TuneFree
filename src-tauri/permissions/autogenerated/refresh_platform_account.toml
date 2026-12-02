@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-refresh-platform-account"
+description = "Enables the refresh_platform_account command without any pre-configured scope."
+commands.allow = ["refresh_platform_account"]
+
+[[permission]]
+identifier = "deny-refresh-platform-account"
+description = "Denies the refresh_platform_account command without any pre-configured scope."
+commands.deny = ["refresh_platform_account"]

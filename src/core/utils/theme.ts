@@ -1,3 +1,13 @@
+import {
+  bestOnColor,
+  ensureReadableHex,
+  hexToRgb,
+  isValidHex,
+  normalizeHex,
+} from './colorContrast';
+
+export { isValidHex } from './colorContrast';
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ThemeColor = string; // Any hex color like '#fa233b'
 
@@ -8,14 +18,28 @@ export interface ThemePreferences {
   lyricFont: string;
   showDesktopLyric: boolean;
   lockDesktopLyric: boolean;
+  desktopLyricStroke: boolean;
 }
 
 export interface ThemeTokens {
   accent: string;
   accentRgb: string;
+  accentText: string;
+  onAccent: '#000000' | '#ffffff';
   play: string;
   danger: string;
   dangerRgb: string;
+}
+
+export interface ThemeSnapshot {
+  v: 1;
+  mode: ThemeMode;
+  light: Record<string, string>;
+  dark: Record<string, string>;
+  lyric: {
+    '--lyric-font-size': string;
+    '--lyric-font-family': string;
+  };
 }
 
 export const THEME_STORAGE_KEYS = {
@@ -26,6 +50,8 @@ export const THEME_STORAGE_KEYS = {
   lyricFont: 'tunefree_lyric_font',
   showDesktopLyric: 'tunefree_show_desktop_lyric',
   lockDesktopLyric: 'tunefree_lock_desktop_lyric',
+  desktopLyricStroke: 'tunefree_desktop_lyric_stroke',
+  snapshot: 'tunefree_theme_snapshot',
 } as const;
 
 export const DEFAULT_ACCENT_COLOR = '#fa233b';
@@ -40,6 +66,7 @@ export const DEFAULT_THEME_PREFERENCES: ThemePreferences = {
   lyricFont: 'system-ui',
   showDesktopLyric: false,
   lockDesktopLyric: false,
+  desktopLyricStroke: false,
 };
 
 /**
@@ -86,112 +113,10 @@ const LEGACY_COLOR_MAP: Record<string, string> = {
   orange: '#ff9500',
 };
 
-// ─── Hex color utilities ─────────────────────────────────────────
-
-/** Validate that a string is a 3- or 6-digit hex color (with or without #). */
-export const isValidHex = (value: unknown): value is string => {
-  if (typeof value !== 'string') return false;
-  return /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value.trim());
-};
-
-/** Normalize a hex string to 6-digit form with leading #. */
-const normalizeHex = (hex: string): string => {
-  let h = hex.trim();
-  if (!h.startsWith('#')) h = '#' + h;
-  if (h.length === 4) {
-    // Expand shorthand: #abc → #aabbcc
-    h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3];
-  }
-  return h.toLowerCase();
-};
-
-/** Convert hex to {r, g, b}. */
-const hexToRgb = (hex: string): { r: number; g: number; b: number } => {
-  const h = normalizeHex(hex);
-  return {
-    r: parseInt(h.slice(1, 3), 16),
-    g: parseInt(h.slice(3, 5), 16),
-    b: parseInt(h.slice(5, 7), 16),
-  };
-};
-
 /** Convert hex to "r, g, b" string for use in CSS rgba(). */
 export const hexToRgbStr = (hex: string): string => {
-  const { r, g, b } = hexToRgb(hex);
+  const [r, g, b] = hexToRgb(hex);
   return `${r}, ${g}, ${b}`;
-};
-
-/** RGB to HSL conversion. Returns {h, s, l} with h in degrees, s/l in percent. */
-const rgbToHsl = (r: number, g: number, b: number): { h: number; s: number; l: number } => {
-  const rN = r / 255;
-  const gN = g / 255;
-  const bN = b / 255;
-
-  const max = Math.max(rN, gN, bN);
-  const min = Math.min(rN, gN, bN);
-  const delta = max - min;
-
-  let h = 0;
-  let s = 0;
-  const l = (max + min) / 2;
-
-  if (delta !== 0) {
-    s = delta / (1 - Math.abs(2 * l - 1));
-
-    switch (max) {
-      case rN:
-        h = ((gN - bN) / delta) % 6;
-        break;
-      case gN:
-        h = (bN - rN) / delta + 2;
-        break;
-      case bN:
-        h = (rN - gN) / delta + 4;
-        break;
-    }
-    h *= 60;
-    if (h < 0) h += 360;
-  }
-
-  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
-};
-
-/** HSL to hex conversion. */
-const hslToHex = (h: number, s: number, l: number): string => {
-  const sN = s / 100;
-  const lN = l / 100;
-  const c = (1 - Math.abs(2 * lN - 1)) * sN;
-  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-  const m = lN - c / 2;
-
-  let r = 0;
-  let g = 0;
-  let b = 0;
-
-  if (h < 60) { r = c; g = x; b = 0; }
-  else if (h < 120) { r = x; g = c; b = 0; }
-  else if (h < 180) { r = 0; g = c; b = x; }
-  else if (h < 240) { r = 0; g = x; b = c; }
-  else if (h < 300) { r = x; g = 0; b = c; }
-  else { r = c; g = 0; b = x; }
-
-  const toHex = (n: number) => {
-    const v = Math.round((n + m) * 255);
-    return v.toString(16).padStart(2, '0');
-  };
-
-  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
-};
-
-/**
- * Generate a slightly brighter variant for dark mode.
- * Increases lightness by 8 percentage points (capped at 72%).
- */
-export const lightenForDark = (hex: string): string => {
-  const { r, g, b } = hexToRgb(hex);
-  const { h, s, l } = rgbToHsl(r, g, b);
-  const newL = Math.min(72, l + 8);
-  return hslToHex(h, s, newL);
 };
 
 /**
@@ -199,10 +124,8 @@ export const lightenForDark = (hex: string): string => {
  */
 export const resolveHexColor = (value: unknown): string => {
   if (typeof value === 'string') {
-    // Check legacy named colors first
     const legacy = LEGACY_COLOR_MAP[value];
     if (legacy) return legacy;
-    // Then check if it's a valid hex
     if (isValidHex(value)) return normalizeHex(value);
   }
   return DEFAULT_ACCENT_COLOR;
@@ -250,22 +173,82 @@ export const resolveThemeIsDark = (mode: ThemeMode, systemPrefersDark = getSyste
   return mode === 'dark' || (mode === 'system' && systemPrefersDark);
 };
 
-export const resolveThemeTokens = (mode: ThemeMode, color: ThemeColor, isDark = resolveThemeIsDark(mode)): ThemeTokens => {
-  const baseHex = resolveHexColor(color);
-  const accentHex = isDark ? lightenForDark(baseHex) : baseHex;
+/**
+ * Resolve the three accent tokens (`--accent` fill, `--on-accent` foreground,
+ * `--accent-text` contrast-adjusted text/icon colour) plus semantic danger.
+ */
+export const resolveThemeTokens = (
+  mode: ThemeMode,
+  color: ThemeColor,
+  isDark = resolveThemeIsDark(mode),
+): ThemeTokens => {
+  const accentHex = resolveHexColor(color);
   const accentRgb = hexToRgbStr(accentHex);
+  const onAccent = bestOnColor(hexToRgb(accentHex));
+  const accentText = ensureReadableHex(accentHex, isDark);
 
-  // Danger is always red regardless of theme color
-  const dangerHex = isDark ? lightenForDark(DEFAULT_DANGER_COLOR) : DEFAULT_DANGER_COLOR;
+  // Danger stays red while meeting AA contrast against both background and card.
+  const dangerHex = ensureReadableHex(DEFAULT_DANGER_COLOR, isDark);
   const dangerRgb = hexToRgbStr(dangerHex);
 
   return {
     accent: accentHex,
     accentRgb,
+    accentText,
+    onAccent,
     play: accentHex,
     danger: dangerHex,
     dangerRgb,
   };
+};
+
+/** True when the chosen accent fails 4.5:1 on current surfaces and text uses an adjusted shade. */
+export const isLowContrastAccent = (
+  mode: ThemeMode,
+  color: ThemeColor,
+  isDark = resolveThemeIsDark(mode),
+): boolean => {
+  const tokens = resolveThemeTokens(mode, color, isDark);
+  return tokens.accentText !== tokens.accent;
+};
+
+export const toThemeCssVariables = (tokens: ThemeTokens): Record<string, string> => ({
+  '--accent': tokens.accent,
+  '--accent-rgb': tokens.accentRgb,
+  '--accent-text': tokens.accentText,
+  '--on-accent': tokens.onAccent,
+  '--play': tokens.play,
+  '--danger': tokens.danger,
+  '--danger-rgb': tokens.dangerRgb,
+  '--accent-soft': `rgba(${tokens.accentRgb},.12)`,
+});
+
+export const buildThemeSnapshot = (
+  preferences: Pick<ThemePreferences, 'themeMode' | 'themeColor' | 'lyricSize' | 'lyricFont'>,
+): ThemeSnapshot => {
+  const mode = normalizeThemeMode(preferences.themeMode);
+  const color = normalizeThemeColor(preferences.themeColor);
+  return {
+    v: 1,
+    mode,
+    light: toThemeCssVariables(resolveThemeTokens(mode, color, false)),
+    dark: toThemeCssVariables(resolveThemeTokens(mode, color, true)),
+    lyric: {
+      '--lyric-font-size': `${clampLyricSize(preferences.lyricSize)}px`,
+      '--lyric-font-family': normalizeLyricFont(preferences.lyricFont),
+    },
+  };
+};
+
+export const writeThemeSnapshot = (
+  storage: Storage,
+  preferences: Pick<ThemePreferences, 'themeMode' | 'themeColor' | 'lyricSize' | 'lyricFont'>,
+): void => {
+  try {
+    storage.setItem(THEME_STORAGE_KEYS.snapshot, JSON.stringify(buildThemeSnapshot(preferences)));
+  } catch {
+    // 写入配额受限时静默忽略：首帧仍可通过 CSS 默认变量正常渲染。
+  }
 };
 
 export const applyThemeClasses = (target: HTMLElement, isDark: boolean) => {
@@ -278,12 +261,9 @@ export const applyThemeVariables = (
   tokens: ThemeTokens,
   lyric?: Pick<ThemePreferences, 'lyricSize' | 'lyricFont'>,
 ) => {
-  target.style.setProperty('--accent', tokens.accent);
-  target.style.setProperty('--play', tokens.play);
-  target.style.setProperty('--danger', tokens.danger);
-  target.style.setProperty('--accent-rgb', tokens.accentRgb);
-  target.style.setProperty('--danger-rgb', tokens.dangerRgb);
-  target.style.setProperty('--accent-soft', `rgba(${tokens.accentRgb},.12)`);
+  for (const [name, value] of Object.entries(toThemeCssVariables(tokens))) {
+    target.style.setProperty(name, value);
+  }
 
   if (lyric) {
     target.style.setProperty('--lyric-font-size', `${clampLyricSize(lyric.lyricSize)}px`);
@@ -308,6 +288,7 @@ export const readThemePreferences = (storage: Storage): ThemePreferences => {
     lyricFont: normalizeLyricFont(storage.getItem(THEME_STORAGE_KEYS.lyricFont)),
     showDesktopLyric: storage.getItem(THEME_STORAGE_KEYS.showDesktopLyric) === 'true',
     lockDesktopLyric: storage.getItem(THEME_STORAGE_KEYS.lockDesktopLyric) === 'true',
+    desktopLyricStroke: storage.getItem(THEME_STORAGE_KEYS.desktopLyricStroke) === 'true',
   };
 };
 

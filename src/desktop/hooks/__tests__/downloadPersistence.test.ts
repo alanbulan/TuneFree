@@ -5,7 +5,9 @@ vi.mock('../../../core/ipc', async (original) => ({
   ...await original<typeof import('../../../core/ipc')>(),
   isTauri: () => true, invokeCommand: mocks.invoke, listenEvent: () => Promise.resolve(() => {}),
 }));
-vi.mock('../../../core/services/api', () => ({ getSongUrl: () => Promise.resolve('https://example.com/song.mp3') }));
+vi.mock('../../../core/services/api', () => ({
+  getSongPlaybackUrl: () => Promise.resolve({ url: 'https://example.com/song.mp3', quality: '128k' }),
+}));
 vi.mock('../../../core/services/offlineDownloads', () => ({ notifyOfflineChanged: mocks.changed }));
 vi.mock('../../../core/services/recommendation', () => ({ logRecommendationEvent: () => Promise.resolve() }));
 vi.mock('../../components/ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
@@ -17,13 +19,14 @@ beforeEach(() => vi.resetAllMocks());
 afterEach(cleanup);
 
 describe('下载完成的持久化反馈', () => {
-  it('文件与元数据在同一个命令保存，成功后才通知曲库', async () => {
+  it('降档后保存实际音质和扩展名，成功后才通知曲库', async () => {
     mocks.invoke.mockResolvedValue({ filepath: 'test/song.mp3', filename: 'song.mp3' });
     const { result } = renderHook(useSongDownload, { wrapper: DownloadProvider });
-    await act(() => result.current.handleDownload(song, '320k'));
+    await act(() => result.current.handleDownload(song, 'flac'));
     expect(mocks.invoke).toHaveBeenCalledOnce();
     expect(mocks.invoke).toHaveBeenCalledWith('download_song_to_local', expect.objectContaining({
-      metadata: { song: expect.objectContaining({ id: '1', urlId: 'stable-id' }), quality: '320k' },
+      filename: '歌手 - 歌曲.mp3',
+      metadata: { song: expect.objectContaining({ id: '1', urlId: 'stable-id' }), quality: '128k' },
     }));
     expect(mocks.invoke.mock.calls[0][1].metadata.song.url).toBeUndefined();
     expect(mocks.changed).toHaveBeenCalledOnce();

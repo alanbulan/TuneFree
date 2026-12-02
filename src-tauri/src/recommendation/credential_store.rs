@@ -1,19 +1,13 @@
+#[path = "credential_backend.rs"]
+mod backend;
+
+use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 
 use super::catalog;
-
-#[cfg(any(windows, target_os = "macos"))]
-#[cfg(any(windows, test))]
-const SERVICE: &str = "com.alanbulan.tunefree";
-#[cfg(any(windows, target_os = "macos"))]
-#[cfg(any(windows, test))]
-const ACCOUNT: &str = "llm-api-key-v1";
-#[cfg(any(windows, target_os = "macos"))]
-#[cfg(any(windows, test))]
-const LEGACY_SERVICE: &str = "TuneFree";
-#[cfg(any(windows, target_os = "macos"))]
-#[cfg(any(windows, test))]
-const LEGACY_ACCOUNT: &str = "openai-compatible-api-key";
+#[cfg(test)]
+use backend::test_store;
+pub(crate) use backend::SystemCredentialStore;
 
 /// Error surfaced by write operations on the credential store.
 ///
@@ -35,12 +29,12 @@ impl std::fmt::Display for CredentialStoreError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum CredentialId {
+pub(crate) enum CredentialId {
     Current,
     Legacy,
 }
 
-trait CredentialStore {
+pub(crate) trait CredentialStore {
     /// Whether this platform has a real credential backend. When false, reads
     /// fall back to the database plaintext and writes fail fast.
     fn is_available(&self) -> bool {
@@ -55,103 +49,15 @@ trait CredentialStore {
     }
 }
 
-struct SystemCredentialStore;
-
-#[cfg(any(windows, target_os = "macos"))]
-#[cfg(any(windows, test))]
-impl SystemCredentialStore {
-    fn entry(id: CredentialId) -> Result<keyring::Entry, String> {
-        let (service, account) = match id {
-            CredentialId::Current => (SERVICE, ACCOUNT),
-            CredentialId::Legacy => (LEGACY_SERVICE, LEGACY_ACCOUNT),
-        };
-        // 测试仍使用系统凭据后端，但不能访问用户的实际模型密钥。
-        #[cfg(test)]
-        let test_service = format!("{service}.tests-{}", std::process::id());
-        #[cfg(test)]
-        let service = test_service.as_str();
-        keyring::Entry::new(service, account).map_err(|error| format!("打开系统凭据失败: {error}"))
-    }
+pub(crate) struct DbCredentialState {
+    pub(crate) deleted: bool,
+    pub(crate) legacy_secret: String,
 }
 
-#[cfg(windows)]
-impl CredentialStore for SystemCredentialStore {
-    fn is_available(&self) -> bool {
-        // 原生验收使用隔离数据库；凭据也必须隔离，不能读取、迁移或删除正式密钥。
-        !crate::app::is_smoke_test()
-    }
-
-    fn get(&self, id: CredentialId) -> Result<Option<String>, String> {
-        match Self::entry(id)?.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(format!("读取系统凭据失败: {error}")),
-        }
-    }
-
-    fn set(&self, id: CredentialId, secret: &str) -> Result<(), String> {
-        Self::entry(id)?
-            .set_password(secret)
-            .map_err(|error| format!("保存系统凭据失败: {error}"))
-    }
-
-    fn delete(&self, id: CredentialId) -> Result<(), String> {
-        match Self::entry(id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(format!("删除系统凭据失败: {error}")),
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn key(id: CredentialId) -> crate::credentials::CredentialKey {
-    use crate::credentials::CredentialKey;
-    match id {
-        CredentialId::Current => CredentialKey::Llm,
-        CredentialId::Legacy => CredentialKey::LegacyLlm,
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl CredentialStore for SystemCredentialStore {
-    fn is_available(&self) -> bool {
-        !crate::app::is_smoke_test()
-    }
-
-    fn get(&self, id: CredentialId) -> Result<Option<String>, String> {
-        crate::credentials::load(key(id))
-    }
-
-    fn set(&self, id: CredentialId, secret: &str) -> Result<(), String> {
-        crate::credentials::save(key(id), secret)
-    }
-
-    fn delete(&self, id: CredentialId) -> Result<(), String> {
-        crate::credentials::delete(key(id))
-    }
-
-    fn contains(&self, id: CredentialId) -> Result<bool, String> {
-        crate::credentials::contains(key(id))
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-impl CredentialStore for SystemCredentialStore {
-    fn is_available(&self) -> bool {
-        false
-    }
-
-    fn get(&self, _id: CredentialId) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-
-    fn set(&self, _id: CredentialId, _secret: &str) -> Result<(), String> {
-        Err("当前平台尚未配置系统凭据存储，无法保存模型 API Key".to_string())
-    }
-
-    fn delete(&self, _id: CredentialId) -> Result<(), String> {
-        Err("当前平台尚未配置系统凭据存储，无法删除模型 API Key".to_string())
-    }
+pub(crate) struct CredentialBackup {
+    available: bool,
+    current: Option<String>,
+    legacy: Option<String>,
 }
 
 pub fn get_api_key(conn: &Connection) -> Result<String, String> {
@@ -159,13 +65,13 @@ pub fn get_api_key(conn: &Connection) -> Result<String, String> {
 }
 
 pub fn save_api_key(conn: &Connection, secret: &str) -> Result<(), CredentialStoreError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     crate::credentials::retry_failed_access();
     save_api_key_with_store(conn, &SystemCredentialStore, secret)
 }
 
 pub fn delete_api_key(conn: &Connection) -> Result<(), CredentialStoreError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     crate::credentials::retry_failed_access();
     delete_api_key_with_store(conn, &SystemCredentialStore)
 }
@@ -174,8 +80,29 @@ pub fn has_api_key(conn: &Connection) -> Result<bool, String> {
     has_api_key_with_store(conn, &SystemCredentialStore)
 }
 
-fn has_api_key_with_store(conn: &Connection, store: &impl CredentialStore) -> Result<bool, String> {
-    if is_explicitly_deleted(conn)? {
+pub(crate) fn load_db_credential_state(conn: &Connection) -> Result<DbCredentialState, String> {
+    conn.query_row(
+        "SELECT api_key_deleted, api_key FROM llm_config WHERE id = 1",
+        [],
+        |row| {
+            Ok(DbCredentialState {
+                deleted: row.get::<_, i64>(0)? != 0,
+                legacy_secret: row.get(1)?,
+            })
+        },
+    )
+    .map_err(|error| format!("读取 API Key 状态失败: {error}"))
+}
+
+pub(crate) fn has_api_key_from_state(state: &DbCredentialState) -> Result<bool, String> {
+    has_api_key_from_state_with_store(state, &SystemCredentialStore)
+}
+
+pub(crate) fn has_api_key_from_state_with_store(
+    state: &DbCredentialState,
+    store: &impl CredentialStore,
+) -> Result<bool, String> {
+    if state.deleted {
         return Ok(false);
     }
     if store.is_available()
@@ -183,43 +110,96 @@ fn has_api_key_with_store(conn: &Connection, store: &impl CredentialStore) -> Re
     {
         return Ok(true);
     }
-    // Only the legacy database column is examined. Viewing settings never
-    // decrypts or migrates a system key; migration waits for actual use.
-    Ok(!load_legacy_secret(conn)?.trim().is_empty())
+    Ok(!state.legacy_secret.trim().is_empty())
 }
 
-fn get_api_key_with_store(
+fn has_api_key_with_store(conn: &Connection, store: &impl CredentialStore) -> Result<bool, String> {
+    let state = load_db_credential_state(conn)?;
+    has_api_key_from_state_with_store(&state, store)
+}
+
+pub(crate) fn get_api_key_with_store(
     conn: &Connection,
     store: &impl CredentialStore,
 ) -> Result<String, String> {
-    // 无凭据后端的平台不迁移、不报错：读取直接降级到数据库明文，
-    // 让配置视图在无凭据后端的平台上依然可用。
-    if !store.is_available() {
-        if is_explicitly_deleted(conn)? {
-            return Ok(String::new());
-        }
-        return load_legacy_secret(conn);
-    }
-    if is_explicitly_deleted(conn)? {
+    let state = load_db_credential_state(conn)?;
+    if state.deleted {
         return Ok(String::new());
+    }
+    if !store.is_available() {
+        return Ok(state.legacy_secret);
     }
     if let Some(secret) = store.get(CredentialId::Current)? {
         return Ok(secret);
     }
     if let Some(secret) = store.get(CredentialId::Legacy)? {
-        migrate_secret(conn, store, &secret, CredentialId::Legacy)?;
+        migrate_secret(
+            || clear_legacy_secret_and_vacuum(conn, false),
+            store,
+            &secret,
+            CredentialId::Legacy,
+        )?;
         return Ok(secret);
     }
-    let secret = load_legacy_secret(conn)?;
-    if secret.trim().is_empty() {
+    if state.legacy_secret.trim().is_empty() {
         return Ok(String::new());
     }
-    migrate_secret(conn, store, &secret, CredentialId::Current)?;
-    Ok(secret)
+    migrate_secret(
+        || clear_legacy_secret_and_vacuum(conn, false),
+        store,
+        &state.legacy_secret,
+        CredentialId::Current,
+    )?;
+    Ok(state.legacy_secret)
+}
+
+/// 读取 API Key 时不在钥匙串 I/O 期间持有数据库锁。
+pub(crate) fn get_api_key_unlocked_with_store(
+    conn: &Mutex<Connection>,
+    store: &impl CredentialStore,
+) -> Result<String, String> {
+    let state = {
+        let guard = conn.lock();
+        load_db_credential_state(&guard)?
+    };
+    if state.deleted {
+        return Ok(String::new());
+    }
+    if !store.is_available() {
+        return Ok(state.legacy_secret);
+    }
+    if let Some(secret) = store.get(CredentialId::Current)? {
+        return Ok(secret);
+    }
+    if let Some(secret) = store.get(CredentialId::Legacy)? {
+        migrate_secret(
+            || {
+                let guard = conn.lock();
+                clear_legacy_secret_and_vacuum(&guard, false)
+            },
+            store,
+            &secret,
+            CredentialId::Legacy,
+        )?;
+        return Ok(secret);
+    }
+    if state.legacy_secret.trim().is_empty() {
+        return Ok(String::new());
+    }
+    migrate_secret(
+        || {
+            let guard = conn.lock();
+            clear_legacy_secret_and_vacuum(&guard, false)
+        },
+        store,
+        &state.legacy_secret,
+        CredentialId::Current,
+    )?;
+    Ok(state.legacy_secret)
 }
 
 fn migrate_secret(
-    conn: &Connection,
+    clear_db: impl FnOnce() -> Result<(), String>,
     store: &impl CredentialStore,
     secret: &str,
     source: CredentialId,
@@ -228,25 +208,113 @@ fn migrate_secret(
     set_and_verify(store, secret).inspect_err(|_| {
         let _ = restore_entry(store, CredentialId::Current, previous.as_deref());
     })?;
-    let cleanup = if source == CredentialId::Legacy {
-        store.delete(CredentialId::Legacy)
-    } else {
-        clear_legacy_secret(conn, false)
-    };
-    if let Err(error) = cleanup {
-        restore_entry(store, CredentialId::Current, previous.as_deref())?;
-        return Err(error);
-    }
     if source == CredentialId::Legacy {
-        clear_legacy_secret(conn, false).inspect_err(|_| {
+        if let Err(error) = store.delete(CredentialId::Legacy) {
+            restore_entry(store, CredentialId::Current, previous.as_deref())?;
+            return Err(error);
+        }
+        clear_db().inspect_err(|_| {
             let _ = restore_entry(store, CredentialId::Legacy, Some(secret));
             let _ = restore_entry(store, CredentialId::Current, previous.as_deref());
         })?;
+    } else if let Err(error) = clear_db() {
+        restore_entry(store, CredentialId::Current, previous.as_deref())?;
+        return Err(error);
     }
     Ok(())
 }
 
-fn save_api_key_with_store(
+pub(crate) fn capture_backup(store: &impl CredentialStore) -> Result<CredentialBackup, String> {
+    if !store.is_available() {
+        return Ok(CredentialBackup {
+            available: false,
+            current: None,
+            legacy: None,
+        });
+    }
+    Ok(CredentialBackup {
+        available: true,
+        current: store.get(CredentialId::Current)?,
+        legacy: store.get(CredentialId::Legacy)?,
+    })
+}
+
+pub(crate) fn restore_backup(
+    store: &impl CredentialStore,
+    backup: &CredentialBackup,
+) -> Result<(), String> {
+    if !backup.available {
+        return Ok(());
+    }
+    restore_entry(store, CredentialId::Current, backup.current.as_deref())?;
+    restore_entry(store, CredentialId::Legacy, backup.legacy.as_deref())
+}
+
+pub(crate) struct StageCredentialError {
+    pub(crate) error: CredentialStoreError,
+    /// `true` 表示钥匙串未改动或已成功恢复为旧值；`false` 表示旧值未能恢复，上层不得撤销待定哨兵。
+    pub(crate) restored: bool,
+}
+
+/// 仅在系统凭据存储中写入并校验新密钥，不在钥匙串 I/O 期间持有数据库锁或事务。
+pub(crate) fn stage_save_api_key(
+    store: &impl CredentialStore,
+    secret: &str,
+) -> Result<CredentialBackup, StageCredentialError> {
+    if !store.is_available() {
+        return Err(StageCredentialError {
+            error: CredentialStoreError::Unavailable(
+                "当前平台尚未配置系统凭据存储，无法保存模型 API Key".to_string(),
+            ),
+            restored: true,
+        });
+    }
+    let backup = capture_backup(store).map_err(|error| StageCredentialError {
+        error: CredentialStoreError::Failure(error),
+        restored: true,
+    })?;
+    let apply = || -> Result<(), String> {
+        set_and_verify(store, secret)?;
+        store.delete(CredentialId::Legacy)?;
+        Ok(())
+    };
+    if let Err(error) = apply() {
+        let restored = restore_backup(store, &backup).is_ok();
+        return Err(StageCredentialError {
+            error: CredentialStoreError::Failure(error),
+            restored,
+        });
+    }
+    Ok(backup)
+}
+
+/// 仅在系统凭据存储中删除密钥，不在钥匙串 I/O 期间持有数据库锁或事务。
+pub(crate) fn stage_delete_api_key(
+    store: &impl CredentialStore,
+) -> Result<Option<CredentialBackup>, StageCredentialError> {
+    if !store.is_available() {
+        return Ok(None);
+    }
+    let backup = capture_backup(store).map_err(|error| StageCredentialError {
+        error: CredentialStoreError::Failure(error),
+        restored: true,
+    })?;
+    let apply = || -> Result<(), String> {
+        store.delete(CredentialId::Current)?;
+        store.delete(CredentialId::Legacy)?;
+        Ok(())
+    };
+    if let Err(error) = apply() {
+        let restored = restore_backup(store, &backup).is_ok();
+        return Err(StageCredentialError {
+            error: CredentialStoreError::Failure(error),
+            restored,
+        });
+    }
+    Ok(Some(backup))
+}
+
+pub(crate) fn save_api_key_with_store(
     conn: &Connection,
     store: &impl CredentialStore,
     secret: &str,
@@ -268,7 +336,7 @@ fn save_api_key_available(
     set_and_verify(store, secret).inspect_err(|_| {
         let _ = restore_entry(store, CredentialId::Current, previous.as_deref());
     })?;
-    if let Err(error) = clear_legacy_secret(conn, false) {
+    if let Err(error) = clear_legacy_secret_and_vacuum(conn, false) {
         restore_entry(store, CredentialId::Current, previous.as_deref())?;
         return Err(error);
     }
@@ -279,13 +347,13 @@ fn save_api_key_available(
     Ok(())
 }
 
-fn delete_api_key_with_store(
+pub(crate) fn delete_api_key_with_store(
     conn: &Connection,
     store: &impl CredentialStore,
 ) -> Result<(), CredentialStoreError> {
     // 删除在无后端平台上仍需生效：密钥只可能存在于数据库明文里。
     if !store.is_available() {
-        return clear_legacy_secret(conn, true).map_err(CredentialStoreError::Failure);
+        return clear_legacy_secret_and_vacuum(conn, true).map_err(CredentialStoreError::Failure);
     }
     delete_api_key_available(conn, store).map_err(CredentialStoreError::Failure)
 }
@@ -298,7 +366,7 @@ fn delete_api_key_available(conn: &Connection, store: &impl CredentialStore) -> 
         restore_entry(store, CredentialId::Current, current.as_deref())?;
         return Err(error);
     }
-    if let Err(error) = clear_legacy_secret(conn, true) {
+    if let Err(error) = clear_legacy_secret_and_vacuum(conn, true) {
         restore_entry(store, CredentialId::Current, current.as_deref())?;
         restore_entry(store, CredentialId::Legacy, legacy.as_deref())?;
         return Err(error);
@@ -326,22 +394,6 @@ fn restore_entry(
     }
 }
 
-fn load_legacy_secret(conn: &Connection) -> Result<String, String> {
-    conn.query_row("SELECT api_key FROM llm_config WHERE id = 1", [], |row| {
-        row.get(0)
-    })
-    .map_err(|error| format!("读取旧版 API Key 失败: {error}"))
-}
-
-fn is_explicitly_deleted(conn: &Connection) -> Result<bool, String> {
-    conn.query_row(
-        "SELECT api_key_deleted FROM llm_config WHERE id = 1",
-        [],
-        |row| Ok(row.get::<_, i64>(0)? != 0),
-    )
-    .map_err(|error| format!("读取 API Key 状态失败: {error}"))
-}
-
 fn clear_legacy_secret(conn: &Connection, deleted: bool) -> Result<(), String> {
     conn.execute(
         "UPDATE llm_config SET api_key = '', api_key_deleted = ?1, updated_at = ?2 WHERE id = 1",
@@ -351,10 +403,44 @@ fn clear_legacy_secret(conn: &Connection, deleted: bool) -> Result<(), String> {
     .map_err(|error| format!("更新 API Key 迁移状态失败: {error}"))
 }
 
+fn clear_legacy_secret_and_vacuum(conn: &Connection, deleted: bool) -> Result<(), String> {
+    let had_plaintext = load_db_credential_state(conn)
+        .map(|state| !state.legacy_secret.is_empty())
+        .unwrap_or(false);
+    clear_legacy_secret(conn, deleted)?;
+    if (deleted || had_plaintext) && conn.is_autocommit() {
+        vacuum_after_credential_delete(conn)?;
+    }
+    Ok(())
+}
+
+/// 删除明文凭据后在事务外回收空闲页并截断 WAL，避免旧密钥残留磁盘页。
+pub(crate) fn vacuum_after_credential_delete(conn: &Connection) -> Result<(), String> {
+    if !conn.is_autocommit() {
+        return Ok(());
+    }
+    conn.pragma_update(None, "secure_delete", "ON")
+        .map_err(|error| format!("启用数据库安全删除失败: {error}"))?;
+    conn.execute_batch("VACUUM")
+        .map_err(|error| format!("清理数据库空闲页失败: {error}"))?;
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+    Ok(())
+}
+
+#[cfg(test)]
+fn load_legacy_secret(conn: &Connection) -> Result<String, String> {
+    Ok(load_db_credential_state(conn)?.legacy_secret)
+}
+
+#[cfg(test)]
+fn is_explicitly_deleted(conn: &Connection) -> Result<bool, String> {
+    Ok(load_db_credential_state(conn)?.deleted)
+}
+
 #[cfg(test)]
 #[path = "credential_store_tests.rs"]
 mod tests;
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(test)]
 #[path = "__tests__/credential_fixture.rs"]
 pub(crate) mod test_fixture;

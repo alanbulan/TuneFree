@@ -1,14 +1,16 @@
 import { deflate, inflate } from 'pako';
 import { safeGetJson, safeSetJson } from '../../utils/safeStorage';
 import { calculateMD5 } from '../gdStudioClient';
+import { normalizeSources } from './diagnostics';
+import type { LxSourceDeclaration } from './protocol';
 import { parseScriptMeta, validateScriptContent } from './scriptMeta';
 
 /**
  * 用户导入音源的持久化。
  *
- * 存的是「压缩后的脚本原文」：`currentScriptInfo.rawScript` 必须是原文
- * （少数脚本会拿它做自校验），因此不能只留元数据。整体放在 localStorage 的
- * 单个键里，压缩后 20 多个音源约 200 KB，远低于配额。
+ * 存的是「压缩后的脚本原文」与按内容哈希校验的声明能力缓存：
+ * - `currentScriptInfo.rawScript` 必须是原文（少数脚本会做自校验）；
+ * - `declaredSources` 配合 `declaredSourcesHash` 让启动时无需为每个音源常驻 Worker。
  */
 
 export const MUSIC_SOURCES_STORAGE_KEY = 'tunefree_music_sources';
@@ -25,7 +27,7 @@ export interface MusicSourceRecord {
   description: string;
   homepage: string;
   fileName: string;
-  /** 已确认可下载此脚本的原始链接，用于后续检查更新。 */
+  /** 已确认可下载此脚本的原始 HTTPS 链接，用于后续检查更新。 */
   sourceUrl?: string;
   /** deflate + base64 后的脚本原文。 */
   content: string;
@@ -35,6 +37,10 @@ export interface MusicSourceRecord {
   importedAt: number;
   /** 原文字节数，用于展示与总量控制。 */
   bytes: number;
+  /** 缓存的平台能力声明（启动时按需创建 Worker，不必常驻）。 */
+  declaredSources?: Record<string, LxSourceDeclaration>;
+  /** 缓存能力对应的脚本内容哈希（必须与 `id` 一致才有效）。 */
+  declaredSourcesHash?: string;
   /** 内置脚本（不可删除、不可停用；不落盘）。 */
   builtin?: boolean;
 }
@@ -82,6 +88,10 @@ const isRecord = (value: unknown): value is MusicSourceRecord => {
 
 const normalizeRecord = (value: unknown): MusicSourceRecord | null => {
   if (!isRecord(value)) return null;
+  const declared = value.declaredSources ? normalizeSources(value.declaredSources) : undefined;
+  const declaredHash = typeof value.declaredSourcesHash === 'string' && value.declaredSourcesHash
+    ? value.declaredSourcesHash
+    : undefined;
   return {
     id: value.id,
     name: typeof value.name === 'string' && value.name ? value.name : value.fileName,
@@ -96,7 +106,16 @@ const normalizeRecord = (value: unknown): MusicSourceRecord | null => {
     nameMatchFallback: value.nameMatchFallback === true,
     importedAt: typeof value.importedAt === 'number' ? value.importedAt : 0,
     bytes: typeof value.bytes === 'number' ? value.bytes : 0,
+    ...(declared && Object.keys(declared).length > 0 && declaredHash
+      ? { declaredSources: declared, declaredSourcesHash: declaredHash }
+      : {}),
   };
+};
+
+/** 校验记录上的能力缓存是否与当前脚本内容哈希匹配。 */
+export const cachedSourcesFor = (record: MusicSourceRecord): Record<string, LxSourceDeclaration> | null => {
+  if (!record.declaredSources || record.declaredSourcesHash !== record.id) return null;
+  return Object.keys(record.declaredSources).length > 0 ? record.declaredSources : null;
 };
 
 export const loadSourceRecords = (): MusicSourceRecord[] =>
@@ -136,9 +155,7 @@ export type CreateRecordResult =
   | { ok: true; record: MusicSourceRecord }
   | { ok: false; reason: string };
 
-/**
- * 由导入的文本生成记录：校验体积、解析头部、按内容 md5 生成主键。
- */
+/** 由导入的文本生成记录：校验体积、解析头部、按内容 md5 生成主键。 */
 export const createSourceRecord = async (
   fileName: string,
   rawCode: string,

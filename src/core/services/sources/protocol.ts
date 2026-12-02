@@ -29,7 +29,6 @@ export interface LxUpdateAlert {
 
 /** 父窗口 → Worker。 */
 export type HostToSandboxMessage =
-  | { kind: 'load'; code: string; meta: LxScriptMeta }
   | {
       kind: 'invoke';
       callId: string;
@@ -60,6 +59,8 @@ export interface SourceProxyPayload {
   bodyBase64: string;
   timeoutMs?: number;
   binary?: boolean;
+  /** 强制仅走 HTTPS（脚本导入与更新路径使用，配合后端重定向策略禁止降级）。 */
+  requireHttps?: boolean;
 }
 
 /** 与 Rust `SourceProxyResponse` 一一对应的响应信封。 */

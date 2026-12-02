@@ -82,13 +82,38 @@ describe('ConnectedProgressSlider 自订阅', () => {
     expect(screen.getByText('0:05')).toBeTruthy();
   });
 
-  it('时长变化同步到滑块上限', () => {
-    render(<TransportShell />);
+  it('时长变化同步到滑块上限与进度变量，边缘形态正确渲染悬浮时间胶囊', () => {
+    const view = render(<TransportShell />);
     act(() => store.set({ currentTime: 30, duration: 90, lyricOffsetSeconds: 0 }));
 
     expect(slider().max).toBe('90');
+    expect(slider().closest('.progress-row')?.getAttribute('style')).toContain(`${(30 / 90) * 100}%`);
     expect(screen.getByText('1:30')).toBeTruthy();
     expect(parentRenders).toHaveBeenCalledTimes(1);
+    act(() => store.set({ currentTime: 0, duration: 0, lyricOffsetSeconds: 0 }));
+    expect(slider().disabled).toBe(true);
+    expect(slider().closest('.progress-row')?.classList.contains('is-disabled')).toBe(true);
+    view.unmount();
+
+    store.set({ currentTime: 48, duration: 180, lyricOffsetSeconds: 0 });
+    render(<ConnectedProgressSlider variant="edge" />);
+    const edgeRow = slider().closest('.progress-row')!;
+    expect(edgeRow.classList.contains('is-edge')).toBe(true);
+    expect(edgeRow.querySelector('.progress-edge-time')?.textContent).toBe('0:48/3:00');
+    const trackWrap = edgeRow.querySelector('.progress-track-wrap') as HTMLDivElement;
+    vi.spyOn(trackWrap, 'getBoundingClientRect').mockReturnValue({
+      left: 0, right: 200, width: 200, top: 0, bottom: 14, height: 14, x: 0, y: 0, toJSON: () => ({}),
+    });
+    fireEvent.pointerMove(slider(), { clientX: 100 });
+    fireEvent.pointerDown(slider(), { pointerId: 9, button: 2, clientX: 50 });
+    fireEvent.pointerUp(slider(), { pointerId: 9, button: 2, clientX: 50 });
+    expect(seek).not.toHaveBeenCalled();
+    fireEvent.pointerDown(slider(), { pointerId: 2, button: 0, clientX: 50 });
+    expect(slider().value).toBe('45');
+    fireEvent.pointerMove(slider(), { pointerId: 2, clientX: 150 });
+    expect(slider().value).toBe('135');
+    fireEvent.pointerUp(slider(), { pointerId: 2, clientX: 150 });
+    expect(seek).toHaveBeenLastCalledWith(135);
   });
 
   it('拖动提交后调用 context 的 seek', () => {

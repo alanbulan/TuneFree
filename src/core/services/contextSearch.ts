@@ -131,7 +131,8 @@ const mapWithConcurrency = async <T, R>(
     while (cursor < items.length) {
       const index = cursor;
       cursor += 1;
-      results[index] = await task(items[index]);
+      // while 条件 cursor < items.length 保证 index 有效。
+      results[index] = await task(items[index]!);
     }
   });
   await Promise.all(workers);

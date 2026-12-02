@@ -1,9 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use super::model::RecSong;
+
+/// 每次 `IN (...)` 批量查询的参数上限，避免超过 SQLite 绑定变量限制。
+pub const TRACK_LOOKUP_CHUNK_SIZE: usize = 500;
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -78,7 +81,7 @@ pub fn upsert_track(conn: &Connection, song: &RecSong) -> rusqlite::Result<Strin
         .as_ref()
         .and_then(|types| serde_json::to_string(types).ok());
 
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         r#"
         INSERT INTO tracks (
             track_key, source, source_id, name, artist, album, pic, url_id, lyric_id,
@@ -96,24 +99,24 @@ pub fn upsert_track(conn: &Connection, song: &RecSong) -> rusqlite::Result<Strin
             normalized_artist = excluded.normalized_artist,
             last_seen_at = excluded.last_seen_at
         "#,
-        params![
-            key,
-            song.source,
-            source_id,
-            song.name,
-            song.artist,
-            song.album,
-            song.pic,
-            song.url_id,
-            song.lyric_id,
-            types_json,
-            normalize_text(&song.name),
-            normalize_text(&song.artist),
-            now,
-        ],
     )?;
+    stmt.execute(params![
+        key,
+        song.source,
+        source_id,
+        song.name,
+        song.artist,
+        song.album,
+        song.pic,
+        song.url_id,
+        song.lyric_id,
+        types_json,
+        normalize_text(&song.name),
+        normalize_text(&song.artist),
+        now,
+    ])?;
 
-    Ok(track_key(song))
+    Ok(key)
 }
 
 pub fn song_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecSong> {
@@ -138,19 +141,43 @@ pub fn song_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecSong> {
 }
 
 pub fn get_track(conn: &Connection, key: &str) -> rusqlite::Result<Option<RecSong>> {
-    conn.query_row(
-        "SELECT * FROM tracks WHERE track_key = ?1",
-        [key],
-        song_from_row,
-    )
-    .optional()
+    let mut stmt = conn.prepare_cached("SELECT * FROM tracks WHERE track_key = ?1")?;
+    stmt.query_row([key], song_from_row).optional()
+}
+
+/// 分块批量读取歌曲，每块不超过 `TRACK_LOOKUP_CHUNK_SIZE` 个参数，避免 N+1 查询。
+pub fn get_tracks<'a>(
+    conn: &Connection,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> rusqlite::Result<HashMap<String, RecSong>> {
+    let mut seen = HashSet::new();
+    let unique: Vec<&str> = keys.into_iter().filter(|key| seen.insert(*key)).collect();
+    let mut tracks = HashMap::with_capacity(unique.len());
+    for chunk in unique.chunks(TRACK_LOOKUP_CHUNK_SIZE) {
+        let placeholders = (1..=chunk.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!("SELECT * FROM tracks WHERE track_key IN ({placeholders})");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |row| {
+            let key: String = row.get("track_key")?;
+            Ok((key, song_from_row(row)?))
+        })?;
+        for row in rows {
+            let (key, song) = row?;
+            tracks.insert(key, song);
+        }
+    }
+    Ok(tracks)
 }
 
 pub fn load_recent_tracks(
     conn: &Connection,
     limit: usize,
 ) -> rusqlite::Result<Vec<(String, RecSong, i64)>> {
-    let mut stmt = conn.prepare("SELECT * FROM tracks ORDER BY last_seen_at DESC LIMIT ?1")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT * FROM tracks ORDER BY last_seen_at DESC LIMIT ?1")?;
     let rows = stmt.query_map([limit as i64], |row| {
         let key: String = row.get("track_key")?;
         let last_seen_at: i64 = row.get("last_seen_at")?;
@@ -231,4 +258,43 @@ pub fn quality_bonus(song: &RecSong) -> f64 {
             }
         })
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recommendation::migration;
+
+    #[test]
+    fn chunked_track_lookup_handles_more_than_500_keys_and_deduplicates() {
+        let conn = Connection::open_in_memory().unwrap();
+        migration::run_migrations(&conn).unwrap();
+        let total = TRACK_LOOKUP_CHUNK_SIZE + 120;
+        let mut keys = Vec::with_capacity(total + 2);
+        for index in 0..total {
+            let song = RecSong {
+                id: Value::from(index),
+                source: "qq".into(),
+                name: format!("歌曲 {index}"),
+                artist: "歌手".into(),
+                album: String::new(),
+                pic: None,
+                pic_id: None,
+                url_id: None,
+                lyric_id: None,
+                types: None,
+            };
+            keys.push(upsert_track(&conn, &song).unwrap());
+        }
+        keys.push(keys[0].clone());
+        keys.push("qq:missing".to_string());
+
+        let loaded = get_tracks(&conn, keys.iter().map(String::as_str)).unwrap();
+        assert_eq!(loaded.len(), total);
+        assert_eq!(loaded["qq:0"].name, "歌曲 0");
+        assert_eq!(
+            loaded[&format!("qq:{}", total - 1)].name,
+            format!("歌曲 {}", total - 1)
+        );
+    }
 }

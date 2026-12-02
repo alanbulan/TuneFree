@@ -9,6 +9,9 @@ use super::{
     privacy,
 };
 
+#[path = "provider_body.rs"]
+mod body;
+
 #[path = "provider_models.rs"]
 mod models;
 
@@ -166,16 +169,16 @@ impl OpenAiCompatibleProvider {
             }
         };
         let status = response.status();
-        let text = match response.text().await {
+        let text = match body::read_bounded_text(response, body::MAX_RESPONSE_BYTES).await {
             Ok(text) => text,
-            Err(error) if error.is_timeout() => {
+            Err(body::BoundedBodyError::Timeout) => {
                 return ChatRequestOutcome::Failed(Self::timeout_message(config));
             }
-            Err(error) => {
-                return ChatRequestOutcome::Failed(format!(
-                    "读取模型响应失败: {}",
-                    error.without_url()
-                ))
+            Err(body::BoundedBodyError::TooLarge) => {
+                return ChatRequestOutcome::Failed("模型服务响应体超过 8 MB 限制".to_string());
+            }
+            Err(body::BoundedBodyError::Transport(error)) => {
+                return ChatRequestOutcome::Failed(format!("读取模型响应失败: {}", error));
             }
         };
         let parsed = serde_json::from_str::<serde_json::Value>(&text);

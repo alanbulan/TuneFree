@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { Song } from "../types";
 import { createManagedAudioElement, detachAudioHandlers } from "./audioElement";
-import { getFiniteAudioDuration } from "./playerUtils";
+import { getFiniteAudioDuration, restoreAudioPosition } from "./playerUtils";
 import type { PlaybackRecovery } from "./usePlaybackRecovery";
 import type { PlayerRuntime } from "./usePlayerRuntime";
 import type { RecommendationPlayback } from "./useRecommendationPlayback";
@@ -91,6 +91,7 @@ export const useAudioLifecycle = (
   recovery: PlaybackRecovery,
 ) => {
   const { refs, isPlaying, setAnalyser, setCurrentTime, setDuration, setPlaybackOrigin } = runtime;
+  const { mediaOrigin: mediaOriginRef } = refs;
   const dependenciesRef = useRef({ runtime, recommendation, recovery });
   useLayoutEffect(() => {
     dependenciesRef.current = { runtime, recommendation, recovery };
@@ -109,8 +110,9 @@ export const useAudioLifecycle = (
     }
     updateCurrentTimeState(0);
     setDuration(0);
+    mediaOriginRef.current = null;
     setPlaybackOrigin(null);
-  }, [refs, setDuration, setPlaybackOrigin, updateCurrentTimeState]);
+  }, [refs, mediaOriginRef, setDuration, setPlaybackOrigin, updateCurrentTimeState]);
 
   const syncPlaybackTime = useCallback((force = false) => {
     const audio = refs.audio.current;
@@ -150,14 +152,7 @@ export const useAudioLifecycle = (
     if (settings.src && settings.src !== window.location.href) {
       replacement.src = settings.src;
       replacement.load();
-      if (Number.isFinite(settings.time) && settings.time > 0) {
-        try { replacement.currentTime = settings.time; }
-        catch {
-          replacement.addEventListener('loadedmetadata', () => {
-            if (refs.audio.current === replacement && replacement.src === settings.src) replacement.currentTime = settings.time;
-          }, { once: true });
-        }
-      }
+      restoreAudioPosition(replacement, settings.time, () => refs.audio.current === replacement);
     }
     // HTMLMediaElement.load() 会复位 playbackRate；必须在载入源之后恢复真实倍速。
     replacement.playbackRate = settings.playbackRate;

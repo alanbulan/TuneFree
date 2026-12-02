@@ -13,7 +13,7 @@ use std::time::Duration;
 
 #[path = "source_proxy_target.rs"]
 mod target;
-pub(crate) use target::{is_public_target, PublicDnsResolver};
+pub(crate) use target::{is_public_target, source_proxy_redirect_policy, PublicDnsResolver};
 
 /// 单次源请求的默认时长上限；脚本可以用 `timeoutMs` 收紧，但不会超过 [`MAX_SOURCE_TIMEOUT_MS`]。
 const DEFAULT_SOURCE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -80,6 +80,9 @@ pub struct SourceProxyRequest {
     /// 单次请求超时（毫秒），受服务端上下限约束。
     #[serde(rename = "timeoutMs", default)]
     pub timeout_ms: Option<u64>,
+    /// 强制仅允许 HTTPS（脚本导入与更新路径启用，配合客户端重定向策略禁止任何一跳降级到明文 HTTP）。
+    #[serde(rename = "requireHttps", default)]
+    pub require_https: bool,
 }
 
 /// 回传给沙箱的响应信封。
@@ -226,6 +229,9 @@ pub async fn handle_source_proxy(
             &format!("音源代理不允许访问该地址：{host}"),
         );
     }
+    if payload.require_https && target.scheme() != "https" {
+        return error_response(StatusCode::FORBIDDEN, "音源脚本仅允许通过 HTTPS 访问");
+    }
 
     let Some(method) = resolve_method(payload.method.as_ref()) else {
         return error_response(StatusCode::BAD_REQUEST, "不支持的请求方法");
@@ -262,7 +268,10 @@ pub async fn handle_source_proxy(
     let response = match attempt {
         Err(_) => return error_response(StatusCode::GATEWAY_TIMEOUT, "音源请求超时"),
         Ok(Err(error)) => {
-            log::warn!("Source proxy upstream request failed: {}", error);
+            log::warn!(
+                "Source proxy upstream request failed: {}",
+                error.without_url()
+            );
             return error_response(StatusCode::BAD_GATEWAY, "音源上游请求失败");
         }
         Ok(Ok(response)) => response,
@@ -276,7 +285,7 @@ pub async fn handle_source_proxy(
             error_response(StatusCode::BAD_GATEWAY, "音源响应体过大")
         }
         Ok(Err(SourceProxyError::Upstream(error))) => {
-            log::warn!("Source proxy body read failed: {}", error);
+            log::warn!("Source proxy body read failed: {}", error.without_url());
             error_response(StatusCode::BAD_GATEWAY, "音源响应读取失败")
         }
     }

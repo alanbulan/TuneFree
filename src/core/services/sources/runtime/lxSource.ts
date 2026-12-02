@@ -1,22 +1,25 @@
 /**
  * 沙箱运行时片段：`globalThis.lx` 宿主桥。
  *
- * 必须最后拼接（依赖 buffer/crypto 片段的工具函数）。这里只负责：
+ * 必须最后拼接（依赖 buffer / crypto / lockdown 片段的工具函数）。这里只负责：
  * - 定义 `lx`（EVENT_NAMES / env / version / on / send / request / utils / currentScriptInfo）；
  * - 把 `send` 与 `request` 桥接到父窗口 RPC；
- * - 接收父窗口的 `load` / `invoke` / `reply` 指令，执行脚本并回调结果；
- * - 捕获错误与 console，交给父窗口落日志。
+ * - 接收父窗口的 `invoke` / `reply` / `ping` 指令，执行处理器并回传结果；
+ * - 在用户脚本运行前执行作用域收敛，并捕获错误与 console 交给父窗口落日志。
  */
 export const RUNTIME_LX_SOURCE = String.raw`
 /* ---------- lx 宿主桥 ---------- */
 
-const tfRuntimeConfig = globalThis.__TUNEFREE_RUNTIME__ || {};
+const tfRuntimeConfig = typeof __TUNEFREE_RUNTIME__ === 'object' && __TUNEFREE_RUNTIME__ ? __TUNEFREE_RUNTIME__ : {};
 const tfHandlers = {};
 const tfPending = {};
 let tfCallSeq = 0;
+const tfConsoleLimit = 2048;
+
+const tfNativePostMessage = typeof postMessage === 'function' ? postMessage.bind(globalThis) : () => {};
 
 const tfPost = (message) => {
-  postMessage(message);
+  tfNativePostMessage(message);
 };
 
 const tfDescribe = (value) => {
@@ -58,6 +61,15 @@ const tfUrlEncodeForm = (form) =>
     .map((key) => encodeURIComponent(key) + '=' + encodeURIComponent(form[key]))
     .join('&');
 
+const tfHeaderValue = (headers, name) => {
+  const wanted = name.toLowerCase();
+  const keys = Object.keys(headers || {});
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i].toLowerCase() === wanted) return headers[keys[i]];
+  }
+  return '';
+};
+
 /* 洛雪 request 的 body 语义：form（表单）、json、string、Buffer，以及普通对象。 */
 const tfBuildRequestBody = (settings, headers) => {
   if (settings.form && typeof settings.form === 'object') {
@@ -80,15 +92,6 @@ const tfBuildRequestBody = (settings, headers) => {
     return tfBytesFromString(JSON.stringify(body), 'utf-8');
   }
   return tfToBytes(body);
-};
-
-const tfHeaderValue = (headers, name) => {
-  const wanted = name.toLowerCase();
-  const keys = Object.keys(headers || {});
-  for (let i = 0; i < keys.length; i += 1) {
-    if (keys[i].toLowerCase() === wanted) return headers[keys[i]];
-  }
-  return '';
 };
 
 /* 把 Rust 源代理的信封还原成洛雪 request 的回调响应。 */
@@ -157,21 +160,6 @@ const tfRequest = (url, options, callback) => {
   return promise;
 };
 
-const tfHandleLoad = (data) => {
-  try {
-    lx.currentScriptInfo = Object.assign({ rawScript: data.code || '' }, data.meta || {});
-    const url = URL.createObjectURL(new Blob([data.code], { type: 'text/javascript' }));
-    try {
-      importScripts(url);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-    tfPost({ kind: 'loaded' });
-  } catch (error) {
-    tfPost({ kind: 'load-error', message: tfDescribe(error) });
-  }
-};
-
 const tfHandleInvoke = (data) => {
   const handler = (tfHandlers[data.event] || [])[0];
   if (typeof handler !== 'function') {
@@ -192,7 +180,7 @@ const lx = {
   EVENT_NAMES: { request: 'request', inited: 'inited', updateAlert: 'updateAlert' },
   env: 'desktop',
   version: tfRuntimeConfig.appVersion || '0.0.0',
-  currentScriptInfo: { rawScript: '' },
+  currentScriptInfo: Object.assign({ rawScript: tfRuntimeConfig.rawScript || '' }, tfRuntimeConfig.meta || {}),
   on: (eventName, handler) => {
     if (typeof eventName !== 'string' || typeof handler !== 'function') return;
     if (!tfHandlers[eventName]) tfHandlers[eventName] = [];
@@ -229,7 +217,9 @@ addEventListener('unhandledrejection', (event) => {
   const original = console[level];
   console[level] = function () {
     const args = Array.prototype.slice.call(arguments).map(tfDescribe);
-    tfPost({ kind: 'console', level: level, message: args.join(' ') });
+    const joined = args.join(' ');
+    const message = joined.length > tfConsoleLimit ? joined.slice(0, tfConsoleLimit - 1) + '…' : joined;
+    tfPost({ kind: 'console', level: level, message: message });
     try {
       original.apply(console, arguments);
     } catch (error) {
@@ -240,11 +230,25 @@ addEventListener('unhandledrejection', (event) => {
 
 addEventListener('message', (event) => {
   const data = event.data || {};
-  if (data.kind === 'load') tfHandleLoad(data);
-  else if (data.kind === 'invoke') tfHandleInvoke(data);
+  if (data.kind === 'invoke') tfHandleInvoke(data);
   else if (data.kind === 'reply') tfSettle(data.callId, data.error, data.envelope);
   else if (data.kind === 'ping') tfPost({ kind: 'pong' });
 });
 
+let tfLoadSettled = false;
+const __tfLoadBridge = {
+  finish: () => {
+    if (tfLoadSettled) return;
+    tfLoadSettled = true;
+    tfPost({ kind: 'loaded' });
+  },
+  fail: (error) => {
+    if (tfLoadSettled) return;
+    tfLoadSettled = true;
+    tfPost({ kind: 'load-error', message: tfDescribe(error) });
+  },
+};
+
 tfPost({ kind: 'ready', version: lx.version });
+tfLockdownScope();
 `;

@@ -1,11 +1,12 @@
 pub(crate) mod commands;
 mod meta;
 mod path;
+mod target_url;
 pub(crate) mod transfer;
 
 pub(crate) use meta::DownloadMetaStore;
 pub(crate) use transfer::{DownloadClient, DownloadTaskRegistry};
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/fixture.rs"]
 mod test_fixture;

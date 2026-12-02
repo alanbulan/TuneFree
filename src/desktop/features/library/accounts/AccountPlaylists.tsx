@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, ListMusic, RefreshCw } from 'lucide-react';
+import { ChevronRight, Download, ListMusic, RefreshCw } from 'lucide-react';
 import type { AccountPlatform, PlatformAccount, PlatformPlaylist } from '../../../../core/ipc';
 import { accountPlatformName } from '../../../../core/services/platformAccounts';
 import CustomSelect from '../components/CustomSelect';
@@ -83,7 +83,7 @@ export default function AccountPlaylists({ accounts, account, loading, error, pl
                     <span className="account-playlist-meta">{playlist.trackCount} 首 · {playlist.kind === 'created' ? '创建的歌单' : '收藏的歌单'}</span>
                     {status && <span className={`account-import-state is-${status.state}`}>{status.message}</span>}
                   </span>
-                  <span className="account-playlist-open">预览</span>
+                  <span className="account-playlist-open">预览 <ChevronRight size={14} aria-hidden="true" /></span>
                 </button>
                 <button type="button" className="soft-button" disabled={busy} onClick={() => onImport([playlist])}>
                   <Download size={14} aria-hidden="true" />{status?.state === 'importing' ? '导入中…' : '导入到本地'}</button>

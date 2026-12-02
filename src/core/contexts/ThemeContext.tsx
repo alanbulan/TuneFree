@@ -12,6 +12,7 @@ import {
   resolveThemeIsDark,
   resolveThemeTokens,
   THEME_STORAGE_KEYS,
+  writeThemeSnapshot,
   type ThemeColor,
   type ThemeMode,
   type ThemeTokens,
@@ -46,6 +47,8 @@ interface ThemeContextType {
   lockDesktopLyric: boolean;
   desktopLyricError: string;
   setLockDesktopLyric: (lock: boolean) => void;
+  desktopLyricStroke: boolean;
+  setDesktopLyricStroke: (stroke: boolean) => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
@@ -60,6 +63,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [lyricFont, setLyricFontState] = useState<string>(initialPreferences.lyricFont);
   const [showDesktopLyric, setShowDesktopLyricState] = useState<boolean>(initialPreferences.showDesktopLyric);
   const [lockDesktopLyric, setLockDesktopLyricState] = useState<boolean>(initialPreferences.lockDesktopLyric);
+  const [desktopLyricStroke, setDesktopLyricStrokeState] = useState<boolean>(initialPreferences.desktopLyricStroke);
   const [desktopLyricError, setDesktopLyricError] = useState('');
   const desktopLyricCommandQueue = useRef<Promise<void>>(Promise.resolve());
   const lockDesktopLyricRef = useRef(lockDesktopLyric);
@@ -102,6 +106,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem(THEME_STORAGE_KEYS.lockDesktopLyric, lock ? 'true' : 'false');
   }, []);
 
+  const setDesktopLyricStroke = useCallback((stroke: boolean) => {
+    setDesktopLyricStrokeState(stroke);
+    localStorage.setItem(THEME_STORAGE_KEYS.desktopLyricStroke, stroke ? 'true' : 'false');
+    const isDark = resolveThemeIsDark(themeMode);
+    notifyDesktopLyricTheme(isDark, resolveThemeTokens(themeMode, themeColor, isDark), lyricFont);
+  }, [themeMode, themeColor, lyricFont]);
+
   // 应用主题模式、主题色与歌词配置到全局 CSS 变量（唯一下发机制，
   // 与歌词窗口的 applyStoredThemeToDocument 走同一函数）；system 模式跟随 OS 实时变化
   // 使用 View Transitions API 实现浅色/深色切换时的平滑过渡，避免闪烁
@@ -116,6 +127,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       const runSwitch = () => {
         applyThemeClasses(htmlEl, isDark);
         applyThemeVariables(htmlEl, tokens, { lyricSize, lyricFont });
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', isDark ? '#09090b' : '#f6f6f8');
       };
 
       // 首次应用不走 View Transition：首帧主题已由 index.html 的引导脚本写好，
@@ -132,6 +145,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         transition.finished.catch(() => {});
       }
 
+      writeThemeSnapshot(localStorage, { themeMode, themeColor, lyricSize, lyricFont });
       notifyDesktopLyricTheme(isDark, tokens, lyricFont);
     };
 
@@ -195,6 +209,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     lockDesktopLyric,
     desktopLyricError,
     setLockDesktopLyric,
+    desktopLyricStroke,
+    setDesktopLyricStroke,
   }), [
     themeMode,
     setThemeMode,
@@ -209,6 +225,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     lockDesktopLyric,
     desktopLyricError,
     setLockDesktopLyric,
+    desktopLyricStroke,
+    setDesktopLyricStroke,
   ]);
 
   return (

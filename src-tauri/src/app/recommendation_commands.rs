@@ -187,6 +187,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/recommendation_commands.rs"]
 mod command_tests;

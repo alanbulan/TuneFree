@@ -1,4 +1,4 @@
-use crate::api::{ApiError, MusicProvider};
+use crate::api::{ApiError, MusicProvider, PlaybackUrl};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::Value;
@@ -29,13 +29,13 @@ fn get_random_user_agent() -> &'static str {
     USER_AGENTS[(nanos % USER_AGENTS.len() as u128) as usize]
 }
 
-fn build_qq_filename(songmid: &str, quality: &str) -> String {
-    let (prefix, extension) = match quality {
-        "320k" => ("M800", "mp3"),
-        "flac" | "flac24bit" => ("F000", "flac"),
-        _ => ("M500", "mp3"),
+fn qq_stream_file(songmid: &str, quality: &str) -> (String, &'static str) {
+    let (prefix, extension, tier) = match quality {
+        "320k" => ("M800", "mp3", "320k"),
+        "flac" | "flac24bit" => ("F000", "flac", "flac"),
+        _ => ("M500", "mp3", "128k"),
     };
-    format!("{prefix}{songmid}{songmid}.{extension}")
+    (format!("{prefix}{songmid}{songmid}.{extension}"), tier)
 }
 
 fn parse_vkey_url(data: &Value) -> Result<String, ApiError> {
@@ -85,13 +85,17 @@ impl MusicProvider for QqProvider {
         "qq"
     }
 
-    async fn get_url(
+    async fn get_url(&self, client: &Client, id: &str, quality: &str) -> Result<String, ApiError> {
+        get_qq_url(client, id, quality).await
+    }
+
+    async fn get_playback(
         &self,
         client: &reqwest::Client,
         id: &str,
         quality: &str,
-    ) -> Result<String, ApiError> {
-        get_qq_url(client, id, quality).await
+    ) -> Result<PlaybackUrl, ApiError> {
+        get_qq_playback(client, id, quality, None).await
     }
 }
 
@@ -109,19 +113,33 @@ impl MusicProvider for QqProvider {
 /// Direct HTTPS audio URL on success, or `ApiError::VipContent` if the song
 /// is VIP/copyright-protected.
 pub async fn get_qq_url(client: &Client, songmid: &str, quality: &str) -> Result<String, ApiError> {
-    get_qq_url_with_cookie(client, songmid, quality, None, None).await
+    get_qq_url_with_media_mid(client, songmid, quality, None).await
 }
 
-pub(crate) async fn get_qq_url_with_cookie(
+pub(crate) async fn get_qq_url_with_media_mid(
     client: &Client,
     songmid: &str,
     quality: &str,
-    cookie: Option<&str>,
     media_mid: Option<&str>,
 ) -> Result<String, ApiError> {
-    let filename = build_qq_filename(media_mid.unwrap_or(songmid), quality);
+    Ok(get_qq_playback(client, songmid, quality, media_mid)
+        .await?
+        .url)
+}
 
-    let mut payload = serde_json::json!({
+pub(crate) async fn get_qq_playback(
+    client: &Client,
+    songmid: &str,
+    quality: &str,
+    media_mid: Option<&str>,
+) -> Result<PlaybackUrl, ApiError> {
+    crate::api::validate_qq_song_mid(songmid)?;
+    if let Some(mid) = media_mid {
+        crate::api::validate_qq_song_mid(mid)?;
+    }
+    let (filename, granted_tier) = qq_stream_file(media_mid.unwrap_or(songmid), quality);
+
+    let payload = serde_json::json!({
         "queryvkey": {
             "method": "CgiGetVkey",
             "module": "vkey.GetVkeyServer",
@@ -136,32 +154,22 @@ pub(crate) async fn get_qq_url_with_cookie(
             }
         }
     });
-    if let Some(cookie) = cookie {
-        let comm = crate::app::platform_accounts::qq_request_comm(cookie);
-        payload["queryvkey"]["param"]["uin"] = comm["uin"].clone();
-        payload["comm"] = comm;
-    }
-    // A logged-in comm contains authst. Keep it out of URLs, which reqwest
-    // errors and network diagnostics can include verbatim.
-    let mut request = client
+    let resp = client
         .post(QQ_MUSICU_ENDPOINT)
         .json(&payload)
         .header("User-Agent", get_random_user_agent())
         .header("Origin", "https://y.qq.com")
-        .header("Referer", "https://y.qq.com/portal/search.html");
-    if let Some(cookie) = cookie {
-        request = request.header("Cookie", cookie);
-    }
-    let resp = request
+        .header("Referer", "https://y.qq.com/portal/search.html")
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| ApiError::Network(error.without_url()))?;
-    let data: Value = resp
-        .json()
-        .await
-        .map_err(|error| ApiError::Network(error.without_url()))?;
-    parse_vkey_url(&data)
+    let data = crate::api::read_bounded_json(resp, crate::api::MAX_API_RESPONSE_BYTES).await?;
+    let url = parse_vkey_url(&data)?;
+    Ok(PlaybackUrl {
+        url,
+        quality: granted_tier.into(),
+    })
 }
 
 #[cfg(test)]
@@ -170,10 +178,14 @@ mod tests {
 
     #[test]
     fn builds_quality_specific_vkey_filenames() {
-        assert_eq!(build_qq_filename("MID", "128k"), "M500MIDMID.mp3");
-        assert_eq!(build_qq_filename("MID", "320k"), "M800MIDMID.mp3");
-        assert_eq!(build_qq_filename("MID", "flac"), "F000MIDMID.flac");
-        assert_eq!(build_qq_filename("MID", "flac24bit"), "F000MIDMID.flac");
+        for (requested, filename, tier) in [
+            ("128k", "M500MIDMID.mp3", "128k"),
+            ("320k", "M800MIDMID.mp3", "320k"),
+            ("flac", "F000MIDMID.flac", "flac"),
+            ("flac24bit", "F000MIDMID.flac", "flac"),
+        ] {
+            assert_eq!(qq_stream_file("MID", requested), (filename.into(), tier));
+        }
     }
 
     #[test]

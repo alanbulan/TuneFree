@@ -35,7 +35,7 @@ const line: ParsedLyric = { time: 2, text: '歌词', words: [{ start: 2, duratio
 const state = (changes: Partial<DesktopLyricPlayerState> = {}): DesktopLyricPlayerState => ({ song: null,
   rows: [{ time: 0, text: '上一行' }, line, { time: 4, text: '下一行' }], activeIndex: 1,
   currentLine: line, currentTime: 2.5, lyricOffsetSeconds: 0, lyricDisplayMode: 'karaoke', isPlaying: true, ...changes });
-const style = { size: 30, font: 'system-ui', lock: false };
+const style = { size: 30, font: 'system-ui', lock: false, stroke: false };
 
 describe('桌面歌词窗口', () => {
   it.each(['performance', 'date'])('使用 %s 时钟投射播放进度，暂停后释放动画帧', async (clock) => {
@@ -130,10 +130,16 @@ describe('桌面歌词窗口', () => {
     expect(mocks.invoke.mock.calls.filter(([name]) => name === 'mark_desktop_lyric_ready')).toHaveLength(1);
   });
 
-  it('无原生宿主时控件保持本地预览，主题读取在无窗口环境有默认值', async () => {
-    mocks.tauri = false; const view = render(<DesktopLyricPage />); fireEvent.mouseEnter(screen.getByRole('region'));
+  it('无原生宿主时控件保持本地预览，主题读取支持描边开关并在无窗口环境有默认值', async () => {
+    localStorage.setItem(THEME_STORAGE_KEYS.desktopLyricStroke, 'true');
+    localStorage.setItem(THEME_STORAGE_KEYS.color, '#ffcc00');
+    mocks.tauri = false; const view = render(<DesktopLyricPage />);
+    const root = screen.getByRole('region');
+    expect(root.classList.contains('has-stroke')).toBe(true);
+    expect(document.documentElement.style.getPropertyValue('--desktop-lyric-accent')).toBeTruthy();
+    fireEvent.mouseEnter(root);
     fireEvent.click(screen.getByRole('button', { name: '播放' })); fireEvent.pointerDown(screen.getByLabelText('向上调整歌词边界'), { button: 0, pointerId: 1 });
     expect(mocks.invoke).not.toHaveBeenCalled(); expect(mocks.resize).not.toHaveBeenCalled(); view.unmount();
-    vi.stubGlobal('window', undefined); expect(readAndApplyDesktopLyricTheme()).toEqual({ size: 32, font: 'system-ui', lock: false }); vi.unstubAllGlobals();
+    vi.stubGlobal('window', undefined); expect(readAndApplyDesktopLyricTheme()).toEqual({ size: 32, font: 'system-ui', lock: false, stroke: false }); vi.unstubAllGlobals();
   });
 });

@@ -1,57 +1,69 @@
 use super::*;
-use tauri::Emitter;
 
 impl RecommendationService {
     pub(super) fn publish_recommendation_job(
         &self,
         prepared: PreparedJob,
     ) -> CommandResult<RecommendationJob> {
-        // 候选计算不持有这两把锁；发布、失效与清理按相同顺序同步。
-        let mut cancel = self.cloud_cancel.lock();
+        // 候选计算不持有 `cloud_cancel`；锁内仅操作纯内存状态与事件发布，
+        // 数据库写入在释放锁之后执行，避免任何 I/O 阻塞发布锁。
         let job = prepared.job;
-        let cancel_rx = {
-            let mut jobs = self.recommendation_jobs.lock();
-            if self.recommendation_generation.load(Ordering::SeqCst) != prepared.generation {
-                return Err(CommandError::cancelled("推荐请求已过期"));
+        let launched = {
+            let mut cancel = self.cloud_cancel.lock();
+            if self.clearing.load(Ordering::SeqCst) {
+                return Err(CommandError::cancelled("推荐数据正在清理"));
             }
-            if let Some(running) = jobs
-                .values()
-                .find(|job| matches!(job.status, RecommendationJobStatus::Running))
-            {
-                return Ok(running.clone());
-            }
-            let receiver = prepared.task.as_ref().map(|_| {
-                let (sender, receiver) = watch::channel(false);
-                *cancel = sender;
+            let cancel_rx = {
+                let mut jobs = self.recommendation_jobs.lock();
+                if self.recommendation_generation.load(Ordering::SeqCst) != prepared.generation {
+                    return Err(CommandError::cancelled("推荐请求已过期"));
+                }
+                if let Some(running) = jobs
+                    .values()
+                    .find(|job| matches!(job.status, RecommendationJobStatus::Running))
+                {
+                    return Ok(running.clone());
+                }
+                let receiver = prepared.task.as_ref().map(|_| {
+                    let (sender, receiver) = watch::channel(false);
+                    *cancel = sender;
+                    receiver
+                });
+                jobs.insert(job.job_id.clone(), job.clone());
                 receiver
-            });
-            jobs.insert(job.job_id.clone(), job.clone());
-            receiver
+            };
+            *self.current_job_id.lock() = Some(job.job_id.clone());
+            self.last_dynamic_refresh_at
+                .store(job.local_updated_at, Ordering::SeqCst);
+            self.weak_signal_count.store(0, Ordering::SeqCst);
+            // 在释放发布锁前发出初始状态，避免覆盖随后发出的失效通知。
+            emit_job_update(self.app_handle(), &job);
+            if let (Some(task), Some(cancel_rx)) = (prepared.task, cancel_rx) {
+                let now = catalog::now_ms();
+                self.last_cloud_refresh_at.store(now, Ordering::SeqCst);
+                self.cloud_refresh_requested.store(false, Ordering::SeqCst);
+                Some((task, cancel_rx, now))
+            } else {
+                if matches!(job.status, RecommendationJobStatus::Waiting)
+                    && job.next_refresh_at.is_some()
+                {
+                    self.cloud_refresh_requested.store(true, Ordering::SeqCst);
+                } else if !job.cloud_enabled {
+                    // 本地完成同样消费本次刷新请求，弱信号不能永久绕过本地冷却。
+                    self.cloud_refresh_requested.store(false, Ordering::SeqCst);
+                }
+                None
+            }
         };
-        *self.current_job_id.lock() = Some(job.job_id.clone());
-        self.last_dynamic_refresh_at
-            .store(job.local_updated_at, Ordering::SeqCst);
-        self.weak_signal_count.store(0, Ordering::SeqCst);
-        // 在释放发布锁前发出初始状态，避免覆盖随后发出的失效通知。
-        emit_job_update(self.app_handle(), &job);
-        if let (Some(task), Some(cancel_rx)) = (prepared.task, cancel_rx) {
-            let now = catalog::now_ms();
-            self.last_cloud_refresh_at.store(now, Ordering::SeqCst);
-            self.cloud_refresh_requested.store(false, Ordering::SeqCst);
+
+        if let Some((task, cancel_rx, now)) = launched {
             if let Err(error) = task.conn.lock().execute(
-                "UPDATE recommendation_refresh_state SET cloud_attempted_at = ?1 WHERE id = 1",
+                "UPDATE recommendation_refresh_state SET cloud_attempted_at = MAX(cloud_attempted_at, ?1) WHERE id = 1",
                 [now],
             ) {
                 log::warn!("保存云端推荐尝试时间失败: {}", error);
             }
             tauri::async_runtime::spawn(run_cloud_job(task, cancel_rx));
-        } else if matches!(job.status, RecommendationJobStatus::Waiting)
-            && job.next_refresh_at.is_some()
-        {
-            self.cloud_refresh_requested.store(true, Ordering::SeqCst);
-        } else if !job.cloud_enabled {
-            // 本地完成同样消费本次刷新请求，弱信号不能永久绕过本地冷却。
-            self.cloud_refresh_requested.store(false, Ordering::SeqCst);
         }
         Ok(job)
     }
@@ -70,7 +82,7 @@ pub(super) fn job_update_payload(job: &RecommendationJob) -> RecommendationJobUp
 
 /// 契约 §4.3：状态事件不携带 items，前端在 done 后重新拉取完整结果。
 pub(in crate::recommendation::service) fn emit_job_payload(
-    app: &tauri::AppHandle,
+    app: &AppRuntime,
     payload: RecommendationJobUpdatePayload,
 ) {
     if let Err(error) = app.emit("recommendation-job-update", payload) {
@@ -79,7 +91,7 @@ pub(in crate::recommendation::service) fn emit_job_payload(
 }
 
 pub(in crate::recommendation::service) fn emit_job_update(
-    app: &tauri::AppHandle,
+    app: &AppRuntime,
     job: &RecommendationJob,
 ) {
     emit_job_payload(app, job_update_payload(job));
@@ -96,7 +108,7 @@ pub(super) struct JobTransition {
 
 /// Marks a still-running job as entering `stage` with a new detail text.
 pub(super) fn mark_job_stage(
-    app: &tauri::AppHandle,
+    app: &AppRuntime,
     jobs: &Arc<Mutex<HashMap<String, RecommendationJob>>>,
     job_id: &str,
     stage: RecommendationJobStage,
@@ -117,7 +129,7 @@ pub(super) fn mark_job_stage(
 }
 
 pub(super) fn update_recommendation_job(
-    app: &tauri::AppHandle,
+    app: &AppRuntime,
     jobs: &Arc<Mutex<HashMap<String, RecommendationJob>>>,
     job_id: &str,
     transition: JobTransition,

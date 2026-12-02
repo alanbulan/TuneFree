@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-search-songs-by-context"
+description = "Enables the search_songs_by_context command without any pre-configured scope."
+commands.allow = ["search_songs_by_context"]
+
+[[permission]]
+identifier = "deny-search-songs-by-context"
+description = "Denies the search_songs_by_context command without any pre-configured scope."
+commands.deny = ["search_songs_by_context"]

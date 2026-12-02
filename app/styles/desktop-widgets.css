@@ -1,15 +1,15 @@
 /* ── Bloub 音乐伙伴：官方动画核心 + React SVG 适配 ─────────── */
 .bloub-companion {
   position: absolute;
-  left: 52px;
-  bottom: 120px;
-  z-index: 10;
+  right: 28px;
+  bottom: 100px;
+  z-index: var(--z-dropdown);
   width: 112px;
   height: 112px;
   touch-action: none;
   user-select: none;
   cursor: grab;
-  border-radius: 28px;
+  border-radius: var(--radius-2xl);
   outline-offset: -4px;
 }
 .bloub-companion.is-dragging { cursor: grabbing; }
@@ -23,19 +23,19 @@
   max-width: 218px;
   padding: 10px 13px;
   border: 1px solid var(--line);
-  border-radius: 14px 14px 14px 4px;
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-lg) 4px;
   color: var(--text-soft);
   background: var(--glass-bg-strong);
-  box-shadow: 0 4px 20px var(--shadow-md);
+  box-shadow: var(--elevation-2);
   backdrop-filter: blur(16px);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   opacity: 0;
   transform: translateY(4px);
-  transition: opacity .18s ease, transform .18s ease;
+  transition: opacity var(--dur-base) ease, transform var(--dur-base) ease;
   pointer-events: none;
 }
-.companion-bubble.is-left { left: auto; right: 86px; border-radius: 14px 14px 4px 14px; }
+.companion-bubble.is-left { left: auto; right: 86px; border-radius: var(--radius-lg) var(--radius-lg) 4px var(--radius-lg); }
 .companion-bubble.is-below { bottom: auto; top: 80px; }
 .bloub-companion:hover .companion-bubble,
 .bloub-companion:focus-within .companion-bubble,
@@ -53,20 +53,20 @@
   width: 296px;
   padding: 16px;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: var(--radius-xl);
   color: var(--text);
   background: var(--card-solid);
-  box-shadow: 0 14px 50px var(--shadow-lg);
+  box-shadow: var(--elevation-3);
   cursor: default;
 }
 .companion-menu-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-.companion-menu-heading strong { font-size: 14px; }
-.companion-menu-heading p { margin: 5px 0 14px; color: var(--muted); font-size: 12px; }
-.companion-menu-tabs { display: flex; gap: 3px; margin-bottom: 14px; padding: 3px; background: var(--surface-2); border-radius: 11px; }
+.companion-menu-heading strong { font-size: var(--fs-md); }
+.companion-menu-heading p { margin: 5px 0 14px; color: var(--muted); font-size: var(--fs-sm); }
+.companion-menu-tabs { display: flex; gap: 3px; margin-bottom: 14px; padding: 3px; background: var(--surface-2); border-radius: var(--radius-md); }
 .companion-menu-tabs .source-chip { flex: 1; min-width: 0; padding-inline: 7px; }
 .companion-menu-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.companion-pose-button { min-height: 32px; border: 0; border-radius: 9px; color: var(--text-soft); background: var(--surface-2); font-size: 12px; cursor: pointer; }
-.companion-pose-button:hover, .companion-pose-button.active { color: var(--accent); }
+.companion-pose-button { min-height: 32px; border: 0; border-radius: var(--radius-sm); color: var(--text-soft); background: var(--surface-2); font-size: var(--fs-sm); cursor: pointer; }
+.companion-pose-button:hover, .companion-pose-button.active { color: var(--accent-text); }
 .companion-auto-button { width: 100%; margin-top: 14px; }
 
 /* ── 虚拟列表/横向轨道的行容器 ─────────────────────────────────
@@ -114,17 +114,17 @@
 .transport-mini-lyric .transport-mini-lyric-text {
   max-width: 90%;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 16px;
   font-weight: 600;
 }
 .transport-mini-lyric .transport-mini-lyric-sub {
   max-width: 90%;
   margin-top: 0;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 12px;
   font-style: normal;
-  opacity: .65;
+  opacity: 0.65;
 }
 
 /* ── 桌面歌词开关（关 / 浮动 / 锁定 三态）─────────────────────── */
@@ -139,26 +139,27 @@
   margin-left: 6px;
   padding: 4px 7px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   color: var(--muted);
   background-color: transparent;
-  font-size: 11px;
-  font-weight: 800;
+  font-size: var(--fs-xs);
+  font-weight: 700;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: color .2s ease, background-color .2s ease, border-color .2s ease, box-shadow .2s ease;
+  transition: color var(--dur-base) ease, background-color var(--dur-base) ease, border-color var(--dur-base) ease, box-shadow var(--dur-base) ease;
 }
 .lyric-toggle-btn > * { flex: 0 0 auto; }
 .lyric-toggle-btn.locked { width: 54px; }
 .lyric-toggle-btn.active {
-  border-color: var(--accent);
-  color: var(--accent);
-  background-color: rgba(var(--accent-rgb), .10);
-  box-shadow: 0 2px 8px rgba(var(--accent-rgb), .35);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  background-color: rgba(var(--accent-rgb), 0.10);
+  box-shadow: var(--elevation-1);
 }
 .lyric-toggle-btn.active.locked {
-  color: var(--ios-card);
+  border-color: var(--accent);
+  color: var(--on-accent);
   background-color: var(--accent);
 }
 
@@ -166,47 +167,48 @@
 .transport-tools .ai-radar-btn-mini { margin-right: 8px; }
 .ai-radar-btn-pending {
   color: var(--text-soft);
-  font-size: 10px;
-  font-weight: 900;
+  font-size: var(--fs-xs);
+  font-weight: 700;
 }
 .transport-download-button { min-width: 28px; }
 .transport-download-progress {
-  color: var(--accent);
-  font-size: 12px;
+  color: var(--accent-text);
+  font-size: var(--fs-sm);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-/* ── 关闭确认弹窗 ───────────────────────────────────────────── */
+/* ── 关闭确认弹窗：与确认弹窗共享同一套模态视觉规范 ─────────── */
 .close-prompt-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 10000;
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: rgba(15, 23, 42, .18);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  padding: 22px;
+  background: rgba(0, 0, 0, 0.26);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 .close-prompt-card {
-  width: min(420px, 100%);
-  border: 1px solid var(--line);
-  border-radius: 24px;
+  width: min(430px, 100%);
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-xl);
   padding: 22px;
   color: var(--text);
-  background: var(--ios-card);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, .22);
+  background: var(--glass-bg-strong);
+  box-shadow: var(--elevation-4);
 }
 .close-prompt-title {
   margin: 0;
-  font-size: 18px;
-  font-weight: 900;
+  font-size: var(--fs-xl);
+  font-weight: 700;
 }
 .close-prompt-text {
   margin: 10px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.6;
 }
 .close-prompt-remember {
@@ -215,7 +217,7 @@
   gap: 8px;
   margin-top: 16px;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-base);
   cursor: pointer;
 }
 .close-prompt-remember input {
@@ -231,10 +233,8 @@
   margin-top: 20px;
 }
 
-/* ── 全屏播放器：入场动画由 framer-motion 接管，关掉 CSS 过渡免得两边打架 ─ */
+/* ── 全屏播放器容器裁切与歌词滚区 ───────────────────────────────── */
 .full-player-layer { overflow: hidden; }
-.full-player-backdrop,
-.full-player-panel { transition: none; }
 .full-song-meta { position: relative; }
 /* 只裁切标题切换动画；操作按钮与下载菜单不能放进 overflow: hidden，否则菜单被截断，
    聚焦菜单项时浏览器还会滚动这个容器，把按钮顶出视野。 */

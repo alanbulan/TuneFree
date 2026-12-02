@@ -55,6 +55,7 @@ export interface PlayerContextValue {
   playPrev: () => void;
   addToQueue: (song: Song) => void;
   removeFromQueue: (songId: string | number, source?: string) => void;
+  reorderQueue: (fromIndex: number, toIndex: number) => void;
   togglePlayMode: () => void;
   clearQueue: () => void;
   setAudioQuality: (quality: AudioQuality) => void;
@@ -65,12 +66,13 @@ export type PlayerActions = Pick<PlayerContextValue,
   | "playSong" | "playQueue" | "togglePlay" | "pausePlayback"
   | "resumePlayback" | "seek" | "setLyricOffsetSeconds"
   | "adjustLyricOffsetSeconds" | "playNext" | "playPrev"
-  | "addToQueue" | "removeFromQueue" | "togglePlayMode"
+  | "addToQueue" | "removeFromQueue" | "reorderQueue" | "togglePlayMode"
   | "clearQueue" | "setAudioQuality" | "initAudioContext"
 >;
 export type PlayerNowPlaying =
   Pick<PlayerContextValue, "currentSong" | "isPlaying" | "isLoading" | "isNearEnd" | "playbackOrigin">;
 export type PlayerQueueState = Pick<PlayerContextValue, "queue" | "playMode">;
+export type PlayerPlayModeState = Pick<PlayerContextValue, "playMode">;
 export type PlayerSettings = Pick<PlayerContextValue, "audioQuality">;
 export type PlayerAnalyser = Pick<PlayerContextValue, "analyser">;
 export type PlayerProgress = Pick<PlayerContextValue, "currentTime" | "duration" | "lyricOffsetSeconds" | "getPlaybackClock">;
@@ -119,6 +121,10 @@ export interface PlayerRefs {
   playMode: MutableRefObject<PlayMode>;
   audioQuality: MutableRefObject<AudioQuality>;
   activeQuality: MutableRefObject<AudioQuality>;
+  /** Resolution/cache key tier for the media element; the delivered tier may be lower. */
+  activeRequestQuality: MutableRefObject<AudioQuality>;
+  /** Attached to the current media element until play() succeeds or the source is cleared. */
+  mediaOrigin: MutableRefObject<PlaybackOrigin | null>;
   progressFrame: MutableRefObject<number | null>;
   lastProgressTime: MutableRefObject<number>;
   play30LoggedKey: MutableRefObject<string | null>;

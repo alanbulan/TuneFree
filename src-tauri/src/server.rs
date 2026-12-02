@@ -67,9 +67,14 @@ pub struct UrlResponse {
     /// The resolved audio URL, if successful.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
     /// Error message, if the request failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Machine-readable error code when a request is rejected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<crate::app::error::ErrorCode>,
 }
 
 /// Maps a provider error to caller-facing text.
@@ -94,59 +99,86 @@ async fn handle_url(
 ) -> impl IntoResponse {
     let quality = query.quality.clone().unwrap_or_else(|| "128k".to_string());
 
-    match crate::api::get_provider(&query.platform) {
-        Some(provider) => {
-            // Authenticated playback is handled once by the account IPC before
-            // providers run. This fallback must never retry a weaker protocol
-            // with the same private session after the account path rejected it.
-            let result = match query.platform.as_str() {
-                "qq" | "tencent" => {
-                    crate::api::qq::get_qq_url_with_cookie(
-                        &state.api_client,
-                        &query.id,
-                        &quality,
-                        None,
-                        query.media_mid.as_deref(),
-                    )
-                    .await
-                }
-                _ => {
-                    provider
-                        .get_url(&state.api_client, &query.id, &quality)
-                        .await
-                }
-            };
-            match result {
-                Ok(url) => (
-                    StatusCode::OK,
-                    Json(UrlResponse {
-                        url: Some(url),
-                        error: None,
-                    }),
-                ),
-                Err(e) => {
-                    log::warn!(
-                        "URL resolution failed for platform {}: {}",
-                        query.platform,
-                        e
-                    );
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(UrlResponse {
-                            url: None,
-                            error: Some(public_error_message(&e)),
-                        }),
-                    )
-                }
-            }
-        }
-        None => (
+    let Some(provider) = crate::api::get_provider(&query.platform) else {
+        return (
             StatusCode::BAD_REQUEST,
             Json(UrlResponse {
                 url: None,
+                quality: None,
                 error: Some(format!("Platform {} not supported", query.platform)),
+                code: Some(crate::app::error::ErrorCode::UnsupportedPlatform),
+            }),
+        );
+    };
+
+    if let Err(error) =
+        crate::api::validate_song_id(&query.platform, &query.id, query.media_mid.as_deref())
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(UrlResponse {
+                url: None,
+                quality: None,
+                error: Some(public_error_message(&error)),
+                code: Some(crate::app::error::ErrorCode::InvalidArgument),
+            }),
+        );
+    }
+
+    // Authenticated playback is handled once by the account IPC before
+    // providers run. This fallback must never retry a weaker protocol
+    // with the same private session after the account path rejected it.
+    let result = match query.platform.as_str() {
+        "qq" | "tencent" => {
+            crate::api::qq::get_qq_playback(
+                &state.api_client,
+                &query.id,
+                &quality,
+                query.media_mid.as_deref(),
+            )
+            .await
+        }
+        _ => {
+            provider
+                .get_playback(&state.api_client, &query.id, &quality)
+                .await
+        }
+    };
+    match result {
+        Ok(stream) => (
+            StatusCode::OK,
+            Json(UrlResponse {
+                url: Some(stream.url),
+                quality: Some(stream.quality),
+                error: None,
+                code: None,
             }),
         ),
+        Err(crate::api::ApiError::InvalidArgument(message)) => (
+            StatusCode::BAD_REQUEST,
+            Json(UrlResponse {
+                url: None,
+                quality: None,
+                error: Some(message),
+                code: Some(crate::app::error::ErrorCode::InvalidArgument),
+            }),
+        ),
+        Err(e) => {
+            log::warn!(
+                "URL resolution failed for platform {}: {}",
+                query.platform,
+                e
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(UrlResponse {
+                    url: None,
+                    quality: None,
+                    error: Some(public_error_message(&e)),
+                    code: None,
+                }),
+            )
+        }
     }
 }
 
@@ -314,9 +346,16 @@ fn build_cors_layer() -> CorsLayer {
 /// Assembles the router: protected `/api/*` routes behind the auth
 /// middleware, plus the unauthenticated `/health` probe.
 fn build_router(state: ServerState) -> Router {
+    let cors_proxy = Router::new()
+        .route("/api/cors-proxy", any(crate::api::proxy::handle_cors_proxy))
+        // `handle_cors_proxy` 显式用 10 MiB 上限读取请求体，并把此处的路由限制用于媒体响应流上限。
+        .route_layer(DefaultBodyLimit::max(
+            crate::api::proxy::MAX_PROXY_MEDIA_RESPONSE_BYTES,
+        ));
+
     let protected = Router::new()
         .route("/api/url", get(handle_url))
-        .route("/api/cors-proxy", any(crate::api::proxy::handle_cors_proxy))
+        .merge(cors_proxy)
         .route(
             "/api/source-proxy",
             post(crate::api::source_proxy::handle_source_proxy),
@@ -335,26 +374,19 @@ fn build_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
-/// Starts the local Axum web server for resolving music APIs and proxying CORS requests.
-///
-/// The listener is bound before Tauri initialization so the actual port is
-/// already available through managed state when the frontend starts.
-///
-/// # Arguments
-/// * `state` - Clients plus the per-launch token and bound port.
-/// * `listener` - Pre-bound non-blocking loopback listener.
-/// * `shutdown_rx` - Watch channel receiver; the server shuts down gracefully
-///   when the value changes to `true`.
-pub async fn start_server(
+/// Registers a pre-bound non-blocking std listener with the active Tokio runtime.
+pub fn register_listener(listener: StdTcpListener) -> std::io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::from_std(listener)
+}
+
+/// Serves the local Axum web server on an already-registered Tokio listener.
+pub async fn serve_listener(
     state: ServerState,
-    listener: StdTcpListener,
+    listener: tokio::net::TcpListener,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) {
     let port = state.port;
     let app = build_router(state);
-
-    let listener = tokio::net::TcpListener::from_std(listener)
-        .expect("Failed to register local server listener with Tokio");
 
     log::info!("Server listening on 127.0.0.1:{}", port);
 
@@ -368,10 +400,21 @@ pub async fn start_server(
     }
 }
 
+/// Starts the local Axum web server for resolving music APIs and proxying CORS requests.
+pub async fn start_server(
+    state: ServerState,
+    listener: StdTcpListener,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    let listener = register_listener(listener)?;
+    serve_listener(state, listener, shutdown_rx).await;
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "server_tests.rs"]
 mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/server_http.rs"]
 mod integration_tests;

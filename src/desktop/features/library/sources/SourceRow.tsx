@@ -65,20 +65,26 @@ export default function SourceRow({ entry, model }: { entry: MusicSourceEntry; m
       <section className="source-diagnostics" aria-label={`${record.name} 诊断信息`}>
         <div className="source-diagnostics-heading">
           <h4><Activity size={14} aria-hidden="true" /> 诊断信息</h4>
-          <span>{entry.status === 'ready' ? '初始化完成' : entry.status === 'failed' && platforms.length ? '运行已中止' : '初始化未完成'}</span>
+          <span>{
+            entry.status === 'ready' ? '运行中'
+              : entry.status === 'standby' ? '就绪（待机）'
+                : entry.status === 'failed' && platforms.length ? '运行已中止'
+                  : '初始化未完成'
+          }</span>
           {/* 单个音源的主动检测，与页头「一键检测全部音源」走同一条路径。 */}
-          {entry.status === 'ready' && record.enabled && <button type="button" className="soft-button source-probe-button"
+          {(entry.status === 'ready' || entry.status === 'standby') && record.enabled && <button type="button" className="soft-button source-probe-button"
             aria-label={`检测 ${record.name}`} disabled={model.probe !== null} onClick={() => void model.probeSources([entry])}>
             {model.probe?.active.includes(record.id) ? '检测中…' : '检测'}
           </button>}
         </div>
-        {isBuiltin && platforms.some((platform) => platform.appPlatform === 'joox' && !platform.actions.includes('musicUrl')) && <p className="source-diagnostic-note">JOOX 支持搜索、歌词和封面；当前上游未提供可用播放地址，播放需匹配其他平台版本。</p>}
+        {isBuiltin && platforms.some((platform) => platform.appPlatform === 'joox' && !platform.actions.includes('musicUrl')) && <p className="source-diagnostic-note">JOOX 仅支持搜索、歌词与封面，播放将自动匹配其他平台。</p>}
         {error && <p className="source-error" role="alert">{error}</p>}
         {urlCalls.length === 0 ? <p className="source-diagnostic-note">
-          {!record.enabled ? '启用后加载脚本，并在播放时记录解析结果。'
-            : entry.status === 'ready' ? '等待首次解析。脚本已加载，播放地址尚未验证，可点击「检测」主动验证。'
-              : entry.status === 'failed' && platforms.length ? '脚本运行异常，重新加载后可再次尝试。'
-                : '脚本尚未完成初始化，暂不能提供解析。'}
+          {!record.enabled ? '已停用。'
+            : entry.status === 'ready' ? '尚未验证，可点击「检测」主动验证。'
+              : entry.status === 'standby' ? '待机中，播放或点击「检测」时启动。'
+                : entry.status === 'failed' && platforms.length ? '运行异常，可重新加载或等待自动恢复。'
+                  : '尚未完成初始化。'}
         </p> : <ul className="source-call-list">
           {/* 只留最近的几条：这段是逐平台的解析记录，攒多了会把整页顶出首屏，
               而排查时真正关心的是「最近一次」而不是全部历史。 */}
@@ -128,7 +134,23 @@ export default function SourceRow({ entry, model }: { entry: MusicSourceEntry; m
             )}
           </details>
         )}
-        {update && <p className={`source-update-state is-${update.status}`} role="status">{update.message}</p>}
+        {update?.status === 'available' && update.candidate ? (
+          <div className="source-update-banner" role="status">
+            <div className="source-update-copy">
+              <strong>{update.message}</strong>
+              <p className="source-update-meta">更新链接：{update.candidate.updateUrl}</p>
+              <p className="source-update-hash">SHA-256：{update.candidate.sha256}</p>
+            </div>
+            <button
+              type="button"
+              className="primary-button source-update-apply"
+              disabled={model.checkingUpdates}
+              onClick={() => void model.confirmUpdate(entry)}
+            >
+              确认更新
+            </button>
+          </div>
+        ) : update && <p className={`source-update-state is-${update.status}`} role="status">{update.message}</p>}
         {updateAlert && update?.status !== 'updated' && <div className="source-alert">
           <span>{updateAlert.log}</span>
           {updateAlert.updateUrl && <button type="button" className="soft-button"

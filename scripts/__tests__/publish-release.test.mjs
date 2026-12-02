@@ -34,7 +34,7 @@ describe('发布资产验证与手动公开', () => {
   ].map(([platform, id]) => [platform, { signature: 'signed', url: `https://api.github.com/assets/${id}` }])) });
 
   beforeEach(() => {
-    vi.stubEnv('GITHUB_REPOSITORY', 'alanbulan/TuneFree_Mobile');
+    vi.stubEnv('GITHUB_REPOSITORY', 'alanbulan/TuneFree');
     vi.stubEnv('GITHUB_REF_NAME', tag);
     vi.stubEnv('RELEASE_TAG', '');
     vi.mocked(execFileSync).mockReset().mockReturnValue(JSON.stringify(manifest()))
@@ -50,7 +50,7 @@ describe('发布资产验证与手动公开', () => {
   it('默认仅读取并校验草稿，不发送公开请求', () => {
     completeRelease();
     expect(execFileSync).toHaveBeenNthCalledWith(1, 'gh', [
-      'api', '--paginate', '--slurp', 'repos/alanbulan/TuneFree_Mobile/releases?per_page=100',
+      'api', '--paginate', '--slurp', 'repos/alanbulan/TuneFree/releases?per_page=100',
     ], { encoding: 'utf8', input: undefined });
     expect(execFileSync).toHaveBeenCalledTimes(2);
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Release 保持草稿'));
@@ -59,7 +59,7 @@ describe('发布资产验证与手动公开', () => {
   it('显式发布才将草稿公开并更新 latest', () => {
     completeRelease({ publish: true });
     expect(execFileSync).toHaveBeenLastCalledWith('gh', [
-      'api', 'repos/alanbulan/TuneFree_Mobile/releases/123', '--method', 'PATCH', '--input', '-',
+      'api', 'repos/alanbulan/TuneFree/releases/123', '--method', 'PATCH', '--input', '-',
     ], { encoding: 'utf8', input: JSON.stringify({ draft: false, prerelease: false, make_latest: 'true' }) });
   });
 

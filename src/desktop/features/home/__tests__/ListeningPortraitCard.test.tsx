@@ -117,9 +117,14 @@ describe('听歌画像卡片与解读', () => {
   it('空雷达保留五个维度，补充画像后绘制分值', async () => {
     const view = render(<ListeningRadar />);
     for (const label of ['旋律', '律动', '情绪', '多元', '探索']) expect(screen.getByText(label)).toBeTruthy();
-    expect(document.querySelector('.recharts-radar-polygon')).toBeNull();
+    expect(document.querySelectorAll('.listening-radar-grid polygon')).toHaveLength(4);
+    expect(document.querySelector('svg title')?.textContent).toContain('五维听歌画像');
+    expect(document.querySelector('.listening-radar-polygon')).toBeNull();
     view.rerender(<ListeningRadar dimensions={portrait.dimensions} />);
     await act(async () => {});
-    expect(document.querySelector('.recharts-radar-polygon')).toBeTruthy();
+    expect(document.querySelector('.listening-radar-polygon')).toBeTruthy();
+    expect(document.querySelectorAll('.listening-radar-series circle')).toHaveLength(5);
+    view.rerender(<ListeningRadar dimensions={[{ key: 'melody', score: 150, reason: '', evidenceSongs: [] }]} />);
+    expect(document.querySelector('.listening-radar-polygon')).toBeTruthy();
   });
 });

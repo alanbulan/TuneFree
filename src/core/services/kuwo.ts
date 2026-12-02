@@ -11,6 +11,9 @@ import { getPlatformSongDuration } from './songDuration';
 // 通过 CORS 代理直接调用酷我 API
 // ==============================
 
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+
 /**
  * 批量获取酷我歌曲封面（通过 artistpicserver 接口，并行请求）。
  * 旧版搜索 / 榜单 API 不返回封面，需单独补全。
@@ -93,22 +96,24 @@ export const searchKuwo = async (
       // 旧版 kuwo API 返回单引号 dict，转换为标准 JSON
       text = text.replace(/'/g, '"');
 
-      const data = JSON.parse(text);
+      const data = asRecord(JSON.parse(text));
       const list = data?.abslist;
       if (!Array.isArray(list)) continue;
       if (list.length === 0) return [];
 
-      const songs: Song[] = list.map((s: any) => {
+      const songs: Song[] = list.map((raw) => {
+        const s = asRecord(raw) ?? {};
         const rid = String(s.MUSICRID || "").replace("MUSIC_", "");
+        const durationSeconds = getPlatformSongDuration(s, 'kuwo');
         return {
           id: rid || String(s.DC_TARGETID || Math.random()),
           // 旧版 API 歌名含 &nbsp; HTML 实体，需清理
-          name: (s.SONGNAME || s.NAME || "").replace(/&nbsp;/g, " ").trim(),
-          artist: (s.ARTIST || "").replace(/&nbsp;/g, " ").trim(),
-          album: (s.ALBUM || "").replace(/&nbsp;/g, " ").trim(),
+          name: String(s.SONGNAME || s.NAME || "").replace(/&nbsp;/g, " ").trim(),
+          artist: String(s.ARTIST || "").replace(/&nbsp;/g, " ").trim(),
+          album: String(s.ALBUM || "").replace(/&nbsp;/g, " ").trim(),
           pic: "",
           source: "kuwo" as const,
-          ...(getPlatformSongDuration(s, 'kuwo') ? { durationSeconds: getPlatformSongDuration(s, 'kuwo') } : {}),
+          ...(durationSeconds ? { durationSeconds } : {}),
         };
       });
 
@@ -150,10 +155,10 @@ export const getKuwoTopLists = async (): Promise<TopList[]> => {
   const chartsWithCovers = await Promise.all(
     KUWO_POPULAR_CHARTS.map(async (c) => {
       try {
-        const data = await proxyFetchJson(
+        const data = asRecord(await proxyFetchJson(
           `http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&type=bang&data=content&id=${c.id}&pn=0&rn=1`,
-        );
-        const pic: string = data?.v9_pic2 || data?.pic || "";
+        ));
+        const pic = String(data?.v9_pic2 || data?.pic || "");
         return { ...c, pic };
       } catch {
         return c;
@@ -178,21 +183,25 @@ export const getKuwoTopLists = async (): Promise<TopList[]> => {
 export const getKuwoTopListDetail = async (
   id: string | number,
 ): Promise<Song[]> => {
-  const data = await proxyFetchJson(
+  const data = asRecord(await proxyFetchJson(
     `http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=0&rn=30&type=bang&data=content&id=${id}`,
-  );
+  ));
   const list = data?.musiclist;
   if (!list || !Array.isArray(list)) return [];
 
-  const songs: Song[] = list.map((s: any) => ({
-    id: String(s.id || ""),
-    name: s.name || "",
-    artist: s.artist || "",
-    album: s.album || "",
-    pic: "",
-    source: "kuwo" as const,
-    ...(getPlatformSongDuration(s, 'kuwo') ? { durationSeconds: getPlatformSongDuration(s, 'kuwo') } : {}),
-  }));
+  const songs: Song[] = list.map((raw) => {
+    const s = asRecord(raw) ?? {};
+    const durationSeconds = getPlatformSongDuration(s, 'kuwo');
+    return {
+      id: String(s.id || ""),
+      name: String(s.name || ""),
+      artist: String(s.artist || ""),
+      album: String(s.album || ""),
+      pic: "",
+      source: "kuwo" as const,
+      ...(durationSeconds ? { durationSeconds } : {}),
+    };
+  });
 
   // kbangserver 不返回封面，通过 artistpicserver 批量补全
   return batchFetchKuwoCovers(songs);
@@ -221,8 +230,9 @@ const buildKuwoNewLyricToken = (id: string | number): string => {
   const input = new TextEncoder().encode(params);
   const output = new Uint8Array(input.length);
 
+  // index < input.length 且 KUWO_LRCX_KEY 非空，下标访问恒有效。
   for (let index = 0; index < input.length; index++) {
-    output[index] = input[index] ^ KUWO_LRCX_KEY[index % KUWO_LRCX_KEY.length];
+    output[index] = input[index]! ^ KUWO_LRCX_KEY[index % KUWO_LRCX_KEY.length]!;
   }
 
   return bytesToBase64(output);
@@ -245,8 +255,9 @@ const decryptKuwoLrcx = (payload: ArrayBuffer): string => {
     const base64Text = new TextDecoder("utf-8").decode(inflate(body));
     const content = base64ToBytes(base64Text.trim());
 
+    // index < content.length 且 KUWO_LRCX_KEY 非空，下标访问恒有效。
     for (let index = 0; index < content.length; index++) {
-      content[index] ^= KUWO_LRCX_KEY[index % KUWO_LRCX_KEY.length];
+      content[index] = content[index]! ^ KUWO_LRCX_KEY[index % KUWO_LRCX_KEY.length]!;
     }
 
     return new TextDecoder("gb18030").decode(content);
@@ -270,11 +281,11 @@ const parseKuwoLrcxAsKaraoke = (lrcx: string): string => {
     const lineMatch = rawLine.trim().match(/^\[(\d+):(\d+)\.(\d+)\](.*)$/);
     if (!lineMatch) continue;
 
+    const [, minPart = "0", secPart = "0", msPart = "0", content = ""] = lineMatch;
     const lineStart =
-      Number(lineMatch[1]) * 60 * 1000 +
-      Number(lineMatch[2]) * 1000 +
-      Number(lineMatch[3].padEnd(3, "0").slice(0, 3));
-    const content = lineMatch[4] || "";
+      Number(minPart) * 60 * 1000 +
+      Number(secPart) * 1000 +
+      Number(msPart.padEnd(3, "0").slice(0, 3));
     const words: Array<{ start: number; duration: number; text: string }> = [];
 
     for (const wordMatch of content.matchAll(/<(\d+),(-?\d+)>([^<]+)/g)) {
@@ -357,37 +368,40 @@ export const fetchKuwoLyrics = async (
   signal?: AbortSignal,
 ): Promise<string> => {
   try {
-    let lrcList: any[] | null = null;
+    let lrcList: unknown = null;
     const karaokePromise = fetchKuwoLrcxKaraoke(id, signal);
     // 主歌词请求先失败时避免逐字歌词请求成为 unhandled rejection
     karaokePromise.catch(() => {});
 
     // 优先：openapi 端点（兼容性更好）
-    const openApiResp = await proxyFetchJson(
+    const openApiResp = asRecord(await proxyFetchJson(
       `https://kuwo.cn/openapi/v1/www/lyric/getlyric?musicId=${id}`,
       8000,
       signal,
-    );
-    if (openApiResp?.data?.lrclist) {
-      lrcList = openApiResp.data.lrclist;
+    ));
+    const openApiList = asRecord(openApiResp?.data)?.lrclist;
+    if (openApiList) {
+      lrcList = openApiList;
     } else {
       // 降级：songinfoandlrc（httpsStatus=1 防止 301 重定向）
-      const fallbackResp = await proxyFetchJson(
+      const fallbackResp = asRecord(await proxyFetchJson(
         `http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${id}&httpsStatus=1`,
         8000,
         signal,
-      );
-      if (fallbackResp?.data?.lrclist) {
-        lrcList = fallbackResp.data.lrclist;
+      ));
+      const fallbackList = asRecord(fallbackResp?.data)?.lrclist;
+      if (fallbackList) {
+        lrcList = fallbackList;
       }
     }
 
     const main = Array.isArray(lrcList)
-      ? lrcList.map((l: any) => {
-        const t = parseFloat(l.time || "0");
+      ? lrcList.map((raw) => {
+        const l = asRecord(raw) ?? {};
+        const t = parseFloat(String(l.time || "0"));
         const min = Math.floor(t / 60).toString().padStart(2, "0");
         const sec = (t % 60).toFixed(2).padStart(5, "0");
-        return `[${min}:${sec}]${l.lineLyric || ""}`;
+        return `[${min}:${sec}]${String(l.lineLyric || "")}`;
       })
       .join("\n")
       : "";

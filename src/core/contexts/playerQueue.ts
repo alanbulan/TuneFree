@@ -27,8 +27,9 @@ const shuffleKeys = (keys: string[]): string[] => {
   const result = [...keys];
   for (let index = result.length - 1; index > 0; index -= 1) {
     const target = Math.floor(Math.random() * (index + 1));
-    const swapped = result[index];
-    result[index] = result[target];
+    // Fisher-Yates 不变量：0 <= target <= index < result.length。
+    const swapped = result[index]!;
+    result[index] = result[target]!;
     result[target] = swapped;
   }
   return result;

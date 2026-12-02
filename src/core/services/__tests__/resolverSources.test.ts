@@ -7,7 +7,7 @@ vi.mock('../kuwo', () => ({ searchKuwo: vi.fn(), fetchKuwoLyrics: vi.fn(), batch
 vi.mock('../kugou', () => ({ searchKugou: vi.fn() }));
 vi.mock('../migu', () => ({ searchMigu: vi.fn() }));
 
-import { fetchFallbackLyrics, getLyrics, getSongUrl, parseSongFull } from '../resolver';
+import { fetchFallbackLyrics, getLyrics, getSongPlaybackUrl, getSongUrl, parseSongFull } from '../resolver';
 import { fetchNeteaseLyrics, searchNetease } from '../netease';
 import { searchQQ } from '../qq';
 import { searchKuwo } from '../kuwo';
@@ -96,6 +96,21 @@ describe('自定义音源接入解析链路', () => {
     expect(requested.some((url) => url.includes('platform=qq'))).toBe(false);
   });
 
+  it.each([false, true])('被排除的地址不能把自己的音质传给下个音源（预加载 %s）', async (isPreload) => {
+    const rejected = 'https://custom.test/rejected.mp3';
+    register('netease', { getUrl: async (request) => {
+      request.onResolvedQuality?.('flac');
+      return rejected;
+    } });
+    const url = 'https://native.test/full.mp3';
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ url, quality: '128k' })));
+    const options = { isPreload, rejectedUrls: [rejected], deferMetadata: true };
+    await expect(parseSongFull(1, 'netease', '320k', songMeta, options)).resolves.toMatchObject({
+      url, playbackQuality: '128k',
+    });
+    await expect(getSongPlaybackUrl(1, 'netease', '320k', songMeta, options)).resolves.toEqual({ url, quality: '128k' });
+  });
+
   it('旧 JOOX 歌名用简体跨源搜索，排除同名翻唱和 Live 版并保留原录音身份', async () => {
     const target = { name: '不能説的祕密', artist: '周杰倫', album: '不能説的·祕密' };
     vi.mocked(searchQQ).mockImplementation(async (query) => query === '不能说的秘密 周杰伦' ? [
@@ -108,6 +123,31 @@ describe('自定义音源接入解析链路', () => {
     expect(parsed).toMatchObject({ resolvedSource: 'qq', resolvedId: 'original', resolvedSongMeta: { durationSeconds: 296 } });
     expect(verifyMedia).toHaveBeenCalledWith('https://native.test/x.mp3', 296, expect.any(AbortSignal));
     expect(target).toEqual({ name: '不能説的祕密', artist: '周杰倫', album: '不能説的·祕密' });
+  });
+
+  it('旧收藏缺少时长时，跨源换源不信任 60 秒候选元数据，拒绝 1 分钟试听并改选整曲', async () => {
+    const oldFavorite = { name: '晴天', artist: '周杰伦', album: '叶惠美' };
+    vi.mocked(searchQQ).mockResolvedValue([
+      { id: 'trial-60', source: 'qq', name: '晴天', artist: '周杰伦', album: '叶惠美', durationSeconds: 60 },
+      { id: 'full-269', source: 'qq', name: '晴天', artist: '周杰伦', album: '叶惠美', durationSeconds: 269 },
+    ]);
+    fetchMock.mockImplementation(async (input) => {
+      const id = new URL(String(input)).searchParams.get('id');
+      return new Response(JSON.stringify({ url: `https://native.test/${id}.mp3` }));
+    });
+    const verifyMedia = vi.fn(async (url: string, expected?: number) => {
+      if (url.includes('trial-60')) {
+        // 模拟真实 60 秒音频：由于不应传入 expected=60，未核验短音频必须被拒。
+        expect(expected).toBeUndefined();
+        throw new Error('音频只有 60 秒，无法确认是整曲，已跳过');
+      }
+      expect(expected).toBe(269);
+      return 269;
+    });
+
+    const parsed = await parseSongFull('old-id', 'joox', '320k', oldFavorite, { deferMetadata: true, verifyMedia });
+    expect(parsed).toMatchObject({ resolvedSource: 'qq', resolvedId: 'full-269', url: 'https://native.test/full-269.mp3' });
+    expect(verifyMedia).toHaveBeenCalledTimes(2);
   });
 
   it('自定义音源已有真实逐字时立即使用，不再请求原生歌词', async () => {
@@ -154,23 +194,37 @@ describe('自定义音源接入解析链路', () => {
     expect(getLyrics).not.toHaveBeenCalled();
   });
 
-  it('自定义歌词接收歌曲 id 和独立歌词 id，避免把歌词 id 当成歌曲解析', async () => {
+  it('自定义歌词接收歌曲 id、独立歌词 id 与当前播放音质', async () => {
     const customLyrics = vi.fn(async () => '歌词');
     register('netease', { getLyrics: customLyrics });
-    await getLyrics('song-id', 'netease', { ...songMeta, lyricId: 'lyric-id' });
-    expect(customLyrics).toHaveBeenCalledWith(expect.objectContaining({ id: 'song-id', lyricId: 'lyric-id' }));
+    await getLyrics('song-id', 'netease', { ...songMeta, lyricId: 'lyric-id' }, { quality: 'flac' });
+    expect(customLyrics).toHaveBeenCalledWith(expect.objectContaining({ id: 'song-id', lyricId: 'lyric-id', quality: 'flac' }));
+  });
+
+  it('SEC-6：被拒绝的回环地址不会回退为原始 url 用于播放或下载', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ url: 'http://127.0.0.1:3002/api/secret' }), { status: 200 }));
+    register('kugou', {
+      getUrl: async () => 'http://127.0.0.1:3002/api/secret',
+      nameMatch: true,
+    });
+    await expect(getSongUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
   });
 
   it('按歌名匹配兜底：缺 id 时使用开启该能力的音源，并保留原曲目身份', async () => {
     // 让内置解析先失败，才会走到跨源兜底的末段。
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
     register('kugou', {
-      getUrl: async (request) => (request.id === '' ? 'https://custom.test/by-name.mp3' : null),
+      getUrl: async (request) => {
+        if (request.id !== '') return null;
+        request.onResolvedQuality?.('128k');
+        return 'https://custom.test/by-name.mp3';
+      },
       nameMatch: true,
     });
 
     await expect(parseSongFull('42', 'netease', '320k', songMeta)).resolves.toMatchObject({
       url: 'https://custom.test/by-name.mp3',
+      playbackQuality: '128k',
       resolvedSource: 'netease',
       resolvedId: '42',
     });
@@ -242,7 +296,9 @@ describe('自定义音源接入解析链路', () => {
       nameMatch: true,
     });
 
-    await expect(getSongUrl('42', 'netease', '320k', songMeta)).resolves.toBe('https://custom.test/by-name.mp3');
+    await expect(getSongPlaybackUrl('42', 'netease', '320k', songMeta)).resolves.toEqual({
+      url: 'https://custom.test/by-name.mp3', quality: '320k',
+    });
     expect(searchKugou).not.toHaveBeenCalled();
     expect(searchNetease).not.toHaveBeenCalled();
   });

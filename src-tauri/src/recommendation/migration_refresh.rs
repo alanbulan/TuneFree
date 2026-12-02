@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use super::catalog;
 
@@ -13,7 +13,7 @@ pub(super) fn run_refresh_state_migration_v6(conn: &Connection) -> rusqlite::Res
     if applied {
         return Ok(());
     }
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     tx.execute_batch(include_str!("migrations/2026-11-16_006_refresh_state.sql"))?;
     tx.execute(
         "INSERT INTO recommendation_schema_migrations (version, applied_at) VALUES (?1, ?2)",

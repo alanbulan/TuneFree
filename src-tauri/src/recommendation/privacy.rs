@@ -52,6 +52,17 @@ pub fn validate_base_url(input: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
+/// 返回规范化后的 origin（scheme + host + 非默认端口），用于把已保存的 API Key 绑定到原始服务地址。
+pub fn base_url_origin(input: &str) -> Result<String, String> {
+    let normalized = validate_base_url(input)?;
+    let url = reqwest::Url::parse(&normalized).map_err(|_| "API 根地址格式无效".to_string())?;
+    let origin = url.origin();
+    if !origin.is_tuple() {
+        return Err("API 根地址格式无效".to_string());
+    }
+    Ok(origin.ascii_serialization())
+}
+
 pub fn short_reason(input: &str) -> String {
     input.trim().chars().take(24).collect::<String>()
 }
@@ -130,6 +141,31 @@ mod tests {
     fn rejects_credentials_and_invalid_urls() {
         assert!(validate_base_url("https://user:pass@example.com/v1").is_err());
         assert!(validate_base_url("not-a-url").is_err());
+    }
+
+    #[test]
+    fn extracts_canonical_origin_with_scheme_host_and_port() {
+        assert_eq!(
+            base_url_origin("https://API.Example.com:443/v1/chat/completions").unwrap(),
+            "https://api.example.com"
+        );
+        assert_eq!(
+            base_url_origin("https://api.example.com/v2").unwrap(),
+            "https://api.example.com"
+        );
+        assert_eq!(
+            base_url_origin("https://api.example.com:8443/v1").unwrap(),
+            "https://api.example.com:8443"
+        );
+        assert_eq!(
+            base_url_origin("http://127.0.0.1:11434/v1").unwrap(),
+            "http://127.0.0.1:11434"
+        );
+        assert_ne!(
+            base_url_origin("http://127.0.0.1:11434/v1").unwrap(),
+            base_url_origin("http://127.0.0.1:11435/v1").unwrap()
+        );
+        assert!(base_url_origin("http://example.com/v1").is_err());
     }
 
     fn item() -> RecommendationItem {

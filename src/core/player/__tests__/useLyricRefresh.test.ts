@@ -91,15 +91,41 @@ describe('播放后的歌词和封面补充', () => {
     expect(getLyrics).toHaveBeenCalledTimes(2);
   });
 
-  it('实际媒体时长就绪后重新匹配，当前逐字轨越界时仍重新获取', async () => {
-    const current = song('duration', { source: 'kuwo', url: 'https://audio.test/a.mp3', pic: 'cover',
-      lrc: '[1000,150000](1000,150000,0)异常整行' });
-    const { runtime } = createRuntimeDouble({ currentSong: current });
+  it('FE-4：媒体时长到达不触发重复拉取，时长仅用于过滤匹配；歌词与封面传递当前播放音质', async () => {
+    const current = song('duration', { source: 'kuwo', url: 'https://audio.test/a.mp3', pic: '' });
+    const { runtime, refs } = createRuntimeDouble({ currentSong: current });
+    refs.activeQuality.current = 'flac';
     const view = renderHook(({ value }) => useLyricRefresh(value), { initialProps: { value: runtime } });
-    expect(getLyrics).not.toHaveBeenCalled();
-    view.rerender({ value: { ...runtime, duration: 120 } }); await act(async () => {});
-    expect(getLyrics).toHaveBeenCalledWith('duration', 'kuwo', expect.objectContaining({ durationSeconds: 120 }), expect.anything());
-    expect(resolvePic).not.toHaveBeenCalled();
+    await act(async () => {});
+    expect(getLyrics).toHaveBeenCalledTimes(1);
+    expect(getLyrics).toHaveBeenCalledWith(
+      'duration',
+      'kuwo',
+      expect.anything(),
+      expect.objectContaining({ quality: 'flac' }),
+    );
+    expect(resolvePic).toHaveBeenCalledWith(expect.objectContaining({ quality: 'flac' }));
+
+    // 时长元数据到达或微调时，不中止也不重拉歌词与封面
+    view.rerender({ value: { ...runtime, duration: 120 } });
+    await act(async () => {});
+    view.rerender({ value: { ...runtime, duration: 121.4 } });
+    await act(async () => {});
+    expect(getLyrics).toHaveBeenCalledTimes(1);
+    expect(resolvePic).toHaveBeenCalledTimes(1);
+
+    // 已知时长在首次挂载时仍用于越界检测与匹配透传
+    vi.mocked(getLyrics).mockClear();
+    const overrun = song('overrun', {
+      source: 'kuwo', url: 'https://audio.test/b.mp3', pic: 'cover',
+      durationSeconds: 120, lrc: '[1000,150000](1000,150000,0)异常整行',
+    });
+    const { runtime: rt2 } = createRuntimeDouble({ currentSong: overrun });
+    renderHook(() => useLyricRefresh(rt2));
+    await act(async () => {});
+    expect(getLyrics).toHaveBeenCalledWith(
+      'overrun', 'kuwo', expect.objectContaining({ durationSeconds: 120 }), expect.anything(),
+    );
   });
 
   it('跨源没有解析ID仍可按真实姓名及录音时长兜底，空ID不查平台封面', async () => {

@@ -55,13 +55,7 @@ pub(super) async fn resolve(
             if rejected.contains(&url) {
                 continue;
             }
-            let actual = match row["level"].as_str() {
-                Some("hires" | "jyeffect" | "jymaster") => "flac24bit",
-                Some("lossless") => "flac",
-                Some("exhigh") => "320k",
-                Some("standard" | "higher") => "128k",
-                _ => quality,
-            };
+            let actual = crate::api::netease::reported_quality(row).unwrap_or(quality);
             return Ok(Some((url, actual.to_string())));
         }
     }

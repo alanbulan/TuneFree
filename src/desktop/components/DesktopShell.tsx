@@ -13,6 +13,7 @@ import BloubCompanion from './BloubCompanion';
 import { useToast } from './ToastHost';
 import { useLyricControlListener } from '../hooks/useLyricControlListener';
 import ClosePrompt from './ClosePrompt';
+import { FOCUS_SEARCH_EVENT } from './DesktopShortcuts';
 import { DesktopSidebar, WindowBar } from './DesktopShellChrome';
 import MotionPanel from './MotionPanel';
 
@@ -184,14 +185,35 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
   const submitSearch = useCallback((query: string) => {
     const clean = query.trim();
     if (!clean) return;
+    setCommandQuery('');
     localStorage.setItem('tunefree_desktop_pending_query', clean);
     setSearchRequest((prev) => ({ query: clean, nonce: prev.nonce + 1 }));
     viewChangeRef.current('search');
   }, []);
 
+  const clearSearchRequest = useCallback(() => {
+    setCommandQuery('');
+    localStorage.removeItem('tunefree_desktop_pending_query');
+    setSearchRequest((prev) => (prev.query ? { query: '', nonce: prev.nonce } : prev));
+  }, []);
+
+  const prevViewRef = useRef<DesktopView>(view);
+  useEffect(() => {
+    if (prevViewRef.current === 'search' && view !== 'search') {
+      clearSearchRequest();
+    }
+    prevViewRef.current = view;
+  }, [view, clearSearchRequest]);
+
   const openFullPlayer = useCallback(() => setFullPlayerOpen(true), []);
   const closeFullPlayer = useCallback(() => setFullPlayerOpen(false), []);
   const toggleSidebar = useCallback(() => setSidebarCollapsed((previous) => !previous), []);
+
+  useEffect(() => {
+    const handleFocusSearch = () => setFullPlayerOpen(false);
+    window.addEventListener(FOCUS_SEARCH_EVENT, handleFocusSearch);
+    return () => window.removeEventListener(FOCUS_SEARCH_EVENT, handleFocusSearch);
+  }, []);
 
   const handleCommandSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -210,7 +232,13 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
           <MotionPanel className="view-transition-panel" transitionKey={view}>
             {view === 'home' && <DesktopHome onViewChange={onViewChange} onAiBusyChange={setAiBusy} />}
             <Suspense fallback={<LoadingSpinner />}>
-              {view === 'search' && <DesktopSearch commandQuery={searchRequest.query} commandNonce={searchRequest.nonce} />}
+              {view === 'search' && (
+                <DesktopSearch
+                  commandQuery={searchRequest.query}
+                  commandNonce={searchRequest.nonce}
+                  onClearQuery={clearSearchRequest}
+                />
+              )}
               {libraryViews.includes(view as LibraryView) && <DesktopLibrary activeView={view as LibraryView} />}
             </Suspense>
           </MotionPanel>

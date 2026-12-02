@@ -5,6 +5,7 @@ import {
   recordFailure,
   recordSuccess,
   resetCircuits,
+  resetProviderCircuits,
   subscribeCircuitBreaker,
 } from '../circuitBreaker';
 
@@ -88,12 +89,22 @@ describe('音源熔断器', () => {
     expect(getOpenCircuits()).toEqual([]);
   });
 
-  it('重新加载音源会清空全部熔断', () => {
+  it('重新加载音源会清空全部熔断，按 provider 精确重置保留其它音源', () => {
     fail(3);
+    for (let index = 0; index < 3; index += 1) {
+      recordFailure('other', 'kuwo', 'url', new Error('挂了'));
+    }
+    expect(getOpenCircuits()).toHaveLength(2);
+    resetProviderCircuits([]);
+    resetProviderCircuits(['nonexistent']);
+    expect(getOpenCircuits()).toHaveLength(2);
+    resetProviderCircuits(['gdstudio']);
     expect(getOpenCircuits()).toHaveLength(1);
+    expect(isCircuitOpen('gdstudio', 'netease', 'url')).toBe(false);
+    expect(isCircuitOpen('other', 'kuwo', 'url')).toBe(true);
     resetCircuits();
     expect(getOpenCircuits()).toEqual([]);
-    expect(isCircuitOpen('gdstudio', 'netease', 'url')).toBe(false);
+    resetProviderCircuits(['other']);
   });
 
   it('状态变化通知订阅者，快照按代缓存', () => {

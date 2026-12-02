@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-llm-config"
+description = "Enables the save_llm_config command without any pre-configured scope."
+commands.allow = ["save_llm_config"]
+
+[[permission]]
+identifier = "deny-save-llm-config"
+description = "Denies the save_llm_config command without any pre-configured scope."
+commands.deny = ["save_llm_config"]

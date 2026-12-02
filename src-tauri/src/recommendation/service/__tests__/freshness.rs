@@ -31,6 +31,7 @@ fn decision(
         config: &config(),
         enabled: true,
         synced: true,
+        sync_error: None,
         requested: false,
         state,
     })
@@ -81,6 +82,7 @@ fn expiration_empty_results_configuration_and_explicit_preferences_require_refre
             config: &config,
             enabled: true,
             synced: true,
+            sync_error: None,
             requested: false,
             state: &state
         })
@@ -101,6 +103,7 @@ fn manual_refresh_respects_cloud_cooldown_and_initial_sync() {
         config: &config(),
         enabled: true,
         synced: true,
+        sync_error: None,
         requested: true,
         state: &state,
     });
@@ -113,17 +116,34 @@ fn manual_refresh_respects_cloud_cooldown_and_initial_sync() {
         config: &config(),
         enabled: true,
         synced: false,
+        sync_error: None,
         requested: false,
         state: &state,
     });
     assert!(waiting.waiting);
     assert!(waiting.next_at.is_none());
+    let failed_sync = cloud_refresh_decision(CloudRefreshContext {
+        now: 20_000,
+        saved: None,
+        config: &config(),
+        enabled: true,
+        synced: false,
+        sync_error: Some("同步曲库失败"),
+        requested: false,
+        state: &state,
+    });
+    assert!(!failed_sync.start && !failed_sync.waiting);
+    let mut job = build_initial_job(false, &[], Vec::new());
+    failed_sync.apply_state(&mut job, true);
+    assert!(matches!(job.status, RecommendationJobStatus::Error));
+    assert_eq!(job.error.as_deref(), Some("同步曲库失败"));
     let disabled = cloud_refresh_decision(CloudRefreshContext {
         now: 20_000,
         saved: None,
         config: &config(),
         enabled: false,
         synced: false,
+        sync_error: None,
         requested: true,
         state: &state,
     });

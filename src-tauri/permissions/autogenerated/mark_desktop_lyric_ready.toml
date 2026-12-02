@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mark-desktop-lyric-ready"
+description = "Enables the mark_desktop_lyric_ready command without any pre-configured scope."
+commands.allow = ["mark_desktop_lyric_ready"]
+
+[[permission]]
+identifier = "deny-mark-desktop-lyric-ready"
+description = "Denies the mark_desktop_lyric_ready command without any pre-configured scope."
+commands.deny = ["mark_desktop_lyric_ready"]

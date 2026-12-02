@@ -5,7 +5,7 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Runtime, State};
 use tokio::io::AsyncWriteExt;
 
 use crate::app::error::{CommandError, CommandResult};
@@ -18,6 +18,7 @@ use super::path::{
     validate_download_task_id, AUDIO_FILE_EXTENSIONS, DOWNLOAD_IDLE_TIMEOUT,
     MAX_AUDIO_DOWNLOAD_BYTES,
 };
+use super::target_url::resolve_download_url;
 use super::DownloadMetaStore;
 
 const DOWNLOAD_PROGRESS_EVENT: &str = "download-progress";
@@ -120,7 +121,12 @@ pub(crate) struct DownloadedFile {
     filename: String,
 }
 
-fn emit_download_progress(app_handle: &tauri::AppHandle, task_id: &str, url: &str, progress: u8) {
+fn emit_download_progress<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+    task_id: &str,
+    url: &str,
+    progress: u8,
+) {
     let _ = app_handle.emit(
         DOWNLOAD_PROGRESS_EVENT,
         DownloadProgress {
@@ -191,7 +197,10 @@ where
     if total_size > 0 {
         validate_download_size(total_size, max_bytes)?;
     }
-    let mut file = tokio::fs::File::create(partial_path)
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(partial_path)
         .await
         .map_err(|e| download_failed(format!("创建本地文件失败: {}", e)))?;
     let mut downloaded = 0_u64;
@@ -203,9 +212,8 @@ where
             result = tokio::time::timeout(idle_timeout, response.chunk()) => {
                 result.map_err(|_| download_failed("下载数据读取超时"))?
                     .map_err(|e| {
-                        // reqwest errors can embed the source URL; keep the
-                        // detail in the log only.
-                        log::warn!("读取文件块失败: {}", e);
+                        // reqwest errors can embed the source URL; strip URL before logging.
+                        log::warn!("读取文件块失败: {}", e.without_url());
                         download_failed("读取文件块失败")
                     })?
             }
@@ -231,7 +239,10 @@ where
     }
     file.flush()
         .await
-        .map_err(|e| download_failed(format!("刷新本地文件失败: {}", e)))
+        .map_err(|e| download_failed(format!("刷新本地文件失败: {}", e)))?;
+    file.sync_all()
+        .await
+        .map_err(|e| download_failed(format!("同步本地文件失败: {}", e)))
 }
 
 async fn commit_partial_download(
@@ -259,33 +270,34 @@ async fn commit_partial_download(
 /// file into memory) and emits progress events via `app_handle.emit()`.
 /// The transfer is written to a temporary `.partial-*` file and renamed only
 /// after the full response is saved.
-async fn download_with_progress(
+async fn download_with_progress<R: Runtime>(
     client: &reqwest::Client,
-    url: &str,
+    url: &url::Url,
     file_path: &Path,
     partial_path: &Path,
     task_id: &str,
     cancellation: &DownloadCancellation,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<R>,
 ) -> CommandResult<()> {
     ensure_download_not_cancelled(cancellation)?;
+    let mut request = client.get(url.clone()).header(
+        "User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    );
+    if url.host_str().is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "hdslb.com" || host.ends_with(".hdslb.com")
+    }) {
+        request = request.header("Referer", "https://www.bilibili.com/");
+    }
     let response = tokio::select! {
-        result = tokio::time::timeout(
-            DOWNLOAD_IDLE_TIMEOUT,
-            client
-                .get(url)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                )
-                .send(),
-        ) => result,
+        result = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, request.send()) => result,
         _ = cancellation.cancelled() => return Err(CommandError::cancelled("下载已取消")),
     };
     let response = response
         .map_err(|_| download_failed("下载响应超时"))?
         .map_err(|e| {
-            log::warn!("下载网络文件失败: {}", e);
+            log::warn!("下载网络文件失败: {}", e.without_url());
             download_failed("下载网络文件失败")
         })?;
     ensure_download_not_cancelled(cancellation)?;
@@ -304,7 +316,7 @@ async fn download_with_progress(
         DOWNLOAD_IDLE_TIMEOUT,
         MAX_AUDIO_DOWNLOAD_BYTES,
         cancellation,
-        |progress| emit_download_progress(app_handle, task_id, url, progress),
+        |progress| emit_download_progress(app_handle, task_id, url.as_str(), progress),
     )
     .await
 }
@@ -318,8 +330,8 @@ struct PreparedDownload {
 
 /// Resolves the target paths on a blocking thread and runs the stale-partial
 /// cleanup pass, skipping partials owned by in-flight downloads.
-async fn prepare_download_paths(
-    app_handle: tauri::AppHandle,
+async fn prepare_download_paths<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
     filename: String,
     active_partials: HashSet<PathBuf>,
 ) -> CommandResult<PreparedDownload> {
@@ -328,7 +340,13 @@ async fn prepare_download_paths(
         cleanup_stale_partials(&download_dir, &active_partials);
         let (file_path, filename) =
             unique_download_path(&download_dir, &filename, Some("mp3"), AUDIO_FILE_EXTENSIONS)?;
-        let partial_path = partial_path_for(&file_path)?;
+        let partial_path = match partial_path_for(&file_path) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = std::fs::remove_file(&file_path);
+                return Err(error);
+            }
+        };
         Ok(PreparedDownload {
             download_dir,
             file_path,
@@ -339,15 +357,10 @@ async fn prepare_download_paths(
     .await
 }
 
-/// Tauri command to download a song to the local filesystem.
-///
-/// Streams the download to disk with progress events. The target directory is
-/// always the backend-resolved effective download directory.
-#[tauri::command]
-pub(crate) async fn download_song_to_local(
-    app_handle: tauri::AppHandle,
-    client: State<'_, DownloadClient>,
-    registry: State<'_, DownloadTaskRegistry>,
+async fn download_song_to_local_inner<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
+    client: &reqwest::Client,
+    registry: &DownloadTaskRegistry,
     url: String,
     filename: String,
     task_id: String,
@@ -355,13 +368,7 @@ pub(crate) async fn download_song_to_local(
 ) -> CommandResult<DownloadedFile> {
     metadata.validate()?;
     let task_id = validate_download_task_id(&task_id)?;
-    let parsed_url = url::Url::parse(&url)
-        .map_err(|e| CommandError::invalid_argument(format!("无效下载地址: {}", e)))?;
-    if !matches!(parsed_url.scheme(), "http" | "https") {
-        return Err(CommandError::invalid_argument(
-            "下载地址必须是 http 或 https",
-        ));
-    }
+    let target_url = resolve_download_url(&url)?;
 
     let cancellation = registry.register(&task_id)?;
     let prepared = match prepare_download_paths(
@@ -380,8 +387,8 @@ pub(crate) async fn download_song_to_local(
 
     registry.track_partial(&prepared.partial_path);
     let result = download_with_progress(
-        &client.0,
-        &url,
+        client,
+        &target_url,
         &prepared.file_path,
         &prepared.partial_path,
         &task_id,
@@ -391,7 +398,11 @@ pub(crate) async fn download_song_to_local(
     .await;
     registry.untrack_partial(&prepared.partial_path);
     registry.finish(&task_id);
-    result?;
+    if let Err(error) = result {
+        // 清理尚未提交的 0 字节占位文件，避免下载失败或取消留下空文件。
+        let _ = tokio::fs::remove_file(&prepared.file_path).await;
+        return Err(error);
+    }
     let store = DownloadMetaStore::resolve(&app_handle);
     let dir = prepared.download_dir;
     let saved_name = prepared.filename.clone();
@@ -410,6 +421,26 @@ pub(crate) async fn download_song_to_local(
     })
 }
 
+/// Tauri command to download a song to the local filesystem.
+///
+/// Streams the download to disk with progress events. The target directory is
+/// always the backend-resolved effective download directory.
+#[tauri::command]
+pub(crate) async fn download_song_to_local(
+    app_handle: tauri::AppHandle,
+    client: State<'_, DownloadClient>,
+    registry: State<'_, DownloadTaskRegistry>,
+    url: String,
+    filename: String,
+    task_id: String,
+    metadata: DownloadMetadataInput,
+) -> CommandResult<DownloadedFile> {
+    download_song_to_local_inner(
+        app_handle, &client.0, &registry, url, filename, task_id, metadata,
+    )
+    .await
+}
+
 #[tauri::command]
 pub(crate) fn cancel_download(
     registry: State<'_, DownloadTaskRegistry>,
@@ -423,6 +454,6 @@ pub(crate) fn cancel_download(
 #[path = "transfer_tests.rs"]
 mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/transfer_commands.rs"]
 mod command_tests;

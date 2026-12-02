@@ -173,7 +173,21 @@ export const getOpenCircuits = (): CircuitSnapshotEntry[] => {
   return entries;
 };
 
-/** 重新加载音源、导入新脚本后清空，让用户的手动操作立刻生效。 */
+/** 只清空指定 provider 集合的熔断记录，保留未变化音源的健康状态。 */
+export const resetProviderCircuits = (providerIds: Iterable<string>): void => {
+  const targets = new Set(providerIds);
+  if (targets.size === 0 || states.size === 0) return;
+  let changed = false;
+  for (const [key, state] of states) {
+    if (targets.has(state.providerId)) {
+      states.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) notify();
+};
+
+/** 重新加载音源后清空全部熔断，让用户的手动操作立刻生效。 */
 export const resetCircuits = (): void => {
   if (states.size === 0) return;
   states.clear();

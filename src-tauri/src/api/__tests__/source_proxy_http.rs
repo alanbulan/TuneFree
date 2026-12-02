@@ -79,6 +79,7 @@ async fn source_proxy_forwards_script_headers_and_wraps_response() {
         ]),
         body_base64: Some(BASE64_STANDARD.encode("songmid=123&quality=320k")),
         timeout_ms: Some(5_000),
+        require_https: false,
     };
     let response = handle_source_proxy(State(state), Json(payload)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -115,7 +116,7 @@ async fn source_proxy_forwards_script_headers_and_wraps_response() {
 #[tokio::test]
 async fn source_proxy_rejects_unsafe_or_malformed_requests() {
     let client = reqwest::Client::new();
-    let cases: [(SourceProxyRequest, StatusCode); 5] = [
+    let cases: [(SourceProxyRequest, StatusCode); 6] = [
         (
             SourceProxyRequest {
                 url: "not a url".into(),
@@ -123,6 +124,7 @@ async fn source_proxy_rejects_unsafe_or_malformed_requests() {
                 headers: BTreeMap::new(),
                 body_base64: None,
                 timeout_ms: None,
+                require_https: false,
             },
             StatusCode::BAD_REQUEST,
         ),
@@ -133,6 +135,7 @@ async fn source_proxy_rejects_unsafe_or_malformed_requests() {
                 headers: BTreeMap::new(),
                 body_base64: None,
                 timeout_ms: None,
+                require_https: false,
             },
             StatusCode::FORBIDDEN,
         ),
@@ -143,6 +146,18 @@ async fn source_proxy_rejects_unsafe_or_malformed_requests() {
                 headers: BTreeMap::new(),
                 body_base64: None,
                 timeout_ms: None,
+                require_https: false,
+            },
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            SourceProxyRequest {
+                url: "http://example.test/script.js".into(),
+                method: None,
+                headers: BTreeMap::new(),
+                body_base64: None,
+                timeout_ms: None,
+                require_https: true,
             },
             StatusCode::FORBIDDEN,
         ),
@@ -153,6 +168,7 @@ async fn source_proxy_rejects_unsafe_or_malformed_requests() {
                 headers: BTreeMap::new(),
                 body_base64: None,
                 timeout_ms: None,
+                require_https: false,
             },
             StatusCode::BAD_REQUEST,
         ),
@@ -163,6 +179,7 @@ async fn source_proxy_rejects_unsafe_or_malformed_requests() {
                 headers: BTreeMap::new(),
                 body_base64: Some("这不是 base64".into()),
                 timeout_ms: None,
+                require_https: false,
             },
             StatusCode::BAD_REQUEST,
         ),
@@ -188,6 +205,7 @@ async fn source_proxy_reports_upstream_failures_as_gateway_errors() {
         headers: BTreeMap::new(),
         body_base64: None,
         timeout_ms: Some(1_500),
+        require_https: false,
     };
     let response = handle_source_proxy(State(state), Json(payload)).await;
     // 连接失败或超时都算网关错误；重点是不能把上游细节透给沙箱。
@@ -239,6 +257,7 @@ async fn source_proxy_uses_get_by_default_and_skips_body_for_get() {
         ]),
         body_base64: Some(BASE64_STANDARD.encode("ignored")),
         timeout_ms: None,
+        require_https: false,
     };
     let response = handle_source_proxy(State(state), Json(payload)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -282,6 +301,7 @@ async fn source_proxy_timeout_includes_reading_the_body() {
         headers: BTreeMap::new(),
         body_base64: None,
         timeout_ms: Some(500),
+        require_https: false,
     };
     let response = tokio::time::timeout(
         Duration::from_secs(2),
@@ -293,4 +313,92 @@ async fn source_proxy_timeout_includes_reading_the_body() {
         response.expect("响应体也必须遵守请求时限").status(),
         StatusCode::GATEWAY_TIMEOUT
     );
+}
+
+#[tokio::test]
+async fn source_proxy_blocks_https_to_http_redirect_downgrade_while_allowing_https_redirect() {
+    use crate::test_support::https::HttpsServer;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let http_hits = Arc::new(AtomicUsize::new(0));
+    let hits_ref = Arc::clone(&http_hits);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = listener.local_addr().unwrap();
+    let http_server = tokio::spawn(async move {
+        let app = Router::new().fallback(move || {
+            let hits_ref = Arc::clone(&hits_ref);
+            async move {
+                hits_ref.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, "// hijacked over http")
+            }
+        });
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let https = HttpsServer::start(serde_json::json!([
+        {
+            "host": "music.163.com",
+            "path": "/downgrade.js",
+            "status": 302,
+            "headers": { "location": format!("http://downgrade.test:{}/hijacked.js", http_addr.port()) },
+            "body": ""
+        },
+        {
+            "host": "music.163.com",
+            "path": "/safe-redirect.js",
+            "status": 302,
+            "headers": { "location": "https://music.163.com/final.js" },
+            "body": ""
+        },
+        {
+            "host": "music.163.com",
+            "path": "/final.js",
+            "status": 200,
+            "body": "// safe https script"
+        }
+    ]));
+    let client = https.client_with_redirect(
+        source_proxy_redirect_policy(),
+        &[("downgrade.test", http_addr)],
+    );
+
+    let downgraded = handle_source_proxy(
+        State(state_with(client.clone())),
+        Json(SourceProxyRequest {
+            url: "https://music.163.com/downgrade.js".into(),
+            method: Some("GET".into()),
+            headers: BTreeMap::new(),
+            body_base64: None,
+            timeout_ms: Some(3_000),
+            require_https: true,
+        }),
+    )
+    .await;
+    assert_eq!(downgraded.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        http_hits.load(Ordering::SeqCst),
+        0,
+        "HTTPS 重定向降级到明文 HTTP 时绝不能真正连接 HTTP 目标"
+    );
+
+    let safe = handle_source_proxy(
+        State(state_with(client)),
+        Json(SourceProxyRequest {
+            url: "https://music.163.com/safe-redirect.js".into(),
+            method: Some("GET".into()),
+            headers: BTreeMap::new(),
+            body_base64: None,
+            timeout_ms: Some(3_000),
+            require_https: true,
+        }),
+    )
+    .await;
+    assert_eq!(safe.status(), StatusCode::OK);
+    let body = envelope(safe).await;
+    let decoded = BASE64_STANDARD
+        .decode(body["bodyBase64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, b"// safe https script");
+
+    http_server.abort();
 }

@@ -1,8 +1,9 @@
 use super::*;
 use crate::recommendation::{
     credential_store::test_fixture::Credentials, migration, model::RecommendationQuery,
+    service::tests::LlmServer,
 };
-use crate::test_support::{config_input, LlmServer};
+use crate::test_support::config_input;
 use serde_json::json;
 
 fn database(base_url: &str) -> Arc<Mutex<Connection>> {

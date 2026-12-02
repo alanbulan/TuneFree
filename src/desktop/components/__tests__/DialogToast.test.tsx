@@ -5,10 +5,12 @@ import { ToastProvider, useToast } from '../ToastHost';
 import ClosePrompt from '../ClosePrompt';
 import { LibrarySaveNotice } from '../LibrarySaveNotice';
 import { LibraryProvider, useLibraryActions } from '../../../core/contexts/LibraryContext';
+import { persistQueue } from '../../../core/contexts/playerPersistence';
+import { resetStorageWriteFailureNotice } from '../../../core/utils/safeStorage';
 
 const tick = async (ms = 300) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
-beforeEach(() => { vi.useFakeTimers(); localStorage.clear(); });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+beforeEach(() => { vi.useFakeTimers(); localStorage.clear(); resetStorageWriteFailureNotice(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); resetStorageWriteFailureNotice(); });
 
 describe('桌面弹窗与提示', () => {
   it('确认、输入、取消、遮罩与 Escape 按约定返回结果，焦点进入输入框', async () => {
@@ -73,5 +75,28 @@ describe('桌面弹窗与提示', () => {
     expect(screen.getByRole('status').textContent).toContain('曲库保存失败');
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(() => renderHook(useToast)).toThrow('ToastProvider'); expect(() => renderHook(useDesktopDialog)).toThrow('DialogProvider');
+  });
+
+  it('本地存储已满时同一会话内仅弹出一次提示', async () => {
+    render(<LibraryProvider><ToastProvider><LibrarySaveNotice /></ToastProvider></LibraryProvider>);
+    const storage = localStorage;
+    vi.stubGlobal('localStorage', {
+      getItem: storage.getItem.bind(storage),
+      setItem: () => { throw new DOMException('quota', 'QuotaExceededError'); },
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    act(() => {
+      expect(persistQueue([{ id: '1', source: 'qq', name: '歌', artist: '人', album: '' }])).toBe(false);
+    });
+    expect(screen.getByRole('status').textContent).toContain('本地存储已满');
+
+    // 自动消失后再次写入失败，同一会话内不再重复提示。
+    await tick(3201);
+    expect(screen.queryByRole('status')).toBeNull();
+    act(() => {
+      expect(persistQueue([{ id: '2', source: 'qq', name: '歌2', artist: '人', album: '' }])).toBe(false);
+    });
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });

@@ -14,15 +14,15 @@ const THIRD_PARTY_WATERMARKS = new Set([
   '***歌詞來自第三方***',
   '***歌词来自第三方***',
 ]);
-const TRACK_MARKERS: Record<string, LyricTrackType> = {
-  main: 'main', lyric: 'main', lrc: 'main', translation: 'translation',
-  translations: 'translation', translated: 'translation', trans: 'translation',
-  tlyric: 'translation', tlrc: 'translation', romanization: 'romanization',
-  romanisation: 'romanization', romaji: 'romanization', roma: 'romanization',
-  rlyric: 'romanization', rlrc: 'romanization', pronunciation: 'pronunciation',
-  pron: 'pronunciation', kana: 'pronunciation', karaoke: 'karaoke', yrc: 'karaoke', qrc: 'karaoke',
-  krc: 'karaoke', mrc: 'karaoke', klyric: 'karaoke',
-};
+const TRACK_MARKERS = new Map<string, LyricTrackType>([
+  ['main', 'main'], ['lyric', 'main'], ['lrc', 'main'], ['translation', 'translation'],
+  ['translations', 'translation'], ['translated', 'translation'], ['trans', 'translation'],
+  ['tlyric', 'translation'], ['tlrc', 'translation'], ['romanization', 'romanization'],
+  ['romanisation', 'romanization'], ['romaji', 'romanization'], ['roma', 'romanization'],
+  ['rlyric', 'romanization'], ['rlrc', 'romanization'], ['pronunciation', 'pronunciation'],
+  ['pron', 'pronunciation'], ['kana', 'pronunciation'], ['karaoke', 'karaoke'], ['yrc', 'karaoke'],
+  ['qrc', 'karaoke'], ['krc', 'karaoke'], ['mrc', 'karaoke'], ['klyric', 'karaoke'],
+]);
 
 const parseTimeMatch = (match: RegExpMatchArray): number => {
   const fraction = Number((match[3] || '0').padEnd(3, '0').slice(0, 3));
@@ -36,7 +36,7 @@ export const pushUnique = (values: string[], value: string): void => {
 };
 const getTrackTypeFromMarker = (line: string): LyricTrackType | null => {
   const marker = line.match(trackMarkerPattern)?.[1]?.toLowerCase();
-  return marker && Object.prototype.hasOwnProperty.call(TRACK_MARKERS, marker) ? TRACK_MARKERS[marker] : null;
+  return marker ? (TRACK_MARKERS.get(marker) ?? null) : null;
 };
 const createBlock = (type: LyricTrackType | 'auto'): LyricBlock => ({ type, lines: [] });
 
@@ -44,7 +44,12 @@ export const parseLyricDocument = (
   lrc?: string,
   defaultTrackType: LyricTrackType | 'auto' = 'auto',
 ): LyricDocument => {
-  const blocks: LyricBlock[] = [createBlock(defaultTrackType)];
+  let activeBlock = createBlock(defaultTrackType);
+  const blocks: LyricBlock[] = [activeBlock];
+  const pushBlock = (type: LyricTrackType | 'auto'): void => {
+    activeBlock = createBlock(type);
+    blocks.push(activeBlock);
+  };
   const plainLines: string[] = [];
   let order = 0;
   let offsetSeconds = 0;
@@ -58,14 +63,20 @@ export const parseLyricDocument = (
   // 预扫描使轨道末尾的 offset 也能同步移动整轨及其真实逐字时间。
   let preambleHasContent = false;
   let inheritedOffset = 0;
+  let currentOffset = 0;
   const blockOffsets = sourceLines.reduce<number[]>((offsets, line) => {
     if (getTrackTypeFromMarker(line)) {
-      if (offsets.length === 1) inheritedOffset = preambleHasContent ? 0 : offsets[0];
+      if (offsets.length === 1) inheritedOffset = preambleHasContent ? 0 : currentOffset;
+      currentOffset = inheritedOffset;
       offsets.push(inheritedOffset);
     }
     const match = line.match(offsetPattern);
-    if (match) offsets[offsets.length - 1] = Number(match[1]) / 1000;
-    else if (offsets.length === 1 && line.trim() && !metadataPattern.test(line)) preambleHasContent = true;
+    if (match) {
+      currentOffset = Number(match[1]) / 1000;
+      offsets[offsets.length - 1] = currentOffset;
+    } else if (offsets.length === 1 && line.trim() && !metadataPattern.test(line)) {
+      preambleHasContent = true;
+    }
     return offsets;
   }, [0]);
   let rawBlockIndex = 0;
@@ -75,9 +86,8 @@ export const parseLyricDocument = (
     if (!line) continue;
     const markerType = getTrackTypeFromMarker(line);
     if (markerType) {
-      const currentBlock = blocks[blocks.length - 1];
-      if (currentBlock.lines.length === 0) currentBlock.type = markerType;
-      else blocks.push(createBlock(markerType));
+      if (activeBlock.lines.length === 0) activeBlock.type = markerType;
+      else pushBlock(markerType);
       rawBlockIndex += 1;
       offsetSeconds = blockOffsets[rawBlockIndex] || 0; previousLineTime = null; continue;
     }
@@ -91,28 +101,30 @@ export const parseLyricDocument = (
       const content = parseTimedContent(durationLineMatch[3] || '', rawTime);
       if (!content.text) continue;
       if (previousLineTime !== null && time + BLOCK_RESET_TOLERANCE_SECONDS < previousLineTime) {
-        blocks.push(createBlock('auto'));
+        pushBlock('auto');
       }
       previousLineTime = time;
-      blocks[blocks.length - 1].lines.push({ time, text: content.text,
+      activeBlock.lines.push({ time, text: content.text,
         words: shiftWords(content.words, offsetSeconds), order, key: getTimeKey(time) });
       order += 1; continue;
     }
     const matches = Array.from(line.matchAll(timeTagPattern));
-    const firstLineTime = matches.length > 0 ? parseTimeMatch(matches[0]) : 0;
+    const firstMatch = matches[0];
+    const firstLineTime = firstMatch ? parseTimeMatch(firstMatch) : 0;
     const content = parseTimedContent(line, firstLineTime);
     if (!content.text) continue;
-    if (matches.length === 0) { plainLines.push(content.text); continue; }
+    if (!firstMatch) { plainLines.push(content.text); continue; }
     const timedMatches = matches.filter((match) => !isThirdPartyWatermarkSentinel(match, content.text));
-    if (timedMatches.length === 0) continue;
-    const firstTime = parseTimeMatch(timedMatches[0]) + offsetSeconds;
+    const firstTimedMatch = timedMatches[0];
+    if (!firstTimedMatch) continue;
+    const firstTime = parseTimeMatch(firstTimedMatch) + offsetSeconds;
     if (previousLineTime !== null && firstTime + BLOCK_RESET_TOLERANCE_SECONDS < previousLineTime) {
-      blocks.push(createBlock('auto'));
+      pushBlock('auto');
     }
     previousLineTime = firstTime;
     for (const match of timedMatches) {
       const time = Math.max(0, parseTimeMatch(match) + offsetSeconds);
-      blocks[blocks.length - 1].lines.push({ time, text: content.text,
+      activeBlock.lines.push({ time, text: content.text,
         words: shiftWords(content.words, parseTimeMatch(match) - firstLineTime + offsetSeconds),
         order, key: getTimeKey(time) });
     }

@@ -12,32 +12,36 @@ const MIGU_SEARCH_URL = 'https://c.musicapp.migu.cn/MIGUM3.0/v1.0/content/search
 const MIGU_SEARCH_TIMEOUT_MS = 8_000;
 const MIGU_SEARCH_SWITCH = '{"song":1}';
 
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+
 const cleanText = (value: unknown): string =>
   String(value ?? '')
     .replace(/\s+/g, ' ')
     .trim();
 
 /** 咪咕封面取最大尺寸（imgSizeType 03），退回第一张。 */
-const pickMiguCover = (item: any): string => {
-  const items = Array.isArray(item?.imgItems) ? item.imgItems : [];
-  const preferred = items.find((entry: any) => entry?.imgSizeType === '03') ?? items[0];
-  const image = String(preferred?.img ?? '');
+const pickMiguCover = (item: Record<string, unknown>): string => {
+  const items = Array.isArray(item.imgItems) ? item.imgItems : [];
+  const preferred = items.find((entry) => asRecord(entry)?.imgSizeType === '03') ?? items[0];
+  const image = String(asRecord(preferred)?.img ?? '');
   return image.startsWith('https://') ? image : '';
 };
 
-const normalizeMiguSong = (item: any): Song | null => {
+const normalizeMiguSong = (item: unknown): Song | null => {
+  const record = asRecord(item);
   // copyrightId 是 mg 音源解析时用的主键；缺失时退回资源 id，至少还能参与跨源兜底。
-  const id = String(item?.copyrightId || item?.contentId || item?.id || '').trim();
-  if (!id) return null;
-  const singers = Array.isArray(item?.singers)
-    ? item.singers.map((singer: any) => cleanText(singer?.name)).filter(Boolean).join(' / ')
+  const id = String(record?.copyrightId || record?.contentId || record?.id || '').trim();
+  if (!id || !record) return null;
+  const singers = Array.isArray(record.singers)
+    ? record.singers.map((singer) => cleanText(asRecord(singer)?.name)).filter(Boolean).join(' / ')
     : '';
   return {
     id,
-    name: cleanText(item?.name),
+    name: cleanText(record.name),
     artist: singers,
     album: '',
-    pic: pickMiguCover(item),
+    pic: pickMiguCover(record),
     source: 'migu',
   };
 };
@@ -62,7 +66,7 @@ export const searchMigu = async (
 
   const data = await proxyFetchJson(url, MIGU_SEARCH_TIMEOUT_MS, signal);
   throwIfAborted(signal);
-  const list = data?.songResultData?.result;
+  const list = asRecord(asRecord(data)?.songResultData)?.result;
   if (!Array.isArray(list)) throw new TypeError('咪咕搜索响应不可用');
   return list
     .map(normalizeMiguSong)

@@ -11,7 +11,7 @@ export default function MotionChoice({ selected, indicatorId, children, classNam
     <motion.button type="button" aria-pressed={selected} {...props}
       className={`${className} motion-choice${selected ? ' active' : ''}`}
       whileTap={{ scale: 0.97 }}>
-      {selected && <motion.span className="selection-indicator" aria-hidden="true"
+      {selected && <motion.span key={indicatorId} className="selection-indicator" aria-hidden="true"
         layoutId={indicatorId} transition={{ type: 'spring', stiffness: 440, damping: 36 }} />}
       {children}
     </motion.button>

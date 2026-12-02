@@ -33,7 +33,10 @@ export const decodeResponseText = (buffer: ArrayBuffer): string => {
   }
 };
 
-export const tryParseJson = (text: string): any | null => {
+const isJsonObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export const tryParseJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
   } catch {
@@ -110,11 +113,14 @@ export const calculateMD5 = async (value: string): Promise<string> => {
   const utf8 = unescape(encodeURIComponent(value));
   const length = utf8.length;
   const blocks = Array.from({ length: ((length + 8 >> 6) + 1) * 16 }, () => 0);
+  // blocks 长度按 16 字对齐且至少覆盖 length + 8 字节，因此以下下标恒在边界内。
   let blockIndex = 0;
   for (; blockIndex < length; blockIndex++) {
-    blocks[blockIndex >> 2] |= utf8.charCodeAt(blockIndex) << ((blockIndex % 4) << 3);
+    const wordIndex = blockIndex >> 2;
+    blocks[wordIndex] = blocks[wordIndex]! | (utf8.charCodeAt(blockIndex) << ((blockIndex % 4) << 3));
   }
-  blocks[blockIndex >> 2] |= 0x80 << ((blockIndex % 4) << 3);
+  const padIndex = blockIndex >> 2;
+  blocks[padIndex] = blocks[padIndex]! | (0x80 << ((blockIndex % 4) << 3));
   blocks[blocks.length > 2 ? blocks.length - 2 : 0] = length * 8;
   for (blockIndex = 0; blockIndex < blocks.length; blockIndex += 16) {
     const [oldA, oldB, oldC, oldD] = [a, b, c, d];
@@ -128,8 +134,9 @@ export const calculateMD5 = async (value: string): Promise<string> => {
       const previousD = d;
       d = c;
       c = b;
-      const sum = a + f + constants[index] + (blocks[blockIndex + g] || 0);
-      const shift = shifts[(index >> 4 << 2) + index % 4];
+      // constants 长度为 64、shifts 长度为 16，index ∈ [0, 63] 保证索引恒有效。
+      const sum = a + f + constants[index]! + (blocks[blockIndex + g] || 0);
+      const shift = shifts[(index >> 4 << 2) + index % 4]!;
       b = (b + ((sum << shift) | (sum >>> (32 - shift)))) | 0;
       a = previousD;
     }
@@ -166,10 +173,20 @@ export const buildGDStudioRequestBody = async (
   return body;
 };
 
-export const fetchGDStudioData = async <T = any>(
+export async function fetchGDStudioData(
   params: Record<string, string | number>,
   signal?: AbortSignal,
-): Promise<T> => {
+): Promise<unknown>;
+export async function fetchGDStudioData<T>(
+  params: Record<string, string | number>,
+  signal: AbortSignal | undefined,
+  validate: (value: unknown) => value is T,
+): Promise<T>;
+export async function fetchGDStudioData<T>(
+  params: Record<string, string | number>,
+  signal?: AbortSignal,
+  validate?: (value: unknown) => value is T,
+): Promise<T | unknown> {
   if (!timeSynced) {
     try {
       await syncServerTime(signal);
@@ -196,22 +213,26 @@ export const fetchGDStudioData = async <T = any>(
   if (!response) throw new GDStudioApiError('UNAVAILABLE', 0, 'empty proxy response');
   const text = decodeResponseText(await response.arrayBuffer());
   const data = tryParseJson(text);
-  if (!response.ok || typeof data?.error === 'string' || typeof data?.detail === 'string') {
-    const errorText = typeof data?.error === 'string'
-      ? data.error
-      : typeof data?.detail === 'string' ? data.detail : text;
+  const record = isJsonObject(data) ? data : null;
+  if (!response.ok || typeof record?.error === 'string' || typeof record?.detail === 'string') {
+    const errorText = typeof record?.error === 'string'
+      ? record.error
+      : typeof record?.detail === 'string' ? record.detail : text;
     throw new GDStudioApiError(
       classifyGDStudioFailure(response.status, errorText),
       response.status,
       errorText.slice(0, 500),
     );
   }
-  if (!data) {
+  if (typeof data !== 'object' || data === null) {
     throw new GDStudioApiError(
       classifyGDStudioFailure(response.status, text),
       response.status,
       text.slice(0, 500),
     );
   }
-  return data as T;
-};
+  if (validate && !validate(data)) {
+    throw new GDStudioApiError('BAD_RESPONSE', response.status, 'invalid response shape');
+  }
+  return data;
+}

@@ -174,7 +174,7 @@ describe('registry', () => {
       await expect(resolveDirectUrl(request({ verifyMedia, durationSeconds: 242 }))).resolves.toBe('https://native.test/a.mp3');
     }
     expect(preview.getUrl).toHaveBeenCalledTimes(4);
-    expect(verifyMedia).toHaveBeenCalledWith('https://native.test/a.mp3', 242, undefined);
+    expect(verifyMedia).toHaveBeenCalledWith('https://native.test/a.mp3', 242, expect.any(AbortSignal));
     expect(getOpenCircuits()).toHaveLength(0);
   });
 
@@ -360,6 +360,44 @@ describe('registry', () => {
     expect(searchablePlatforms()).toContain('kuwo');
   });
 
+  it('自定义源撤销搜索或失败/熔断时，searchSongs 立即回落到内置搜索源', async () => {
+    // 自定义源唤醒后撤销 search（返回 null）：不计失败且当次立刻使用内置搜索
+    const revoked = vi.fn(async () => null);
+    setCustomProviders([
+      {
+        provider: provider({ id: 'custom-revoked', platforms: ['netease'], searchPlatforms: ['netease'], search: revoked }),
+        platform: 'netease',
+      },
+      {
+        provider: provider({ id: 'custom-only-revoked', platforms: ['bilibili'], searchPlatforms: ['bilibili'], search: async () => null }),
+        platform: 'bilibili',
+      },
+    ]);
+    await expect(searchSongs('关键词', 'netease', 1, 5)).resolves.toEqual([
+      { id: 'n1', source: 'netease', name: '歌', artist: '', album: '' },
+    ]);
+    expect(revoked).toHaveBeenCalledTimes(1);
+    expect(getOpenCircuits()).toEqual([]);
+    // 无后续搜索源时返回空数组
+    await expect(searchSongs('关键词', 'bilibili', 1, 5)).resolves.toEqual([]);
+
+    // 自定义源连续报错触发熔断时，每次仍回落到内置搜索，且平台保持在 liveSearchPlatforms 内
+    const broken = vi.fn(async () => { throw new Error('脚本搜索挂了'); });
+    setCustomProviders([
+      {
+        provider: provider({ id: 'custom-broken', platforms: ['netease'], searchPlatforms: ['netease'], search: broken }),
+        platform: 'netease',
+      },
+    ]);
+    for (let index = 0; index < 4; index += 1) {
+      await expect(searchSongs('关键词', 'netease', 1, 5)).resolves.toEqual([
+        { id: 'n1', source: 'netease', name: '歌', artist: '', album: '' },
+      ]);
+    }
+    expect(broken).toHaveBeenCalledTimes(3);
+    expect(liveSearchPlatforms()).toContain('netease');
+  });
+
   it('GD 频次标记：解析与搜索分别可查', () => {
     expect(usesGDStudioQuota('netease')).toBe(true);
     expect(usesGDStudioQuota('kugou')).toBe(false);
@@ -422,13 +460,61 @@ describe('registry', () => {
     expect(searchUsesGDStudioQuota('joox')).toBe(true);
   });
 
-  it('跨源兜底候选：总是参与的 + 仅在有自定义源时参与的', () => {
+  it('跨源兜底候选：总是参与的 + 仅在有可播放自定义源时参与的', () => {
     expect(fallbackPlatformsFor('netease')).toEqual(['qq', 'kuwo', 'joox']);
     // kugou 声明为 with-custom：没有对应自定义源时被排除
     expect(fallbackPlatformsFor('netease')).not.toContain('kugou');
-    setCustomProviders([{ provider: provider({ platforms: ['kugou'] }), platform: 'kugou' }]);
+    // 仅歌词或未声明可播放音质的自定义源不能把平台拉入自动换源
+    setCustomProviders([
+      { provider: provider({ platforms: ['kugou'], getLyrics: async () => '词' }), platform: 'kugou' },
+      { provider: provider({ platforms: ['kugou'], getUrl: async () => null, canResolveUrl: false }), platform: 'kugou' },
+    ]);
+    expect(fallbackPlatformsFor('netease')).not.toContain('kugou');
+
+    setCustomProviders([
+      { provider: provider({ platforms: ['kugou'], getUrl: async () => 'https://custom.test/k.mp3' }), platform: 'kugou' },
+    ]);
     expect(fallbackPlatformsFor('netease')).toContain('kugou');
     expect(fallbackPlatformsFor('kugou')).not.toContain('kugou');
+
+    // 同时提供搜索与播放的自定义源没有 fallback 字段时，不覆盖平台原有换源资格；
+    // 仅搜索+歌词（不可播放）的 with-custom 平台仍保持排除，无任何 fallback 声明的平台同样不参与。
+    const customSearch = vi.fn(async () => [{ id: 'c1', source: 'netease', name: '网易自定义歌', artist: '', album: '' }]);
+    setCustomProviders([
+      {
+        provider: provider({
+          id: 'custom-netease-search',
+          platforms: ['netease'],
+          searchPlatforms: ['netease'],
+          getUrl: async () => 'https://custom.test/wy.mp3',
+          search: customSearch,
+        }),
+        platform: 'netease',
+      },
+      {
+        provider: provider({
+          id: 'custom-kugou-search-only',
+          platforms: ['kugou'],
+          searchPlatforms: ['kugou'],
+          canResolveUrl: false,
+          search: async () => [],
+        }),
+        platform: 'kugou',
+      },
+      {
+        provider: provider({
+          id: 'custom-bilibili-no-fallback',
+          platforms: ['bilibili'],
+          searchPlatforms: ['bilibili'],
+          getUrl: async () => 'https://custom.test/b.mp3',
+          search: async () => [],
+        }),
+        platform: 'bilibili',
+      },
+    ]);
+    expect(fallbackPlatformsFor('qq')).toContain('netease');
+    expect(fallbackPlatformsFor('qq')).not.toContain('kugou');
+    expect(fallbackPlatformsFor('qq')).not.toContain('bilibili');
   });
 
   it('首页榜单标签只在有榜单能力时列出平台，自定义源也算', () => {

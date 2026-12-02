@@ -1,4 +1,4 @@
-use crate::api::{ApiError, MusicProvider};
+use crate::api::{ApiError, MusicProvider, PlaybackUrl};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use reqwest::Client;
@@ -243,13 +243,17 @@ impl MusicProvider for KuwoProvider {
         "kuwo"
     }
 
-    async fn get_url(
+    async fn get_url(&self, client: &Client, id: &str, quality: &str) -> Result<String, ApiError> {
+        get_kuwo_url(client, id, quality).await
+    }
+
+    async fn get_playback(
         &self,
         client: &reqwest::Client,
         id: &str,
         quality: &str,
-    ) -> Result<String, ApiError> {
-        get_kuwo_url(client, id, quality).await
+    ) -> Result<PlaybackUrl, ApiError> {
+        get_kuwo_playback(client, id, quality).await
     }
 }
 
@@ -272,9 +276,12 @@ fn parse_kuwo_url(body: &str) -> Result<String, ApiError> {
         }
     }
 
-    // The raw body may contain upstream infrastructure details; log it for
-    // diagnosis and keep the caller-facing error generic.
-    log::warn!("Kuwo response did not contain a playable url: {body}");
+    // The raw body may contain upstream infrastructure details; log only its
+    // length and keep the caller-facing error generic.
+    log::warn!(
+        "Kuwo response did not contain a playable url (len={})",
+        body.len()
+    );
     Err(ApiError::Parse(
         "Kuwo response did not contain a playable url".to_string(),
     ))
@@ -299,13 +306,21 @@ pub async fn get_kuwo_url(
     songmid: &str,
     quality: &str,
 ) -> Result<String, ApiError> {
-    let (bitrate, format) = match quality {
-        "128k" => ("128kmp3", "mp3"),
-        "192k" => ("192kmp3", "mp3"),
-        "320k" => ("320kmp3", "mp3"),
-        "ape" => ("2000kape", "ape"),
-        "flac" | "flac24bit" => ("2000kflac", "flac"),
-        _ => ("128kmp3", "mp3"),
+    Ok(get_kuwo_playback(client, songmid, quality).await?.url)
+}
+
+async fn get_kuwo_playback(
+    client: &Client,
+    songmid: &str,
+    quality: &str,
+) -> Result<PlaybackUrl, ApiError> {
+    crate::api::validate_numeric_song_id(songmid)?;
+    let (bitrate, format, requested) = match quality {
+        "192k" => ("192kmp3", "mp3", "192k"),
+        "320k" => ("320kmp3", "mp3", "320k"),
+        "ape" => ("2000kape", "ape", "ape"),
+        "flac" | "flac24bit" => ("2000kflac", "flac", "flac"),
+        _ => ("128kmp3", "mp3", "128k"),
     };
 
     let params = format!(
@@ -326,11 +341,28 @@ pub async fn get_kuwo_url(
         )
         .header("Referer", "http://kuwo.cn/")
         .send()
-        .await?
-        .error_for_status()?;
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| ApiError::Network(error.without_url()))?;
 
-    let body_str = resp.text().await?;
-    parse_kuwo_url(&body_str)
+    let body_str = crate::api::read_bounded_text(resp, crate::api::MAX_API_RESPONSE_BYTES).await?;
+    let url = parse_kuwo_url(&body_str)?;
+    let field = |key: &str| {
+        body_str
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(key))
+    };
+    let quality = match (field("format="), field("bitrate=")) {
+        (Some("flac"), _) => "flac",
+        (Some("ape"), _) => "ape",
+        (_, Some("128" | "128k" | "128000")) => "128k",
+        (_, Some("320" | "320k" | "320000")) => "320k",
+        _ => requested,
+    };
+    Ok(PlaybackUrl {
+        url,
+        quality: quality.into(),
+    })
 }
 
 #[cfg(test)]

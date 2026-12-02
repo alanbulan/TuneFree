@@ -19,11 +19,12 @@ export const analyzeLyricTimeline = (
   const safeDuration = Number.isFinite(durationSeconds) && durationSeconds > 0
     ? durationSeconds : 0;
   const rows = parseLyrics(lrc).filter((row) => !row.untimed);
-  if (safeDuration === 0 || rows.length === 0) {
+  const lastRow = rows[rows.length - 1];
+  if (safeDuration === 0 || !lastRow) {
     return {
       status: 'unavailable',
       durationSeconds: safeDuration,
-      lastLineTimeSeconds: rows.length > 0 ? rows[rows.length - 1].time : null,
+      lastLineTimeSeconds: lastRow ? lastRow.time : null,
       overrunSeconds: 0,
       outOfRangeLineCount: 0,
     };

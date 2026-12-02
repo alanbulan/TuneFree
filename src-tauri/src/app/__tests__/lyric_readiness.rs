@@ -3,7 +3,7 @@ use tauri::Manager;
 
 #[tokio::test]
 async fn ready_notification_releases_all_waiters_and_future_calls_return_immediately() {
-    let app = crate::test_support::app();
+    let app = tauri::test::mock_app();
     app.manage(DesktopLyricRenderState::default());
     let state = app.state::<DesktopLyricRenderState>();
     let signal = async {
@@ -33,24 +33,27 @@ async fn missing_first_paint_times_out_and_missing_windows_return_typed_errors()
         wait_for_desktop_lyric_ready(&state).await.unwrap_err().code,
         ErrorCode::Timeout
     );
-    let app = crate::test_support::app();
-    let handle = app.handle().clone();
+    let app = tauri::test::mock_app();
+    let handle = app.handle();
     use crate::app::desktop_lyric::*;
     assert_eq!(
-        show_desktop_lyric_window(handle.clone(), false)
+        show_desktop_lyric_window_inner(handle, false)
             .await
             .unwrap_err()
             .code,
         ErrorCode::WindowUnavailable
     );
     assert_eq!(
-        set_desktop_lyric_lock(handle.clone(), false)
+        set_desktop_lyric_lock_inner(handle, false)
             .unwrap_err()
             .code,
         ErrorCode::WindowUnavailable
     );
     assert_eq!(
-        hide_desktop_lyric_window(handle).await.unwrap_err().code,
+        hide_desktop_lyric_window_inner(handle)
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::WindowUnavailable
     );
 }

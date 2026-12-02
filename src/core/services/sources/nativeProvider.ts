@@ -36,9 +36,10 @@ export const nativeProvider: MusicProvider = {
       request.quality,
       request.signal,
       request.strMediaMid,
+      request.onResolvedQuality,
     );
     if (!raw) return null;
-    return normalizeMusicUrl(raw) || raw;
+    return normalizeMusicUrl(raw) || null;
   },
 
   getLyrics: async (request: SourceResolveRequest): Promise<string> =>

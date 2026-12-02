@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ErrorIcon, MusicIcon } from '../../../core/components/Icons';
+import { ErrorIcon } from '../../../core/components/Icons';
 import { useLibrary } from '../../../core/contexts/LibraryContext';
 import { usePlayerActions, usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
-import { getImgReferrerPolicy, getTopListDetail, getTopLists } from '../../../core/services/api';
+import { getTopListDetail, getTopLists } from '../../../core/services/api';
 import { searchSongsByContext } from '../../../core/services/contextSearch';
 import { recommendationFeedbackFromSong, saveRecommendationFeedback } from '../../../core/services/recommendation';
 import type { Song, TopList } from '../../../core/types';
@@ -10,13 +10,13 @@ import { getMusicSourceLabel } from '../../../core/utils/musicSource';
 import { BoundedCache } from '../../../core/utils/boundedCache';
 import SongTable from '../../components/SongTable';
 import { useToast } from '../../components/ToastHost';
-import VirtualRail from '../../components/VirtualRail';
 import MotionPanel from '../../components/MotionPanel';
 import type { DesktopView } from '../../types';
-import { ContextSearchPanel, HomeHero, HomeSourceTabs } from './HomePanels';
+import { ContextSearchPanel, HomeHero, HomeSourceTabs, HomeTopListRail } from './HomePanels';
 import { attachContextSearchMeta, describeContextSearchError, isCurrentContextSearch } from './contextSearch';
 import { isBusyError } from '../../../core/services/recommendationRuntime';
 import { useRecommendationJob } from './useRecommendationJob';
+import { requestSettingsTab } from '../../utils/settingsTarget';
 
 const cacheTtl = 3 * 60 * 1000;
 const topListCache = new BoundedCache<string, TopList[]>(8, cacheTtl);
@@ -160,15 +160,14 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
     }
   }, [activeSource]);
 
-  useEffect(() => {
-    if (activeSource === 'recommendation' || activeSource === 'embeat') return;
+  const loadTopLists = useCallback((source: string) => {
     const requestId = ++requestIdRef.current;
-    const cached = topListCache.get(activeSource);
-    const request = cached ? Promise.resolve(cached) : getTopLists(activeSource);
+    const cached = topListCache.get(source);
+    const request = cached ? Promise.resolve(cached) : getTopLists(source);
     void request.then((lists) => {
       if (requestId !== requestIdRef.current) return;
       setTopLists(lists);
-      if (!cached) topListCache.set(activeSource, lists);
+      if (!cached && lists.length > 0) topListCache.set(source, lists);
     }).catch(() => {
       if (requestId !== requestIdRef.current) return;
       setBrowseError('该音源暂不可用，请切换其他音源。');
@@ -176,7 +175,19 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
     }).finally(() => {
       if (requestId === requestIdRef.current) setLoadingLists(false);
     });
-  }, [activeSource]);
+  }, []);
+
+  const retryTopLists = () => {
+    topListCache.delete(activeSource);
+    setBrowseError('');
+    setLoadingLists(true);
+    loadTopLists(activeSource);
+  };
+
+  useEffect(() => {
+    if (activeSource === 'recommendation' || activeSource === 'embeat') return;
+    loadTopLists(activeSource);
+  }, [activeSource, loadTopLists]);
 
   useEffect(() => () => {
     requestIdRef.current += 1;
@@ -209,15 +220,20 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
     });
   };
 
+  const openRecommendationSettings = () => {
+    requestSettingsTab('recommendation');
+    onViewChange('settings');
+  };
+
   return (
     <div>
       <HomeHero
         greeting={greeting}
         favoritesCount={favorites.length}
         playlistsCount={playlists.filter((playlist) => playlist.id !== 'favorites').length}
-        firstSong={featuredSongs[0]}
-        selectionName={selectedTopListName}
-        onPlay={handlePlay} onOpenSettings={() => onViewChange('settings')}
+        firstSong={featuredSongs[0]} selectionName={selectedTopListName}
+        onPlay={handlePlay} onOpenSettings={openRecommendationSettings}
+        onOpenFavorites={() => onViewChange('favorites')} onOpenPlaylists={() => onViewChange('playlists')}
       />
       <HomeSourceTabs activeSource={activeSource} onChange={changeSource} />
       <MotionPanel transitionKey={`${activeSource}:${selectedTopListId ?? ''}`}>
@@ -236,7 +252,7 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
       {error && (
         <div className="content-card home-status-card">
           <span className="home-status-text"><ErrorIcon size={18} /> {error}</span>
-          {(isRecommendationSource || aiNeedsSetup) && <button type="button" className="soft-button" onClick={() => onViewChange('settings')}>打开设置</button>}
+          {(isRecommendationSource || aiNeedsSetup) && <button type="button" className="soft-button" onClick={openRecommendationSettings}>打开设置</button>}
         </div>
       )}
       {!isRecommendationSource && activeSource === 'embeat' ? (
@@ -247,32 +263,17 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
           onSearch={handleAiSearch}
           onCancel={cancelAiSearch}
         />
-      ) : !isRecommendationSource && (loadingLists && topLists.length === 0 ? (
-        <div className="toplist-grid skeleton-rail" aria-busy="true" aria-label="榜单加载中">
-          {Array.from({ length: 9 }).map((_, index) => (
-            <div className="toplist-card skeleton-toplist-card" key={index}>
-              <div className="cover-tile skeleton-block" /><span className="skeleton-line skeleton-card-title" /><span className="skeleton-line skeleton-card-subtitle" />
-            </div>
-          ))}
-        </div>
-      ) : (
-        <VirtualRail
-          items={topLists}
-          itemWidth={164}
-          itemHeight={236}
-          className="toplist-grid"
-          getKey={(list) => String(list.id)}
-          renderItem={(list, _index, style) => {
-            const cover = list.coverImgUrl || list.picUrl;
-            return (
-              <button type="button" className={`toplist-card ${selectedTopListId === `${activeSource}:${list.id}` ? 'active' : ''}`} style={style} aria-pressed={selectedTopListId === `${activeSource}:${list.id}`} onClick={() => loadTopListDetail(list)}>
-                <div className="cover-tile">{cover ? <img src={cover} alt={list.name} referrerPolicy={getImgReferrerPolicy(cover)} loading="lazy" /> : <MusicIcon size={28} />}</div>
-                <h3>{list.name}</h3><p>{list.updateFrequency || '每日更新'}</p>
-              </button>
-            );
-          }}
+      ) : !isRecommendationSource && (
+        <HomeTopListRail
+          activeSource={activeSource}
+          topLists={topLists}
+          loadingLists={loadingLists}
+          browseError={browseError}
+          selectedTopListId={selectedTopListId}
+          onSelect={(list) => void loadTopListDetail(list)}
+          onRetry={retryTopLists}
         />
-      ))}
+      )}
       {!isRecommendationSource && showResults && (
         <div className="section-header">
           <h2 className="section-title">
@@ -288,7 +289,7 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
           ? recommendation.disabled ? '音乐推荐未启用' : recommendation.waiting ? '等待刷新推荐' : '暂无推荐'
           : activeSource === 'embeat' ? '暂时没有找到合适的歌曲，试着换一种描述。' : '选一张榜单，开始发现好音乐。'}</p></div>
       ) : (
-        <SongTable songs={featuredSongs} currentSong={currentSong} isPlaying={isPlaying} emptyText="暂无榜单歌曲" onPlay={handlePlay} onFavorite={handleFavorite} isFavorite={(song) => isFavorite(song.id, song.source)} onDismiss={isRecommendationSource ? handleDismiss : undefined} />
+        <SongTable songs={featuredSongs} currentSong={currentSong} isPlaying={isPlaying} emptyText="暂无榜单歌曲" onPlay={handlePlay} onFavorite={handleFavorite} isFavorite={(song) => isFavorite(song.id, song.source)} onDismiss={isRecommendationSource ? handleDismiss : undefined} scrollMode="page" />
       ))}
       </MotionPanel>
     </div>

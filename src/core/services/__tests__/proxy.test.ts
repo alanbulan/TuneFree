@@ -102,7 +102,7 @@ describe('代理备用路径和响应验证', () => {
     expect(isLocalServerProxy('bad')).toBe(false); localStorage.setItem('tunefree_cors_proxy', 'https://corsproxy.io/?'); expect(getProxies()).toHaveLength(1);
     localStorage.setItem('tunefree_cors_proxy', 'https://backup.test/?url='); expect(getProxies()).toHaveLength(2);
     const fetch = vi.fn().mockRejectedValueOnce(new Error('first')).mockResolvedValueOnce(new Response('{"valid":true}')); vi.stubGlobal('fetch', fetch);
-    await expect(proxyFetchJsonWithValidator('https://music.test', { method: 'POST' }, (data) => data.valid === true)).resolves.toEqual({ valid: true });
+    await expect(proxyFetchJsonWithValidator('https://music.test', { method: 'POST' }, (data): data is { valid: true } => typeof data === 'object' && data !== null && (data as { valid?: unknown }).valid === true)).resolves.toEqual({ valid: true });
     const options = fetch.mock.calls[1][1]; expect(options.mode).toBe('cors'); expect(new Headers(options.headers).has('x-tunefree-token')).toBe(false);
   });
   it('保留最后一个失败响应的状态和正文，全部网络失败返回空', async () => {
@@ -117,7 +117,7 @@ describe('代理备用路径和响应验证', () => {
     const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
     fetch.mockResolvedValueOnce(new Response('callback({"value":1});')); expect(await proxyFetchJson('https://music.test')).toEqual({ value: 1 });
     fetch.mockResolvedValueOnce(new Response('callback(bad)')); expect(await proxyFetchJson('https://music.test')).toBeNull();
-    fetch.mockResolvedValueOnce(new Response('{"valid":false}', { status: 403 })); expect(await proxyFetchJsonWithValidator('https://music.test', {}, (data) => data.valid)).toBeNull();
+    fetch.mockResolvedValueOnce(new Response('{"valid":false}', { status: 403 })); expect(await proxyFetchJsonWithValidator('https://music.test', {}, (data) => Boolean(typeof data === 'object' && data !== null && (data as { valid?: unknown }).valid))).toBeNull();
     fetch.mockResolvedValueOnce(new Response('bad')); expect(await proxyFetchJsonWithValidator('https://music.test')).toBeNull();
     fetch.mockResolvedValueOnce(new Response('{"valid":true}')); expect(await proxyFetchJsonWithValidator('https://music.test')).toEqual({ valid: true });
     const controller = new AbortController(); controller.abort(new Error('取消')); fetch.mockRejectedValueOnce(controller.signal.reason);

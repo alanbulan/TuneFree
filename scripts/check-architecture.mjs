@@ -20,11 +20,15 @@ const CSS_LINE_LIMIT = 700;
 /**
  * Regression budgets. Every number is "current actual + a small headroom", so a
  * green tree stays green while any meaningful backslide fails the build.
- * 实测基线（2026-07）：!important 3 处、内联 style={{ 13 处、最大 CSS 文件 610 行。
+ * 实测基线：!important 3 处、内联 style={{ 15 处；tokens.css 外原始 CSS 值按迁移后实测锁定。
  */
 const BUDGETS = {
   cssImportant: 6,
   inlineStyle: 18,
+  cssRawFontSize: 58,
+  cssRawZIndex: 15,
+  cssRawDuration: 28,
+  cssRawBoxShadow: 24,
 };
 
 const violations = [];
@@ -184,6 +188,66 @@ if (inlineStyleTotal > BUDGETS.inlineStyle) {
   );
 }
 
+const stripCssComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
+
+const stripVarCalls = (value) => {
+  let current = value;
+  while (/\bvar\([^()]*\)/.test(current)) {
+    current = current.replace(/\bvar\([^()]*\)/g, '');
+  }
+  return current;
+};
+
+const countRawCssDurations = (cssText) => {
+  const declarations = cssText.match(/\b(?:transition|transition-duration|animation|animation-duration)\s*:[^;{}]+/g) ?? [];
+  return declarations.reduce(
+    (sum, decl) => sum + countMatches(stripVarCalls(decl), /(?<![\w.-])(?:0?\.[1-9]\d*|[1-9]\d*(?:\.\d+)?)m?s\b/g),
+    0,
+  );
+};
+
+const countRawBoxShadows = (cssText) => {
+  const declarations = cssText.match(/\bbox-shadow\s*:[^;{}]+/g) ?? [];
+  return declarations.filter((decl) => {
+    const value = decl.replace(/^box-shadow\s*:\s*/, '').trim();
+    return value !== 'none' && !/^var\(--elevation-[1-4](?:\s*,[\s\S]+)?\)$/.test(value);
+  }).length;
+};
+
+const nonTokenStyles = styles
+  .filter(({ path }) => path !== 'app/styles/tokens.css')
+  .map((item) => ({ ...item, clean: stripCssComments(item.text) }));
+
+const rawFontSizeTotal = nonTokenStyles.reduce(
+  (total, { clean }) => total + countMatches(clean, /\bfont-size\s*:\s*\d+(?:\.\d+)?px\b/g),
+  0,
+);
+const rawZIndexTotal = nonTokenStyles.reduce(
+  (total, { clean }) => total + countMatches(clean, /\bz-index\s*:\s*-?\d+\b/g),
+  0,
+);
+const rawDurationTotal = nonTokenStyles.reduce(
+  (total, { clean }) => total + countRawCssDurations(clean),
+  0,
+);
+const rawBoxShadowTotal = nonTokenStyles.reduce(
+  (total, { clean }) => total + countRawBoxShadows(clean),
+  0,
+);
+
+const RAW_CSS_CHECKS = [
+  ['原始 font-size px', rawFontSizeTotal, BUDGETS.cssRawFontSize, '请改用 --fs-* 字号变量'],
+  ['原始数字 z-index', rawZIndexTotal, BUDGETS.cssRawZIndex, '请改用 --z-* 层级变量'],
+  ['原始动画时长', rawDurationTotal, BUDGETS.cssRawDuration, '请改用 --dur-* 时长变量'],
+  ['原始 box-shadow', rawBoxShadowTotal, BUDGETS.cssRawBoxShadow, '请改用 --elevation-* 阴影变量'],
+];
+
+for (const [label, actual, budget, hint] of RAW_CSS_CHECKS) {
+  if (actual > budget) {
+    report('app/**/*.css', 0, `${label} 共 ${actual} 处，超过预算 ${budget} 处，${hint}`);
+  }
+}
+
 // ---------------------------------------------------------------- 结果输出
 
 if (violations.length > 0) {
@@ -197,5 +261,9 @@ if (violations.length > 0) {
 console.log(
   `架构检查通过（源文件 ${sources.length}、样式 ${styles.length}、` +
     `!important ${importantTotal}/${BUDGETS.cssImportant}、` +
-    `内联样式 ${inlineStyleTotal}/${BUDGETS.inlineStyle}）`,
+    `内联样式 ${inlineStyleTotal}/${BUDGETS.inlineStyle}、` +
+    `原始 CSS 值 font-size ${rawFontSizeTotal}/${BUDGETS.cssRawFontSize}` +
+    ` / z-index ${rawZIndexTotal}/${BUDGETS.cssRawZIndex}` +
+    ` / duration ${rawDurationTotal}/${BUDGETS.cssRawDuration}` +
+    ` / box-shadow ${rawBoxShadowTotal}/${BUDGETS.cssRawBoxShadow}）`,
 );

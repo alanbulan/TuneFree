@@ -5,6 +5,7 @@ import type {
   PlayerAnalyser,
   PlayerNoticeState,
   PlayerNowPlaying,
+  PlayerPlayModeState,
   PlayerProgress,
   PlayerQueueState,
   PlayerSettings,
@@ -24,6 +25,7 @@ export interface PlayerController {
   actionsValue: PlayerActions;
   nowPlayingValue: PlayerNowPlaying;
   queueStateValue: PlayerQueueState;
+  playModeValue: PlayerPlayModeState;
   settingsValue: PlayerSettings;
   analyserValue: PlayerAnalyser;
   progressValue: PlayerProgress;
@@ -48,7 +50,7 @@ export const usePlayerController = (): PlayerController => {
     seek: playback.seek, setLyricOffsetSeconds: settings.setLyricOffsetSeconds,
     adjustLyricOffsetSeconds: settings.adjustLyricOffsetSeconds,
     playNext: queue.playNext, playPrev: queue.playPrev, addToQueue: queue.addToQueue,
-    removeFromQueue: queue.removeFromQueue, togglePlayMode: queue.togglePlayMode,
+    removeFromQueue: queue.removeFromQueue, reorderQueue: queue.reorderQueue, togglePlayMode: queue.togglePlayMode,
     clearQueue: queue.clearQueue, setAudioQuality: settings.setAudioQuality,
     initAudioContext: audio.initAudioContext,
   }), [audio.initAudioContext, playSong, playback, queue, settings]);
@@ -66,6 +68,9 @@ export const usePlayerController = (): PlayerController => {
   const queueStateValue = useMemo(() => ({
     queue: runtime.queue, playMode: runtime.playMode,
   }), [runtime.playMode, runtime.queue]);
+  const playModeValue = useMemo<PlayerPlayModeState>(() => ({
+    playMode: runtime.playMode,
+  }), [runtime.playMode]);
   const settingsValue = useMemo(() => ({ audioQuality: runtime.audioQuality }),
     [runtime.audioQuality]);
   const analyserValue = useMemo(() => ({ analyser: runtime.analyser }), [runtime.analyser]);
@@ -80,7 +85,7 @@ export const usePlayerController = (): PlayerController => {
   }), [runtime.playerNotice, runtime.unplayableSongKeys]);
 
   return {
-    actionsValue, nowPlayingValue, queueStateValue,
+    actionsValue, nowPlayingValue, queueStateValue, playModeValue,
     settingsValue, analyserValue, progressValue, noticeValue,
   };
 };

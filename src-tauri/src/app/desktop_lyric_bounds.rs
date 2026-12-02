@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{Manager, Monitor, PhysicalPosition, PhysicalSize, Runtime, Window};
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/lyric_bounds.rs"]
 mod persistence_tests;
 

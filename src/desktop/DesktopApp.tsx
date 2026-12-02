@@ -9,6 +9,7 @@ import { setLocalServerInfo } from '../core/services/config';
 import { verifyProxyAllowlist } from '../core/services/serverAllowlist';
 import { DialogProvider } from './components/DialogHost';
 import DesktopShell from './components/DesktopShell';
+import { DesktopShortcuts } from './components/DesktopShortcuts';
 import { RecommendationSyncBridge } from './components/RecommendationSyncBridge';
 import { RecommendationRuntime } from './components/RecommendationRuntime';
 import { LibrarySaveNotice } from './components/LibrarySaveNotice';
@@ -164,6 +165,7 @@ export default function DesktopApp({ initialView = 'home' }: { initialView?: Des
                   <RecommendationRuntime />
                   <MusicSourceRuntime />
                   <LibrarySaveNotice />
+                  <DesktopShortcuts onViewChange={handleViewChange} />
                   <div className={`desktop-app app-root ${isReady ? 'is-ready' : ''}`}>
                     <DesktopShell view={view} onViewChange={handleViewChange} />
                   </div>

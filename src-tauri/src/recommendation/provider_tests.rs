@@ -331,3 +331,47 @@ async fn exhausted_endpoint_and_system_role_compatibility_return_the_last_error(
         assert_eq!(server.state.calls.lock().len(), expected_calls);
     }
 }
+
+#[tokio::test]
+async fn oversized_response_body_is_rejected_for_declared_length_and_chunked_streams() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // 1) Content-Length 声明超过 8 MB 时直接拒绝，不必读完响应体。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        let declared = super::body::MAX_RESPONSE_BYTES + 1;
+        let response =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(response.as_bytes()).await;
+    });
+    let provider = OpenAiCompatibleProvider::new(reqwest::Client::new());
+    let result = provider.test(&config(&base, 2000), "test-key").await;
+    assert!(!result.ok);
+    assert!(result.error.unwrap().contains("8 MB"));
+    server.await.unwrap();
+
+    // 2) 分块传输无 Content-Length 时同样在超过上限后立即中止读取。
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let chunk_server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        let _ = stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
+                  10\r\n0123456789abcdef\r\n\
+                  10\r\n0123456789abcdef\r\n\
+                  0\r\n\r\n",
+            )
+            .await;
+    });
+    let response = reqwest::Client::new().get(url).send().await.unwrap();
+    let err = super::body::read_bounded_text(response, 20).await;
+    assert!(matches!(err, Err(super::body::BoundedBodyError::TooLarge)));
+    chunk_server.await.unwrap();
+}

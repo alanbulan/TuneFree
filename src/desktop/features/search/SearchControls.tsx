@@ -1,4 +1,5 @@
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
+import { X } from 'lucide-react';
 import { SearchIcon } from '../../../core/components/Icons';
 import { searchablePlatforms } from '../../../core/services/sources/registry';
 import { getMusicSourceLabel } from '../../../core/utils/musicSource';
@@ -17,6 +18,12 @@ interface SearchControlsProps {
 
 export default function SearchControls({ query, mode, source, onQuery, onMode, onSource, onSearch }: SearchControlsProps) {
   const indicatorId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (inputRef.current && !inputRef.current.value.trim()) inputRef.current.focus();
+  }, []);
+
   return (
     <>
       <div className="search-hero-row">
@@ -29,13 +36,26 @@ export default function SearchControls({ query, mode, source, onQuery, onMode, o
         </div>
       </div>
       <div className="command-search search-page-input">
-        <SearchIcon size={20} />
-        <input className="search-input-xl" aria-label="搜索关键词" value={query}
+        <SearchIcon size={17} />
+        <input ref={inputRef} className="search-input-xl" aria-label="搜索关键词" value={query}
           onChange={(event) => onQuery(event.target.value)} onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
               event.preventDefault(); onSearch();
             }
           }} placeholder={mode === 'aggregate' ? '输入歌名、歌手或歌词片段…' : `搜索 ${getMusicSourceLabel(source, 'full')}…`} />
+        {query && (
+          <button
+            type="button"
+            className="search-clear-button"
+            aria-label="清空搜索词"
+            onClick={() => {
+              onQuery('');
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={13} strokeWidth={2.2} aria-hidden="true" />
+          </button>
+        )}
       </div>
       {mode === 'single' && (
         <MotionPanel className="segment-row search-source-row" transitionKey={mode}>

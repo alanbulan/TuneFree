@@ -1,6 +1,7 @@
+import { throwIfAborted } from '../proxy';
 import { getMusicSourceSandbox } from './manager';
 import { buildMusicInfo, pickQuality } from './platformMap';
-import type { MusicSourceEntry } from './sourceEntry';
+import { buildSourceEntry, type MusicSourceEntry } from './sourceEntry';
 import type { SourceResolveRequest } from './types';
 import { verifySourceMedia } from './playbackVerification';
 
@@ -55,24 +56,33 @@ export interface SourceProbeResult {
 export const pickProbePlatform = (entry: MusicSourceEntry) => {
   for (const platform of PROBE_PLATFORM_ORDER) {
     const declared = entry.platforms.find((item) => item.appPlatform === platform && item.actions.includes('musicUrl'));
-    if (declared) return declared;
+    if (!declared) continue;
+    const quality = pickQuality(PROBE_SONGS[platform].quality, declared.qualitys);
+    if (quality !== null) return { ...declared, quality };
   }
   return null;
 };
 
 /** 检测单个音源：用检测歌曲真实解析一次播放地址。取消时抛出中止错误。 */
 export const probeMusicSource = async (entry: MusicSourceEntry, signal?: AbortSignal): Promise<SourceProbeResult> => {
+  throwIfAborted(signal);
   const id = entry.record.id;
-  const platform = pickProbePlatform(entry);
-  if (!platform) return { id, ok: false, skipped: true, message: '没有可检测的平台', durationMs: 0 };
+  const startedAt = Date.now();
   const sandbox = getMusicSourceSandbox(id);
+  await sandbox?.ensureReady(signal);
+  throwIfAborted(signal);
+  const snapshot = sandbox?.getSnapshot();
+  if (snapshot && snapshot.status !== 'ready') {
+    return { id, ok: false, skipped: false, message: snapshot.error || '沙箱不可用', durationMs: Date.now() - startedAt };
+  }
+  const platform = pickProbePlatform(snapshot ? buildSourceEntry(entry.record, snapshot) : entry);
+  if (!platform) return { id, ok: false, skipped: true, message: '没有可检测的平台', durationMs: 0 };
   if (!sandbox) return { id, ok: false, skipped: false, message: '音源未运行，请先启用或重新加载', durationMs: 0 };
   const song = PROBE_SONGS[platform.appPlatform];
-  const startedAt = Date.now();
   const outcome = await sandbox.call(
     platform.lxPlatform,
     'musicUrl',
-    { type: pickQuality(song.quality, platform.qualitys) ?? song.quality, musicInfo: buildMusicInfo(song) },
+    { type: platform.quality, musicInfo: buildMusicInfo(song) },
     { signal, verifyMusicUrl: (url) => verifySourceMedia(url, song.durationSeconds, signal) },
   );
   return {

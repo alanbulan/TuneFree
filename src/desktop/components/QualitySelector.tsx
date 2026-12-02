@@ -5,7 +5,7 @@ import MotionChoice from './MotionChoice';
 export const qualityOptions: AudioQuality[] = ['128k', '320k', 'flac', 'flac24bit'];
 
 interface QualitySelectorProps {
-  audioQuality: AudioQuality;
+  audioQuality: string;
   onQualityChange: (quality: AudioQuality) => void;
 }
 

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-use tauri::Manager;
+use tauri::{Manager, Runtime};
 
 use crate::app::error::{CommandError, CommandResult};
 
@@ -38,7 +38,7 @@ impl DownloadMetaStore {
     /// Returns the shared store: the managed instance when bootstrap
     /// registered one, otherwise a process-wide fallback so the lock still
     /// covers every caller. Both paths yield one lock per process.
-    pub(crate) fn resolve(app_handle: &tauri::AppHandle) -> Self {
+    pub(crate) fn resolve<R: Runtime>(app_handle: &tauri::AppHandle<R>) -> Self {
         if let Some(state) = app_handle.try_state::<DownloadMetaStore>() {
             return state.inner().clone();
         }
@@ -216,6 +216,6 @@ pub(crate) fn write_downloads_json(dir: &Path, entries: &[DownloadMetaEntry]) ->
 #[path = "meta_tests.rs"]
 mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/meta_boundaries.rs"]
 mod boundary_tests;

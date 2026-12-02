@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use rusqlite::{params, Connection};
 
@@ -54,27 +54,27 @@ pub fn insert_event(
     };
     let session_id = normalized_session_id(event);
 
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         r#"
         INSERT INTO play_events (
           event_type, track_key, source, source_id, session_id, position_seconds,
           duration_seconds, quality, context, weight, created_at
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         "#,
-        params![
-            event.event_type,
-            track_key,
-            source,
-            source_id,
-            session_id,
-            event.position_seconds,
-            event.duration_seconds,
-            event.quality,
-            event.context,
-            weight,
-            now,
-        ],
     )?;
+    stmt.execute(params![
+        event.event_type,
+        track_key,
+        source,
+        source_id,
+        session_id,
+        event.position_seconds,
+        event.duration_seconds,
+        event.quality,
+        event.context,
+        weight,
+        now,
+    ])?;
 
     Ok(InsertedRecommendationEvent {
         id: conn.last_insert_rowid(),
@@ -115,7 +115,7 @@ pub fn recent_event_summaries(
     }
 
     let now = catalog::now_ms();
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         r#"
         SELECT e.event_type, t.name, t.artist, e.created_at
         FROM play_events e
@@ -166,13 +166,12 @@ pub fn update_session_cooccurrence_for_event(
         return Ok(());
     }
 
-    let created_at = conn.query_row(
-        "SELECT created_at FROM play_events WHERE id = ?1",
-        [inserted.id],
-        |row| row.get::<_, i64>(0),
-    )?;
+    let created_at = {
+        let mut stmt = conn.prepare_cached("SELECT created_at FROM play_events WHERE id = ?1")?;
+        stmt.query_row([inserted.id], |row| row.get::<_, i64>(0))?
+    };
     let rows = {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT track_key
             FROM (
@@ -205,27 +204,43 @@ pub fn update_session_cooccurrence_for_event(
     };
 
     let now = catalog::now_ms();
+    let mut upsert = conn.prepare_cached(COOCCURRENCE_UPSERT_SQL)?;
     for (index, related_key) in rows.iter().enumerate() {
         let score = 1.0 / ((index + 1) as f64);
-        insert_cooccurrence(conn, track_key, related_key, score, now)?;
-        insert_cooccurrence(conn, related_key, track_key, score, now)?;
+        upsert.execute(params![track_key, related_key, score, now])?;
+        upsert.execute(params![related_key, track_key, score, now])?;
     }
     Ok(())
 }
 
-pub fn rebuild_session_cooccurrence(conn: &Connection) -> rusqlite::Result<()> {
+const COOCCURRENCE_UPSERT_SQL: &str = r#"
+INSERT INTO item_cooccurrence (track_key, related_track_key, score, updated_at)
+VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT(track_key, related_track_key) DO UPDATE SET
+  score = item_cooccurrence.score + excluded.score,
+  updated_at = excluded.updated_at
+"#;
+
+/// 在只读查询阶段于内存中聚合会话共现分值，避免维护期间逐对写表。
+pub fn compute_session_cooccurrence(
+    conn: &Connection,
+    min_created_at: Option<i64>,
+    max_event_id: Option<i64>,
+) -> rusqlite::Result<HashMap<(String, String), f64>> {
     let rows = {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT session_id, track_key, created_at
             FROM play_events
             WHERE track_key IS NOT NULL
               AND event_type = 'play_start'
               AND session_id LIKE 'playback:%'
+              AND (?1 IS NULL OR created_at >= ?1)
+              AND (?2 IS NULL OR id <= ?2)
             ORDER BY session_id, created_at, id
             "#,
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![min_created_at, max_event_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -235,9 +250,9 @@ pub fn rebuild_session_cooccurrence(conn: &Connection) -> rusqlite::Result<()> {
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
+    let mut pairs: HashMap<(String, String), f64> = HashMap::new();
     let mut current_session = String::new();
     let mut recent: VecDeque<(String, i64)> = VecDeque::new();
-    let now = catalog::now_ms();
     for (session_id, track_key, created_at) in rows {
         if session_id != current_session {
             current_session = session_id;
@@ -258,8 +273,12 @@ pub fn rebuild_session_cooccurrence(conn: &Connection) -> rusqlite::Result<()> {
             }
             related_rank += 1;
             let score = 1.0 / (related_rank as f64);
-            insert_cooccurrence(conn, &track_key, related_key, score, now)?;
-            insert_cooccurrence(conn, related_key, &track_key, score, now)?;
+            *pairs
+                .entry((track_key.clone(), related_key.clone()))
+                .or_default() += score;
+            *pairs
+                .entry((related_key.clone(), track_key.clone()))
+                .or_default() += score;
         }
 
         recent.retain(|(key, _)| key != &track_key);
@@ -268,26 +287,32 @@ pub fn rebuild_session_cooccurrence(conn: &Connection) -> rusqlite::Result<()> {
             recent.pop_front();
         }
     }
+    Ok(pairs)
+}
+
+/// 在短写事务内清空并批量写入已聚合的会话共现表。
+pub fn replace_session_cooccurrence(
+    conn: &Connection,
+    pairs: &HashMap<(String, String), f64>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM item_cooccurrence", [])?;
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO item_cooccurrence (track_key, related_track_key, score, updated_at) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for ((track_key, related_key), score) in pairs {
+        insert.execute(params![track_key, related_key, score, now])?;
+    }
     Ok(())
 }
 
-fn insert_cooccurrence(
-    conn: &Connection,
-    track_key: &str,
-    related_track_key: &str,
-    score: f64,
-    updated_at: i64,
-) -> rusqlite::Result<()> {
-    conn.execute(
-        r#"
-        INSERT INTO item_cooccurrence (track_key, related_track_key, score, updated_at)
-        VALUES (?1, ?2, ?3, ?4)
-        ON CONFLICT(track_key, related_track_key) DO UPDATE SET
-          score = item_cooccurrence.score + excluded.score,
-          updated_at = excluded.updated_at
-        "#,
-        params![track_key, related_track_key, score, updated_at],
-    )?;
+pub fn rebuild_session_cooccurrence(conn: &Connection) -> rusqlite::Result<()> {
+    let pairs = compute_session_cooccurrence(conn, None, None)?;
+    let now = catalog::now_ms();
+    let mut upsert = conn.prepare_cached(COOCCURRENCE_UPSERT_SQL)?;
+    for ((track_key, related_key), score) in pairs {
+        upsert.execute(params![track_key, related_key, score, now])?;
+    }
     Ok(())
 }
 

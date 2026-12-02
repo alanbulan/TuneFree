@@ -7,7 +7,7 @@ use tokio::task::JoinSet;
 use super::parse;
 use crate::recommendation::model::RecSong;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "../__tests__/discovery_http.rs"]
 mod tests;
 

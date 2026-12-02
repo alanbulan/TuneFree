@@ -198,7 +198,7 @@ struct TestServer {
     token: String,
     client: Client,
     shutdown: tokio::sync::watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl TestServer {
@@ -348,4 +348,41 @@ async fn authenticated_url_route_reports_unsupported_platforms() {
     // upstream network call.
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     server.stop().await;
+}
+
+#[tokio::test]
+async fn handle_url_rejects_invalid_song_ids_with_invalid_argument_code() {
+    let server = TestServer::start().await;
+    let long_num = "1".repeat(25);
+    let long_mid = "A".repeat(129);
+    for query in [
+        "platform=netease&id=abc",
+        "platform=netease&id=1%5D%22%2C%22br%22%3A999",
+        &format!("platform=netease&id={long_num}"),
+        "platform=kuwo&id=123%26br%3D2000kflac",
+        "platform=kuwo&id=",
+        "platform=qq&id=bad-mid!",
+        &format!("platform=qq&id={long_mid}"),
+        "platform=qq&id=VALID123&mediaMid=bad/mid",
+    ] {
+        let response = server
+            .client
+            .get(server.url(&format!("/api/url?{query}")))
+            .header(LOCAL_TOKEN_HEADER, &server.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "INVALID_ARGUMENT", "{query}");
+        assert!(body.get("url").is_none());
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn register_listener_returns_ok_for_nonblocking_listener() {
+    let listener = bind_local_listener().unwrap();
+    let registered = register_listener(listener).unwrap();
+    assert!(registered.local_addr().unwrap().ip().is_loopback());
 }

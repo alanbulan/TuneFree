@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-recommendation-data"
+description = "Enables the clear_recommendation_data command without any pre-configured scope."
+commands.allow = ["clear_recommendation_data"]
+
+[[permission]]
+identifier = "deny-clear-recommendation-data"
+description = "Denies the clear_recommendation_data command without any pre-configured scope."
+commands.deny = ["clear_recommendation_data"]

@@ -2,6 +2,35 @@ type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 type Validator<T> = (value: unknown) => T | null;
 
+export const STORAGE_FULL_MESSAGE = '本地存储已满，部分更改未能保存';
+
+type StorageFailureListener = (message: string) => void;
+const storageFailureListeners = new Set<StorageFailureListener>();
+let storageFailureNotified = false;
+
+/** 通知界面层存储写入失败；同一会话内仅提示一次，避免队列或状态写入反复刷屏。 */
+export const notifyStorageWriteFailure = (): void => {
+  if (storageFailureNotified || storageFailureListeners.size === 0) return;
+  storageFailureNotified = true;
+  for (const listener of storageFailureListeners) {
+    listener(STORAGE_FULL_MESSAGE);
+  }
+};
+
+export const subscribeStorageWriteFailure = (
+  listener: StorageFailureListener,
+): (() => void) => {
+  storageFailureListeners.add(listener);
+  return () => {
+    storageFailureListeners.delete(listener);
+  };
+};
+
+/** 重置本次会话的存储已满提示状态（供测试隔离使用）。 */
+export const resetStorageWriteFailureNotice = (): void => {
+  storageFailureNotified = false;
+};
+
 const getStorage = (storage?: StorageLike): StorageLike | null => {
   if (storage) return storage;
   if (typeof window === 'undefined') return null;
@@ -12,6 +41,7 @@ const getStorage = (storage?: StorageLike): StorageLike | null => {
   }
 };
 
+// 损坏数据备份后移除原键，避免每次启动反复解析和重复备份。
 export const backupCorruptStorage = (
   key: string,
   rawValue: string,
@@ -21,6 +51,7 @@ export const backupCorruptStorage = (
   if (!target) return;
   try {
     target.setItem(`${key}_corrupt_${Date.now()}`, rawValue);
+    target.removeItem(key);
   } catch {
     /* ignore corrupt-backup failures */
   }
@@ -52,6 +83,7 @@ export const safeSetItem = (
     return true;
   } catch (error) {
     console.warn(`[safeStorage] Failed to write ${key}:`, error);
+    notifyStorageWriteFailure();
     return false;
   }
 };

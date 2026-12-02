@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-platform-playlists"
+description = "Enables the list_platform_playlists command without any pre-configured scope."
+commands.allow = ["list_platform_playlists"]
+
+[[permission]]
+identifier = "deny-list-platform-playlists"
+description = "Denies the list_platform_playlists command without any pre-configured scope."
+commands.deny = ["list_platform_playlists"]

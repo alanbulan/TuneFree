@@ -20,7 +20,6 @@ struct PreparedEnhancement {
     cache_key: String,
     max_results: usize,
     candidate_count: usize,
-    cached: Option<LlmEnhancementResult>,
 }
 
 pub async fn enhance_recommendations(
@@ -30,20 +29,40 @@ pub async fn enhance_recommendations(
     local_items: Vec<RecommendationItem>,
     request_id: &str,
 ) -> LlmEnhancementResult {
-    let worker_query = query.clone();
-    let worker_items = local_items.clone();
-    let worker_id = request_id.to_string();
-    let prepared = run_llm_blocking(Arc::clone(&conn), move |connection| {
-        prepare_enhancement(connection, &worker_query, &worker_items, &worker_id)
-    })
+    let context = match load_request_context_unlocked(
+        Arc::clone(&conn),
+        request_id.to_string(),
+        local_items.len(),
+        "context_error",
+    )
     .await
-    .and_then(|result| result);
-    let prepared = match prepared {
-        Ok(prepared) => prepared,
+    {
+        Ok(context) => context,
         Err(error) => return LlmEnhancementResult::failed(local_items, error),
     };
-    if let Some(cached) = prepared.cached {
-        return cached;
+    let prepared = build_prepared_enhancement(context, query, &local_items);
+    let cache_key_for_lookup = prepared.cache_key.clone();
+    let model_for_lookup = prepared.context.config.model.clone();
+    let items_for_lookup = local_items.clone();
+    let request_id_for_lookup = request_id.to_string();
+    let max_results = prepared.max_results;
+    let candidate_count = prepared.candidate_count;
+    let cached = run_llm_blocking(Arc::clone(&conn), move |connection| {
+        cached_enhancement(
+            connection,
+            &cache_key_for_lookup,
+            &model_for_lookup,
+            &items_for_lookup,
+            max_results,
+            &request_id_for_lookup,
+            candidate_count,
+        )
+    })
+    .await;
+    match cached {
+        Ok(Some(hit)) => return hit,
+        Ok(None) => {}
+        Err(error) => return LlmEnhancementResult::failed(local_items, error),
     }
     let started = Instant::now();
     let response = request_json_with_fallback(
@@ -89,13 +108,11 @@ pub async fn enhance_recommendations(
     .unwrap_or_else(|error| LlmEnhancementResult::failed(fallback, error))
 }
 
-fn prepare_enhancement(
-    conn: &Connection,
+fn build_prepared_enhancement(
+    context: LlmRequestContext,
     query: &RecommendationQuery,
     local_items: &[RecommendationItem],
-    request_id: &str,
-) -> Result<PreparedEnhancement, String> {
-    let context = rerank_context(conn, request_id, local_items.len())?;
+) -> PreparedEnhancement {
     let max_candidates = context.config.max_candidates.min(local_items.len()).max(1);
     let max_results = context
         .config
@@ -119,44 +136,13 @@ fn prepare_enhancement(
             .then_some(context.recent_events.as_slice()),
     );
     let cache_key = cache_key(&context.config, &messages, max_results);
-    let cached = cached_enhancement(
-        conn,
-        &cache_key,
-        &context.config.model,
-        local_items,
-        max_results,
-        request_id,
-        candidates.len(),
-    );
-    Ok(PreparedEnhancement {
+    PreparedEnhancement {
         context,
         messages,
         cache_key,
         max_results,
         candidate_count: candidates.len(),
-        cached,
-    })
-}
-
-fn rerank_context(
-    conn: &Connection,
-    request_id: &str,
-    candidate_count: usize,
-) -> Result<LlmRequestContext, String> {
-    load_request_context(conn).inspect_err(|error| {
-        log_llm_call(
-            conn,
-            LlmCallLog {
-                request_id,
-                model: "",
-                status: "context_error",
-                latency_ms: None,
-                candidate_count,
-                result_count: 0,
-                error_code: Some(error),
-            },
-        );
-    })
+    }
 }
 
 fn cached_enhancement(

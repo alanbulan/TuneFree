@@ -1,11 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLibraryData } from '../../core/contexts/LibraryContext';
-import { isTauri, listenEvent, toIpcError } from '../../core/ipc';
+import { isTauri, listenEvent, toIpcError, type IpcErrorCode } from '../../core/ipc';
 import {
   getLlmConfig, syncRecommendationLibrary, RECOMMENDATION_CHANGED_EVENT,
   type LibraryDelta, type LibraryMembershipChange,
 } from '../../core/services/recommendation';
 import { getSongKey, type Song } from '../../core/types';
+
+const SYNC_RETRY_BASE_MS = 2000;
+const SYNC_RETRY_MAX_MS = 60_000;
+const MAX_SYNC_RETRIES = 6;
+const RETRYABLE_SYNC_CODES = new Set<IpcErrorCode>(['BUSY', 'DATABASE', 'IO']);
+
+function syncRetryDelayMs(attempt: number): number {
+  return Math.min(SYNC_RETRY_BASE_MS * 2 ** attempt, SYNC_RETRY_MAX_MS);
+}
 
 export function RecommendationSyncBridge() {
   // 只订阅曲库数据切片，避免收藏/歌单以外的变更触发同步重算。
@@ -20,7 +29,15 @@ export function RecommendationSyncBridge() {
     if (!isTauri()) return;
     const lifecycle = { disposed: false, availabilityRequest: 0 };
     let unlisten: (() => void) | undefined;
-    const refresh = () => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearRetry = () => {
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
+    const refresh = (attempt = 0) => {
+      clearRetry();
       const request = ++lifecycle.availabilityRequest;
       syncVersionRef.current += 1;
       syncedMembershipsRef.current = null;
@@ -29,66 +46,99 @@ export function RecommendationSyncBridge() {
         setEnabled(config.localRecommendationEnabled);
         setRevision(syncVersionRef.current);
       }).catch((error: unknown) => {
-        if (!lifecycle.disposed && toIpcError(error).code !== 'BUSY') console.warn('读取推荐同步状态失败', error);
+        if (lifecycle.disposed || request !== lifecycle.availabilityRequest) return;
+        const code = toIpcError(error).code;
+        if (code === 'BUSY') {
+          if (attempt < MAX_SYNC_RETRIES) {
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              if (!lifecycle.disposed && request === lifecycle.availabilityRequest) refresh(attempt + 1);
+            }, syncRetryDelayMs(attempt));
+          }
+          return;
+        }
+        console.warn('读取推荐同步状态失败', error);
       });
     };
-    window.addEventListener(RECOMMENDATION_CHANGED_EVENT, refresh);
-    void listenEvent('recommendation-ready', refresh).then((dispose) => {
+    const triggerRefresh = () => refresh(0);
+    window.addEventListener(RECOMMENDATION_CHANGED_EVENT, triggerRefresh);
+    void listenEvent('recommendation-ready', triggerRefresh).then((dispose) => {
       if (lifecycle.disposed) { dispose(); return; }
       unlisten = dispose;
-      refresh();
-    }).catch((error: unknown) => { console.warn('订阅推荐就绪事件失败', error); refresh(); });
+      triggerRefresh();
+    }).catch((error: unknown) => { console.warn('订阅推荐就绪事件失败', error); triggerRefresh(); });
     return () => {
       lifecycle.disposed = true;
+      clearRetry();
       unlisten?.();
-      window.removeEventListener(RECOMMENDATION_CHANGED_EVENT, refresh);
+      window.removeEventListener(RECOMMENDATION_CHANGED_EVENT, triggerRefresh);
     };
   }, []);
 
   useEffect(() => {
     if (!enabled) return;
     const lifecycle = { cancelled: false };
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearRetry = () => {
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
     const syncVersion = revision;
     const isObsolete = () => lifecycle.cancelled || syncVersion !== syncVersionRef.current;
     const syncedPlaylists = playlists.filter((playlist) => playlist.id !== 'favorites');
     const nextMemberships = buildRecommendationMemberships(favorites, syncedPlaylists);
-    syncQueueRef.current = syncQueueRef.current
-      .catch(() => {})
-      .then(async () => {
-        if (isObsolete()) return;
-        const previousMemberships = syncedMembershipsRef.current;
-        if (!previousMemberships) {
-          const synced = await syncRecommendationLibrary({
-            favorites,
-            playlists: syncedPlaylists,
-            queue: [],
-            currentSong: null,
-          });
-          if (!synced || isObsolete()) { syncedMembershipsRef.current = null; return; }
-        } else {
-          const delta = buildRecommendationLibraryDelta(previousMemberships, nextMemberships);
-          if (
-            delta.upsertSongs.length > 0 ||
-            delta.addedMemberships.length > 0 ||
-            delta.removedMemberships.length > 0
-          ) {
+    const scheduleSync = (attempt: number) => {
+      syncQueueRef.current = syncQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          if (isObsolete()) return;
+          const previousMemberships = syncedMembershipsRef.current;
+          if (!previousMemberships) {
             const synced = await syncRecommendationLibrary({
-              favorites: [],
-              playlists: [],
+              favorites,
+              playlists: syncedPlaylists,
               queue: [],
               currentSong: null,
-              delta,
             });
             if (!synced || isObsolete()) { syncedMembershipsRef.current = null; return; }
+          } else {
+            const delta = buildRecommendationLibraryDelta(previousMemberships, nextMemberships);
+            if (
+              delta.upsertSongs.length > 0 ||
+              delta.addedMemberships.length > 0 ||
+              delta.removedMemberships.length > 0
+            ) {
+              const synced = await syncRecommendationLibrary({
+                favorites: [],
+                playlists: [],
+                queue: [],
+                currentSong: null,
+                delta,
+              });
+              if (!synced || isObsolete()) { syncedMembershipsRef.current = null; return; }
+            }
           }
-        }
-        syncedMembershipsRef.current = nextMemberships;
-      })
-      .catch((error: unknown) => {
-        syncedMembershipsRef.current = null;
-        if (toIpcError(error).code !== 'BUSY') console.warn('曲库推荐同步失败', error);
-      });
-    return () => { lifecycle.cancelled = true; };
+          syncedMembershipsRef.current = nextMemberships;
+        })
+        .catch((error: unknown) => {
+          syncedMembershipsRef.current = null;
+          const code = toIpcError(error).code;
+          if (code !== 'BUSY') console.warn('曲库推荐同步失败', error);
+          if (isObsolete() || !RETRYABLE_SYNC_CODES.has(code) || attempt >= MAX_SYNC_RETRIES) return;
+          clearRetry();
+          retryTimer = setTimeout(() => {
+            retryTimer = undefined;
+            if (!isObsolete()) scheduleSync(attempt + 1);
+          }, syncRetryDelayMs(attempt));
+        });
+    };
+    scheduleSync(0);
+    return () => {
+      lifecycle.cancelled = true;
+      clearRetry();
+    };
   }, [enabled, favorites, playlists, revision]);
 
   return null;

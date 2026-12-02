@@ -1,7 +1,7 @@
 use super::*;
 use crate::recommendation::credential_store::test_fixture::Credentials;
-use crate::recommendation::service::tests::initialized_service;
-use crate::test_support::{config_input, LlmServer};
+use crate::recommendation::service::tests::{initialized_service, mock_app, LlmServer};
+use crate::test_support::config_input;
 
 fn query() -> RecommendationQuery {
     RecommendationQuery {
@@ -19,7 +19,7 @@ async fn startup_waits_for_the_first_library_snapshot_before_requesting_models()
         r#"{"items":[{"track_key":"qq:startup","rank":1,"reason":"收藏偏好"}]}"#,
     ])
     .await;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     llm_config::save_config(
         &service.conn_handle().unwrap().lock(),
@@ -73,7 +73,7 @@ async fn startup_waits_for_the_first_library_snapshot_before_requesting_models()
 
 #[test]
 fn jobs_are_pruned_reused_and_gated_by_the_stored_switch() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     let running = build_initial_job(true, &[], vec![]);
     let mut expired = build_initial_job(false, &[], vec![]);
@@ -130,8 +130,9 @@ fn jobs_are_pruned_reused_and_gated_by_the_stored_switch() {
 
 #[test]
 fn missing_or_unreadable_settings_fall_back_without_panicking() {
-    let app = crate::test_support::app();
-    let pending = RecommendationService::new_deferred(app.handle().clone(), reqwest::Client::new());
+    let app = mock_app();
+    let pending =
+        RecommendationService::new_deferred_mock(app.handle().clone(), reqwest::Client::new());
     assert!(!pending.has_cloud_recommendation_config());
     assert!(!pending.is_recommendation_enabled());
     assert_eq!(pending.cloud_job_config().per_request_timeout_ms, 8000);
@@ -161,7 +162,7 @@ async fn cloud_job_uses_local_candidates_when_discovery_fails_and_persists_the_v
         r#"{"items":[{"track_key":"qq:1","rank":1,"reason":"喜欢的歌手"}]}"#,
     ])
     .await;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     let conn = service.conn_handle().unwrap();
     let item: RecSong = serde_json::from_value(

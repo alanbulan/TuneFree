@@ -59,6 +59,7 @@ export default function PlaylistPreview({ account, playlist, busy, onClose, onIm
           : <SongTable songs={songs} currentSong={currentSong} isPlaying={isPlaying} emptyText="这份歌单没有可读取的歌曲。"
             onPlay={(song) => { if (!disabled) void model.playAll(song); }} isFavorite={(song) => isFavorite(song.id, song.source)}
             selection={{ isSelected: model.isSelected, onToggle: model.toggleSong, disabled }}
+            scrollMode="page"
             onFavorite={(song) => {
               const wasFavorite = isFavorite(song.id, song.source);
               if (toggleFavorite(song)) showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success');

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-log-recommendation-event"
+description = "Enables the log_recommendation_event command without any pre-configured scope."
+commands.allow = ["log_recommendation_event"]
+
+[[permission]]
+identifier = "deny-log-recommendation-event"
+description = "Denies the log_recommendation_event command without any pre-configured scope."
+commands.deny = ["log_recommendation_event"]

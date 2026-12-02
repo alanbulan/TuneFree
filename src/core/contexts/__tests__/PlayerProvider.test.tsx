@@ -1,7 +1,7 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlayerProvider, usePlayerActions, usePlayerAnalyser, usePlayerNotice, usePlayerNowPlaying,
-  usePlayerProgress, usePlayerQueueState, usePlayerSettings } from '../PlayerContext';
+  usePlayerPlayMode, usePlayerProgress, usePlayerQueueState, usePlayerSettings } from '../PlayerContext';
 import { useLibrary } from '../LibraryContext';
 import { useDesktopPreferences } from '../DesktopPreferencesContext';
 import { useTheme } from '../ThemeContext';
@@ -24,8 +24,9 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('播放器 Provider 完整链路', () => {
   it('音频、解析、队列与上下文联动，普通进度刷新不改变低频状态引用', async () => {
     const view = renderHook(() => ({ actions: usePlayerActions(), now: usePlayerNowPlaying(), progress: usePlayerProgress(),
-      queue: usePlayerQueueState(), settings: usePlayerSettings(), analyser: usePlayerAnalyser(), notice: usePlayerNotice() }), { wrapper: PlayerProvider });
+      queue: usePlayerQueueState(), mode: usePlayerPlayMode(), settings: usePlayerSettings(), analyser: usePlayerAnalyser(), notice: usePlayerNotice() }), { wrapper: PlayerProvider });
     expect(view.result.current.now.currentSong).toBeNull();
+    expect(view.result.current.mode.playMode).toBe('sequence');
     await act(() => view.result.current.actions.playSong({ id: '1', source: 'qq', name: '歌', artist: '歌手', album: '' }));
     expect(view.result.current.now.isPlaying).toBe(true); expect(view.result.current.queue.queue).toHaveLength(1);
     const audio = instances[instances.length - 1]; act(() => audio.dispatchEvent(new Event('loadedmetadata')));
@@ -37,9 +38,45 @@ describe('播放器 Provider 完整链路', () => {
     expect(view.result.current.analyser.analyser).toBeNull(); expect(view.result.current.notice.playerNotice).toBeNull();
     view.unmount(); expect(audio.pause).toHaveBeenCalled();
   });
+  it('仅订阅播放模式的组件在队列变化时不重渲染，切换播放模式时才更新', () => {
+    let playModeRenders = 0;
+    let queueRenders = 0;
+    let capturedActions!: ReturnType<typeof usePlayerActions>;
+    let latestMode = '';
+    const PlayModeConsumer = () => {
+      playModeRenders += 1;
+      usePlayerNowPlaying();
+      usePlayerSettings();
+      capturedActions = usePlayerActions();
+      latestMode = usePlayerPlayMode().playMode;
+      return null;
+    };
+    const QueueConsumer = () => {
+      queueRenders += 1;
+      usePlayerQueueState();
+      return null;
+    };
+    render(<PlayerProvider><PlayModeConsumer /><QueueConsumer /></PlayerProvider>);
+    expect(playModeRenders).toBe(1);
+    expect(queueRenders).toBe(1);
+
+    act(() => {
+      capturedActions.addToQueue({ id: '1', source: 'qq', name: '歌1', artist: '歌手', album: '' });
+      capturedActions.addToQueue({ id: '2', source: 'qq', name: '歌2', artist: '歌手', album: '' });
+    });
+    expect(queueRenders).toBeGreaterThan(1);
+    expect(playModeRenders).toBe(1);
+
+    act(() => { capturedActions.clearQueue(); });
+    expect(playModeRenders).toBe(1);
+
+    act(() => { capturedActions.togglePlayMode(); });
+    expect(playModeRenders).toBe(2);
+    expect(latestMode).toBe('loop');
+  });
   it('缺少各自 Provider 时直接报告错误', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const hook of [usePlayerActions, usePlayerNowPlaying, usePlayerProgress, usePlayerQueueState, usePlayerSettings, usePlayerAnalyser, usePlayerNotice, useLibrary, useDesktopPreferences, useTheme]) {
+    for (const hook of [usePlayerActions, usePlayerNowPlaying, usePlayerProgress, usePlayerQueueState, usePlayerPlayMode, usePlayerSettings, usePlayerAnalyser, usePlayerNotice, useLibrary, useDesktopPreferences, useTheme]) {
       expect(() => renderHook(hook as () => unknown)).toThrow(/Provider/);
     }
   });

@@ -11,38 +11,36 @@ export default function RecommendationSettingsCard({ model }: { model: SettingsV
   return (
     <div className="settings-card settings-core-card glass-panel">
       <h3><BrainCircuit size={18} /> 音乐推荐</h3>
-      <div className="panel-field">
-        <label>音乐推荐</label>
-        <div className="settings-checkbox-row">
+      <div className="settings-inline-switches">
+        <div className="settings-row is-compact">
+          <div className="settings-row-info">
+            <label htmlFor="local-recommendation-toggle" className="settings-row-title">根据播放与收藏发现好音乐</label>
+            <p className="settings-row-desc">基于本地播放与收藏行为生成个性推荐。</p>
+          </div>
           <input
             type="checkbox"
             id="local-recommendation-toggle"
-            className="settings-checkbox"
+            className="settings-switch"
             checked={model.localRecommendationEnabled}
             onChange={(event) => model.setLocalRecommendationEnabled(event.target.checked)}
           />
-          <label htmlFor="local-recommendation-toggle" className="settings-checkbox-label">
-            根据播放与收藏发现好音乐
-          </label>
         </div>
-      </div>
-      <div className="panel-field">
-        <label>AI 精选</label>
-        <div className="settings-checkbox-row">
+        <div className="settings-row is-compact">
+          <div className="settings-row-info">
+            <label htmlFor="llm-recommendation-toggle" className="settings-row-title">使用已配置的模型发现和精选音乐</label>
+            <p className="settings-row-desc">结合下方大模型服务做语义发现与歌单精选。</p>
+          </div>
           <input
             type="checkbox"
             id="llm-recommendation-toggle"
-            className="settings-checkbox"
+            className="settings-switch"
             checked={model.llmConfig.enabled}
             disabled={!model.localRecommendationEnabled}
             onChange={(event) => updateConfig({ enabled: event.target.checked })}
           />
-          <label htmlFor="llm-recommendation-toggle" className="settings-checkbox-label">
-            使用已配置的模型发现和精选音乐
-          </label>
         </div>
       </div>
-      <div className="panel-field">
+      <div className="panel-field settings-field-block">
         <label htmlFor="llm-base-url">API 根地址</label>
         <input id="llm-base-url" className="panel-input" placeholder="https://api.openai.com/v1" value={model.llmConfig.baseUrl} onChange={(event) => updateConfig({ baseUrl: event.target.value })} />
       </div>
@@ -52,21 +50,26 @@ export default function RecommendationSettingsCard({ model }: { model: SettingsV
           id="llm-api-key"
           className="panel-input"
           type="password"
-          placeholder={model.llmConfig.hasApiKey ? '已保存，留空保持不变' : '输入服务商提供的 API Key'}
+          aria-invalid={model.modelList.requiresApiKey || undefined}
+          placeholder={
+            model.modelList.requiresApiKey
+              ? '服务地址已更换，请重新输入新地址对应的 API Key'
+              : model.llmConfig.hasApiKey
+                ? '已保存，留空保持不变'
+                : '输入服务商提供的 API Key'
+          }
           value={model.apiKey}
           onChange={(event) => model.setApiKey(event.target.value)}
         />
-        <div className="settings-checkbox-row">
+        <div className="settings-row is-compact is-flush">
+          <label htmlFor="clear-llm-key" className="settings-row-sublabel">清除已保存密钥</label>
           <input
             type="checkbox"
             id="clear-llm-key"
-            className="settings-checkbox is-small"
+            className="settings-switch is-small"
             checked={model.clearApiKey}
             onChange={(event) => model.setClearApiKey(event.target.checked)}
           />
-          <label htmlFor="clear-llm-key" className="settings-checkbox-label is-small">
-            清除已保存密钥
-          </label>
         </div>
       </div>
       <div className="panel-field">
@@ -112,23 +115,20 @@ export default function RecommendationSettingsCard({ model }: { model: SettingsV
         </div>
         <p id="llm-timeout-note" className="settings-note">超时默认 60 秒，最长 180 秒。生成完整歌单通常比连接测试耗时更长。</p>
       </MotionDisclosure>
-      <div className="panel-field">
-        <label>隐私</label>
-        <div className="settings-checkbox-row">
-          <input
-            type="checkbox"
-            id="upload-recent-events"
-            className="settings-checkbox is-small"
-            checked={model.llmConfig.uploadRecentEvents}
-            onChange={(event) => updateConfig({ uploadRecentEvents: event.target.checked })}
-          />
-          <label htmlFor="upload-recent-events" className="settings-checkbox-label is-small">
-            允许上传最近少量事件摘要
-          </label>
+      <div className="settings-row is-compact is-privacy">
+        <div className="settings-row-info">
+          <label htmlFor="upload-recent-events" className="settings-row-title">允许上传最近少量事件摘要</label>
+          <p className="settings-row-desc">
+            云端发现与重排始终会发送候选歌曲元数据和画像摘要；关闭后仅不附带最近事件摘要。
+          </p>
         </div>
-        <p className="settings-note">
-          云端发现与重排始终会发送候选歌曲元数据和画像摘要；关闭后仅不附带最近事件摘要。
-        </p>
+        <input
+          type="checkbox"
+          id="upload-recent-events"
+          className="settings-switch is-small"
+          checked={model.llmConfig.uploadRecentEvents}
+          onChange={(event) => updateConfig({ uploadRecentEvents: event.target.checked })}
+        />
       </div>
       {model.initializing && (
         <p className="settings-note">推荐服务正在初始化，稍后会自动重试。</p>

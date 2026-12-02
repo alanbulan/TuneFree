@@ -24,10 +24,13 @@ describe('nativeProvider', () => {
   });
 
   it('支持平台返回规范化后的地址', async () => {
-    await expect(nativeProvider.getUrl!({ platform: 'qq', id: 'mid-1', quality: '320k' })).resolves.toBe(
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ url: 'https://cdn.test/a.mp3', quality: '128k' })));
+    const onResolvedQuality = vi.fn();
+    await expect(nativeProvider.getUrl!({ platform: 'qq', id: 'mid-1', quality: '320k', onResolvedQuality })).resolves.toBe(
       'https://cdn.test/a.mp3',
     );
     expect(String(fetchMock.mock.calls[0][0])).toContain('platform=qq');
+    expect(onResolvedQuality).toHaveBeenCalledWith('128k');
   });
 
   it('QQ 曲目 MID 和媒体文件 MID 分别传入原生解析', async () => {
@@ -48,6 +51,9 @@ describe('nativeProvider', () => {
     await expect(nativeProvider.getUrl!({ platform: 'netease', id: 1, quality: '320k' })).resolves.toBeNull();
 
     fetchMock.mockResolvedValue(new Response('{}', { status: 500 }));
+    await expect(nativeProvider.getUrl!({ platform: 'netease', id: 1, quality: '320k' })).resolves.toBeNull();
+
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ url: 'http://127.0.0.1:3002/api/secret' }), { status: 200 }));
     await expect(nativeProvider.getUrl!({ platform: 'netease', id: 1, quality: '320k' })).resolves.toBeNull();
   });
 });

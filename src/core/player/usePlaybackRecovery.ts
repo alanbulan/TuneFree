@@ -33,7 +33,7 @@ export const MAX_CONSECUTIVE_SONG_FAILURES = 5;
 export const MAX_URL_REFRESHES = 2;
 
 const NO_CORS_NOTICE = "当前音源不支持频谱解析，已切换兼容播放模式";
-const QUALITY_FALLBACK_NOTICE = "当前音质不可播放，本首已临时切换到 128K";
+const QUALITY_FALLBACK_NOTICE = "当前音质无法播放，正在为本首尝试 128K";
 const RECOMMENDATION_SKIP_NOTICE = "当前推荐歌曲不可播放，已自动尝试下一首";
 const songSkipNotice = (song: Song) => `《${song.name}》暂时无法播放，已自动切到下一首`;
 const failureStreakNotice = (count: number) =>

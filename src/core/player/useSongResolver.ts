@@ -41,6 +41,7 @@ export const useSongResolver = (runtime: PlayerRuntime) => {
           url: local.url,
           lrc: local.lrc,
           pic: local.pic,
+          playbackQuality: local.quality,
           resolvedSource: song.source,
           resolvedId: song.id,
           resolvedLyricId: song.lyricId || song.id,
@@ -113,7 +114,7 @@ export const useSongResolver = (runtime: PlayerRuntime) => {
       }
     };
 
-    void resolveParsedSong(nextSong, quality, { signal: controller.signal })
+    void resolveParsedSong(nextSong, quality, { signal: controller.signal, isPreload: true })
       .then(({ parsed }) => {
         if (!parsed?.url || controller.signal.aborted ||
             getParsedSongCacheKey(nextSong, audioQualityRef.current) !== cacheKey) {

@@ -7,6 +7,8 @@ interface VirtualListProps<T> {
   itemHeight: number;
   maxHeight?: number;
   fillParent?: boolean;
+  /** 满高列表末尾进入右下角悬浮区时，在列表内部追加底部滚动余量以避开遮挡。 */
+  bottomPadding?: number;
   overscan?: number;
   className?: string;
   onEndReached?: () => void;
@@ -23,6 +25,7 @@ export default function VirtualList<T>({
   itemHeight,
   maxHeight = 620,
   fillParent = false,
+  bottomPadding = 0,
   overscan = 6,
   className = '',
   onEndReached,
@@ -33,8 +36,11 @@ export default function VirtualList<T>({
   const rootRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [parentHeight, setParentHeight] = useState(0);
-  const contentHeight = items.length * itemHeight;
-  const fallbackHeight = Math.min(contentHeight, maxHeight);
+  const itemsHeight = items.length * itemHeight;
+  const extraBottom = fillParent && bottomPadding > 0 && parentHeight > 0 && itemsHeight > parentHeight - bottomPadding
+    ? bottomPadding : 0;
+  const contentHeight = itemsHeight + extraBottom;
+  const fallbackHeight = Math.min(itemsHeight, maxHeight);
   const viewportHeight = fillParent && parentHeight > 0 ? Math.min(contentHeight, parentHeight) : fallbackHeight;
   const { start: startIndex, end: endIndex } =
     computeVirtualWindow(scrollTop, viewportHeight, itemHeight, items.length, overscan);

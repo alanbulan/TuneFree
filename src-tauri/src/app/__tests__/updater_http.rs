@@ -8,7 +8,20 @@ use std::sync::{
 };
 use tauri::Listener;
 
-fn application(endpoint: Option<&str>) -> tauri::App {
+fn current_updater_target() -> String {
+    let os = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86" => "i686",
+        other => other,
+    };
+    format!("{os}-{arch}")
+}
+
+fn application(endpoint: Option<&str>) -> tauri::App<tauri::test::MockRuntime> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     context.config_mut().identifier = format!(
@@ -24,8 +37,7 @@ fn application(endpoint: Option<&str>) -> tauri::App {
             "dangerousInsecureTransportProtocol": true
         }),
     );
-    tauri::Builder::default()
-        .any_thread()
+    tauri::test::mock_builder()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .build(context)
         .unwrap()
@@ -34,8 +46,8 @@ fn application(endpoint: Option<&str>) -> tauri::App {
 #[tokio::test]
 async fn missing_update_endpoints_return_initialization_errors() {
     let app = application(None);
-    let check = check_for_update(app.handle().clone()).await.err().unwrap();
-    let install = download_and_install_update(app.handle().clone())
+    let check = check_for_update_inner(app.handle()).await.err().unwrap();
+    let install = download_and_install_update_inner(app.handle())
         .await
         .unwrap_err();
     for error in [check, install] {
@@ -53,12 +65,12 @@ async fn empty_or_malformed_manifests_return_no_update_or_a_typed_error() {
         .route("/invalid", get(|| async { "not a manifest" }));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let app = application(Some(&format!("{base}/none")));
-    assert!(check_for_update(app.handle().clone())
+    assert!(check_for_update_inner(app.handle())
         .await
         .unwrap()
         .is_none());
     assert_eq!(
-        download_and_install_update(app.handle().clone())
+        download_and_install_update_inner(app.handle())
             .await
             .unwrap_err()
             .code,
@@ -66,7 +78,7 @@ async fn empty_or_malformed_manifests_return_no_update_or_a_typed_error() {
     );
     let invalid = application(Some(&format!("{base}/invalid")));
     assert_eq!(
-        check_for_update(invalid.handle().clone())
+        check_for_update_inner(invalid.handle())
             .await
             .err()
             .unwrap()
@@ -74,7 +86,7 @@ async fn empty_or_malformed_manifests_return_no_update_or_a_typed_error() {
         "检查更新失败"
     );
     assert_eq!(
-        download_and_install_update(invalid.handle().clone())
+        download_and_install_update_inner(invalid.handle())
             .await
             .unwrap_err()
             .message,
@@ -87,9 +99,10 @@ async fn empty_or_malformed_manifests_return_no_update_or_a_typed_error() {
 async fn update_metadata_and_download_progress_are_reported_but_bad_signatures_never_install() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let target = current_updater_target();
     let manifest = json!({
         "version":"999.0.0", "notes":"隔离更新测试", "pub_date":"2026-09-08T00:00:00Z",
-        "platforms":{"windows-x86_64":{
+        "platforms":{ target: {
             "url":format!("{base}/package"), "signature":"invalid-test-signature"
         }}
     });
@@ -112,10 +125,7 @@ async fn update_metadata_and_download_progress_are_reported_but_bad_signatures_n
         );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let app = application(Some(&format!("{base}/manifest")));
-    let update = check_for_update(app.handle().clone())
-        .await
-        .unwrap()
-        .unwrap();
+    let update = check_for_update_inner(app.handle()).await.unwrap().unwrap();
     assert_eq!(update.version, "999.0.0");
     assert_eq!(update.notes.as_deref(), Some("隔离更新测试"));
     let progress = Arc::new(Mutex::new(Vec::<u64>::new()));
@@ -124,7 +134,7 @@ async fn update_metadata_and_download_progress_are_reported_but_bad_signatures_n
         let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
         observed.lock().push(payload["progress"].as_u64().unwrap());
     });
-    let error = download_and_install_update(app.handle().clone())
+    let error = download_and_install_update_inner(app.handle())
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::UpdateFailed);
@@ -141,9 +151,10 @@ async fn update_metadata_and_download_progress_are_reported_but_bad_signatures_n
 async fn verified_download_reaches_full_progress_before_rejecting_an_invalid_installer() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let target = current_updater_target();
     let manifest = json!({
         "version":"999.0.0", "pub_date":"2026-09-08T00:00:00Z",
-        "platforms":{"windows-x86_64":{
+        "platforms":{ target: {
             "url":format!("{base}/package"),
             "signature":include_str!("fixtures/invalid-update.bin.sig").trim()
         }}
@@ -168,9 +179,9 @@ async fn verified_download_reaches_full_progress_before_rejecting_an_invalid_ins
         let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
         observed.lock().push(payload["progress"].as_u64().unwrap());
     });
-    // 随附数据经过测试公钥签名，但没有 EXE/MSI/ZIP 文件头；
-    // 官方插件会在创建安装文件和启动进程之前拒绝它。
-    let error = download_and_install_update(app.handle().clone())
+    // 随附数据经过测试公钥签名，但不是合法安装包/压缩归档；
+    // 官方插件会在安装与重启之前拒绝它。
+    let error = download_and_install_update_inner(app.handle())
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::UpdateFailed);

@@ -56,6 +56,7 @@ export const relaySourceRequest = async (
         headers: payload.headers,
         bodyBase64: payload.bodyBase64,
         timeoutMs: payload.timeoutMs,
+        ...(payload.requireHttps ? { requireHttps: true } : {}),
       }),
       credentials: 'omit',
       signal: timeout.signal,

@@ -74,10 +74,10 @@ describe('player persistence', () => {
       removeItem: () => {}, clear: () => {}, setItem,
     });
     try {
-      expect(() => persistQueue([resolvedSong])).not.toThrow();
-      expect(() => persistCurrentSong(resolvedSong)).not.toThrow();
-      expect(() => persistPlayMode('shuffle')).not.toThrow();
-      expect(() => persistAudioQuality('flac')).not.toThrow();
+      expect(persistQueue([resolvedSong])).toBe(false);
+      expect(persistCurrentSong(resolvedSong)).toBe(false);
+      expect(persistPlayMode('shuffle')).toBe(false);
+      expect(persistAudioQuality('flac')).toBe(false);
       expect(setItem).toHaveBeenCalledTimes(4);
     } finally {
       vi.unstubAllGlobals();

@@ -3,7 +3,7 @@ use crate::recommendation::service::{
     candidates::merge_discovery_candidates, storage::save_cloud_recommendation_result,
 };
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "../__tests__/cloud_lifecycle.rs"]
 mod lifecycle_tests;
 
@@ -54,7 +54,7 @@ fn cancelled_error() -> CommandError {
 #[derive(Clone)]
 pub(super) struct CloudJobTask {
     pub(super) conn: Arc<Mutex<Connection>>,
-    pub(super) app: tauri::AppHandle,
+    pub(super) app: AppRuntime,
     pub(super) provider: OpenAiCompatibleProvider,
     pub(super) client: reqwest::Client,
     pub(super) jobs: Arc<Mutex<HashMap<String, RecommendationJob>>>,
@@ -77,7 +77,7 @@ impl CloudJobTask {
         self.generation_state.load(Ordering::SeqCst) == self.generation
     }
 
-    /// 调用者持有发布锁；终态任务不再写入快照或改动本轮错误。
+    /// 终态或过期任务不再写入快照或改动本轮错误。
     fn can_publish(&self) -> bool {
         self.is_current()
             && self
@@ -106,6 +106,20 @@ impl CloudJobTask {
             },
         );
     }
+
+    async fn fail_async(
+        &self,
+        detail: &'static str,
+        error: String,
+        items: Vec<RecommendationItem>,
+    ) {
+        let worker = self.clone();
+        let _ = run_recommendation_blocking(move || {
+            worker.fail(detail, error, items);
+            Ok(())
+        })
+        .await;
+    }
 }
 
 pub(super) async fn run_cloud_job(task: CloudJobTask, mut cancel_rx: watch::Receiver<bool>) {
@@ -118,16 +132,22 @@ pub(super) async fn run_cloud_job(task: CloudJobTask, mut cancel_rx: watch::Rece
         Ok(Err(error)) if error.code == crate::app::error::ErrorCode::Cancelled => {
             log::info!("云端推荐任务已中止: {}", error)
         }
-        Ok(Err(error)) => task.fail(
-            "推荐后台处理失败",
-            error.to_string(),
-            task.fallback_items.clone(),
-        ),
-        Err(_) => task.fail(
-            "云端推荐处理超时，保留最近一次可用结果",
-            "云端推荐任务超过总时限".to_string(),
-            task.fallback_items.clone(),
-        ),
+        Ok(Err(error)) => {
+            task.fail_async(
+                "推荐后台处理失败",
+                error.to_string(),
+                task.fallback_items.clone(),
+            )
+            .await
+        }
+        Err(_) => {
+            task.fail_async(
+                "云端推荐处理超时，保留最近一次可用结果",
+                "云端推荐任务超过总时限".to_string(),
+                task.fallback_items.clone(),
+            )
+            .await
+        }
     }
 }
 
@@ -144,11 +164,12 @@ async fn execute_cloud_job(
             .await?;
     if merged.is_empty() {
         let error = plan_error.unwrap_or_else(|| "平台搜索未找到可验证的新歌候选".to_string());
-        task.fail(
+        task.fail_async(
             "没有可用于重排的真实候选，保留最近一次云端结果",
             error,
             task.fallback_items.clone(),
-        );
+        )
+        .await;
         return Ok(());
     }
     mark_job_stage(
@@ -177,7 +198,8 @@ async fn execute_cloud_job(
         } else {
             task.fallback_items.clone()
         };
-        task.fail("云端重排失败，保留最近一次可用结果", error, items);
+        task.fail_async("云端重排失败，保留最近一次可用结果", error, items)
+            .await;
         return Ok(());
     }
     let worker = task.clone();
@@ -257,34 +279,36 @@ fn filter_merged_candidates(
 }
 
 fn persist_success(task: &CloudJobTask, items: Vec<RecommendationItem>) {
-    let _publication_guard = task.publication.lock();
     if !task.can_publish() {
         return;
     }
-    // 先完成 DB 写入、释放 conn 锁，再获取 jobs 锁：
-    // 避免 jobs → conn 嵌套持锁把 conn 锁等待传染给所有 jobs 锁使用方。
-    {
+    // 数据库写入完全在 `publication`（`cloud_cancel`）锁之外完成，避免阻塞任何发布状态检查。
+    let save_error = {
         let guard = task.conn.lock();
-        if !task.is_current() {
+        if !task.can_publish() {
             return;
         }
-        let result = save_cloud_recommendation_result(
+        save_cloud_recommendation_result(
             &guard,
             &task.context,
             &task.job_id,
             "已完成本地召回、新歌发现和云端重排",
             &items,
-        );
-        *task.last_llm_error.lock() = result.err().map(|error| {
+        )
+        .err()
+        .map(|error| {
             log::warn!("保存云端推荐快照失败，本次结果仍返回当前任务: {}", error);
             error
-        });
-    }
+        })
+    };
+
     let payload = {
-        let mut jobs = task.jobs.lock();
-        if !task.is_current() {
+        let _publication_guard = task.publication.lock();
+        if !task.can_publish() {
             return;
         }
+        *task.last_llm_error.lock() = save_error;
+        let mut jobs = task.jobs.lock();
         let Some(job) = jobs.get_mut(&task.job_id) else {
             return;
         };

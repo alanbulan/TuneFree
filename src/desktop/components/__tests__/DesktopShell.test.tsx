@@ -24,7 +24,8 @@ vi.mock('../../../core/ipc', async (original) => ({ ...await original<typeof imp
 vi.mock('../ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 vi.mock('../../features/home/DesktopHome', () => ({ default: ({ onViewChange, onAiBusyChange }: { onViewChange: (v: DesktopView) => void; onAiBusyChange: (v: boolean) => void }) =>
   <div>首页内容<button onClick={() => { onAiBusyChange(true); onViewChange('favorites'); }}>查看收藏</button></div> }));
-vi.mock('../../features/search/DesktopSearch', () => ({ default: ({ commandQuery }: { commandQuery: string }) => <div>检索：{commandQuery}</div> }));
+vi.mock('../../features/search/DesktopSearch', () => ({ default: ({ commandQuery, onClearQuery }: { commandQuery: string; onClearQuery?: () => void }) =>
+  <div><span>检索：{commandQuery}</span><button onClick={onClearQuery}>清空检索</button></div> }));
 vi.mock('../../features/library/DesktopLibrary', () => ({ default: ({ activeView }: { activeView: string }) => <div>资料库：{activeView}</div> }));
 vi.mock('../DesktopTransport', () => ({ default: ({ onExpand, suspended }: { onExpand: () => void; suspended: boolean }) => <button onClick={onExpand}>展开 {String(suspended)}</button> }));
 vi.mock('../DesktopFullPlayer', () => ({ default: ({ onSearch, onClose }: { onSearch: (s: string) => void; onClose: () => void }) => <div><button onClick={() => onSearch('歌手')}>搜索歌手</button><button onClick={onClose}>收起</button></div> }));
@@ -61,7 +62,11 @@ describe('应用壳层导航与原生事件', () => {
     expect(screen.getByText('首页内容')).toBeTruthy();
     fireEvent.change(input, { target: { value: ' 夜曲 ' } }); fireEvent.submit(input.closest('form')!); await ready();
     expect(screen.getByText('检索：夜曲')).toBeTruthy(); expect(localStorage.getItem('tunefree_desktop_pending_query')).toBe('夜曲');
+    click('清空检索'); expect(screen.getByText('检索：')).toBeTruthy(); expect(localStorage.getItem('tunefree_desktop_pending_query')).toBeNull();
+    click('清空检索'); expect(screen.getByText('检索：')).toBeTruthy();
     click('展开 false'); click('搜索歌手'); await ready(); expect(screen.getByText('检索：歌手')).toBeTruthy(); click('收起');
+    click('首页'); await ready(); expect((screen.getByRole('textbox', { name: '搜索音乐' }) as HTMLInputElement).value).toBe('');
+    click('搜索'); await ready(); expect(screen.getByText('检索：')).toBeTruthy();
     click('最小化'); click('最大化'); click('关闭'); await ready();
     expect(mocks.window.minimize).toHaveBeenCalled(); expect(mocks.window.toggleMaximize).toHaveBeenCalled(); expect(mocks.window.close).toHaveBeenCalled();
     mocks.window.close.mockRejectedValueOnce(new Error('关闭失败')); click('关闭'); await ready(); expect(console.error).toHaveBeenCalled();
@@ -125,5 +130,25 @@ describe('应用壳层导航与原生事件', () => {
     mocks.notice = { message: '已跳过', tone: 'warning', kind: 'songSkipped' }; view.rerender(<Shell />); await ready();
     const [, , skippedActions] = mocks.toast.mock.lastCall as [string, string, { label: string }[]];
     expect(skippedActions.map((action) => action.label)).toEqual(['音源页']);
+  });
+
+  it('macOS 隐藏自绘窗口按钮并标记平台，Windows 原生字体可用时渲染字体字形，聚焦搜索会收起全屏播放器', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' });
+    const macView = render(<Shell />, { wrapper: Providers }); await ready();
+    expect(macView.container.querySelector('.window-bar.is-macos')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '关闭' })).toBeNull();
+    click('展开 false'); expect(screen.getByText('搜索歌手')).toBeTruthy();
+    act(() => { window.dispatchEvent(new CustomEvent('tunefree:focus-search')); });
+    expect(screen.queryByText('搜索歌手')).toBeNull();
+    macView.unmount();
+
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { check: (font: string) => font.includes('Segoe Fluent Icons') },
+    });
+    const winView = render(<Shell />, { wrapper: Providers }); await ready();
+    expect(winView.container.querySelectorAll('.win-caption-glyph')).toHaveLength(3);
+    vi.unstubAllGlobals();
   });
 });

@@ -12,53 +12,55 @@ async fn scanning_offline_resolution_and_deletion_share_the_authorized_directory
     };
     write_downloads_json(&fixture.dir.0, &[first, missing, newer]).unwrap();
     let handle = fixture.app.handle().clone();
-    let entries = scan_download_dir(handle.clone()).await.unwrap();
+    let entries = scan_download_dir_inner(handle.clone()).await.unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].filename, "newer.flac");
     assert_eq!(entries[0].size, 14);
     assert_eq!(read_downloads_json(&fixture.dir.0).unwrap().len(), 2);
     let selected =
-        resolve_local_playback(handle.clone(), "1".into(), "qq".into(), Some("flac".into()))
+        resolve_local_playback_inner(handle.clone(), "1".into(), "qq".into(), Some("flac".into()))
             .await
             .unwrap()
             .unwrap();
     assert_eq!(selected.quality, "flac");
     assert!(selected.filepath.ends_with("newer.flac"));
     assert!(
-        resolve_local_playback(handle.clone(), "missing".into(), "qq".into(), None)
+        resolve_local_playback_inner(handle.clone(), "missing".into(), "qq".into(), None)
             .await
             .unwrap()
             .is_none()
     );
     std::fs::remove_file(fixture.dir.0.join("newer.flac")).unwrap();
     let fallback =
-        resolve_local_playback(handle.clone(), "1".into(), "qq".into(), Some("flac".into()))
+        resolve_local_playback_inner(handle.clone(), "1".into(), "qq".into(), Some("flac".into()))
             .await
             .unwrap()
             .unwrap();
     assert_eq!(fallback.quality, "320k");
-    delete_download_file(handle.clone(), "older.mp3".into())
+    delete_download_file_inner(handle.clone(), "older.mp3".into())
         .await
         .unwrap();
     assert!(!fixture.dir.0.join("older.mp3").exists());
     assert!(
-        resolve_local_playback(handle.clone(), "1".into(), "qq".into(), None)
+        resolve_local_playback_inner(handle.clone(), "1".into(), "qq".into(), None)
             .await
             .unwrap()
             .is_none()
     );
-    delete_download_file(handle.clone(), "newer.flac".into())
+    delete_download_file_inner(handle.clone(), "newer.flac".into())
         .await
         .unwrap();
     assert!(read_downloads_json(&fixture.dir.0).unwrap().is_empty());
     assert_eq!(
-        get_download_dir(handle.clone()).await.unwrap(),
+        get_download_dir_inner(handle.clone()).await.unwrap(),
         display_path(&fixture.dir.0.canonicalize().unwrap())
     );
-    let default = get_default_download_dir(handle.clone()).unwrap();
-    assert_eq!(reset_download_dir(handle).await.unwrap(), default);
+    let default = get_default_download_dir_inner(handle.clone()).unwrap();
+    assert_eq!(reset_download_dir_inner(handle).await.unwrap(), default);
 }
 
+// 依赖 Windows 独占 share_mode 文件锁语义；POSIX 允许同进程删除已打开文件。
+#[cfg(windows)]
 #[tokio::test]
 async fn a_locked_file_is_not_misclassified_as_deleted_and_metadata_survives() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -71,9 +73,12 @@ async fn a_locked_file_is_not_misclassified_as_deleted_and_metadata_survives() {
         .open(fixture.dir.0.join("locked.mp3"))
         .unwrap();
     let handle = fixture.app.handle().clone();
-    assert_eq!(scan_download_dir(handle.clone()).await.unwrap().len(), 1);
     assert_eq!(
-        delete_download_file(handle.clone(), "locked.mp3".into())
+        scan_download_dir_inner(handle.clone()).await.unwrap().len(),
+        1
+    );
+    assert_eq!(
+        delete_download_file_inner(handle.clone(), "locked.mp3".into())
             .await
             .unwrap_err()
             .code,
@@ -87,7 +92,7 @@ async fn a_locked_file_is_not_misclassified_as_deleted_and_metadata_survives() {
         .open(fixture.dir.0.join("locked.mp3"))
         .unwrap();
     assert_eq!(
-        delete_download_file(handle.clone(), "locked.mp3".into())
+        delete_download_file_inner(handle.clone(), "locked.mp3".into())
             .await
             .unwrap_err()
             .code,
@@ -95,7 +100,7 @@ async fn a_locked_file_is_not_misclassified_as_deleted_and_metadata_survives() {
     );
     assert_eq!(read_downloads_json(&fixture.dir.0).unwrap().len(), 1);
     drop(lock);
-    delete_download_file(handle, "locked.mp3".into())
+    delete_download_file_inner(handle, "locked.mp3".into())
         .await
         .unwrap();
     assert!(read_downloads_json(&fixture.dir.0).unwrap().is_empty());

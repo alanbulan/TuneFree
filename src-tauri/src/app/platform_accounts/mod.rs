@@ -24,7 +24,6 @@ use credentials::{CredentialStore, SystemCredentials};
 use model::{Platform, PlatformLoginAttempt, Session};
 
 pub(super) use commands::*;
-pub(crate) use cookies::qq_request_comm;
 
 struct Inner {
     initialized: AtomicBool,

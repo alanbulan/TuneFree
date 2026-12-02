@@ -123,7 +123,13 @@ pub(crate) fn quit_app_inner(app_handle: &tauri::AppHandle) {
 
 /// Tauri command to quit the application.
 #[tauri::command]
-pub(crate) fn quit_app(app_handle: tauri::AppHandle) -> CommandResult<()> {
+pub(crate) fn quit_app(
+    window: tauri::WebviewWindow,
+    app_handle: tauri::AppHandle,
+) -> CommandResult<()> {
+    if window.label() != "main" {
+        return Err(CommandError::invalid_argument("仅主窗口可执行退出操作"));
+    }
     quit_app_inner(&app_handle);
     Ok(())
 }
@@ -142,10 +148,16 @@ struct PlayerControlPayload {
 /// future extension.
 #[tauri::command]
 pub(crate) async fn relay_player_control(
+    window: tauri::WebviewWindow,
     app_handle: tauri::AppHandle,
     action: String,
     value: Option<serde_json::Value>,
 ) -> CommandResult<()> {
+    if window.label() != "desktop-lyric" {
+        return Err(CommandError::invalid_argument(
+            "仅桌面歌词窗口可转发播放控制指令",
+        ));
+    }
     app_handle
         .emit_to(
             "main",
@@ -224,9 +236,13 @@ fn validate_external_url(raw_url: &str) -> CommandResult<String> {
 /// `open_download_dir` so renderer input cannot select arbitrary files.
 #[tauri::command]
 pub(crate) async fn open_external_url(
+    window: tauri::WebviewWindow,
     app_handle: tauri::AppHandle,
     url: String,
 ) -> CommandResult<()> {
+    if window.label() != "main" {
+        return Err(CommandError::invalid_argument("仅主窗口可打开外部链接"));
+    }
     let url = validate_external_url(&url)?;
     app_handle
         .opener()

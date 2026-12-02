@@ -1,5 +1,6 @@
 import { API_PREFIX, buildLocalServerHeaders } from '../config';
 import { abortReasonError } from '../resolverMatch';
+import { readReportedQuality } from '../playbackQuality';
 
 /**
  * 内置平台（网易 / QQ / 酷我）的播放地址解析：请求本地服务的 `/api/url`。
@@ -9,9 +10,12 @@ import { abortReasonError } from '../resolverMatch';
 
 const NATIVE_URL_TIMEOUT_MS = 8_000;
 
-const readJsonBody = async (resp: Response): Promise<any> => {
+const readJsonBody = async (resp: Response): Promise<Record<string, unknown> | null> => {
   try {
-    return await resp.json();
+    const raw: unknown = await resp.json();
+    return raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
@@ -23,6 +27,7 @@ export const fetchNativeUrl = async (
   quality: string,
   signal?: AbortSignal,
   mediaMid?: string,
+  onResolvedQuality?: (quality: string) => void,
 ): Promise<string | null> => {
   const controller = new AbortController();
   const abortFromCaller = () => controller.abort(signal?.reason);
@@ -40,7 +45,11 @@ export const fetchNativeUrl = async (
     // 否则代理白名单 403 与"平台不可用"完全不可区分。
     const detail = typeof data?.error === "string" ? `：${data.error}` : "";
     if (resp.ok) {
-      if (data?.url) return data.url as string;
+      if (typeof data?.url === "string" && data.url) {
+        const tier = readReportedQuality(data);
+        if (tier) onResolvedQuality?.(tier);
+        return data.url;
+      }
       console.warn(`[Resolver] /api/url 未返回可用链接 (${platform}:${id})${detail}`);
     } else {
       console.warn(

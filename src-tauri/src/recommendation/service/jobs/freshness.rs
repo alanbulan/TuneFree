@@ -9,6 +9,7 @@ pub(super) struct CloudRefreshDecision {
     pub(super) start: bool,
     waiting: bool,
     next_at: Option<i64>,
+    error: Option<String>,
 }
 
 pub(super) struct CloudRefreshContext<'a> {
@@ -17,6 +18,7 @@ pub(super) struct CloudRefreshContext<'a> {
     pub(super) config: &'a CloudJobConfig,
     pub(super) enabled: bool,
     pub(super) synced: bool,
+    pub(super) sync_error: Option<&'a str>,
     pub(super) requested: bool,
     pub(super) state: &'a RefreshState,
 }
@@ -26,7 +28,13 @@ impl CloudRefreshDecision {
         if self.start || !cloud_enabled {
             return;
         }
-        if self.waiting {
+        if let Some(error) = self.error.as_ref() {
+            job.status = RecommendationJobStatus::Error;
+            job.stage = RecommendationJobStage::Error;
+            job.detail = "初始曲库同步失败，等待重试".into();
+            job.error = Some(error.clone());
+            job.next_refresh_at = None;
+        } else if self.waiting {
             job.status = RecommendationJobStatus::Waiting;
             job.stage = RecommendationJobStage::Waiting;
             job.detail = if self.next_at.is_some() {
@@ -51,6 +59,7 @@ pub(super) fn cloud_refresh_decision(input: CloudRefreshContext<'_>) -> CloudRef
             start: false,
             waiting: false,
             next_at: None,
+            error: None,
         };
     }
     let fresh = input.saved.is_some_and(|job| {
@@ -65,13 +74,23 @@ pub(super) fn cloud_refresh_decision(input: CloudRefreshContext<'_>) -> CloudRef
             start: false,
             waiting: false,
             next_at: None,
+            error: None,
         };
     }
     if !input.synced {
+        if let Some(error) = input.sync_error {
+            return CloudRefreshDecision {
+                start: false,
+                waiting: false,
+                next_at: None,
+                error: Some(error.to_string()),
+            };
+        }
         return CloudRefreshDecision {
             start: false,
             waiting: true,
             next_at: None,
+            error: None,
         };
     }
     let next_at = input
@@ -83,36 +102,50 @@ pub(super) fn cloud_refresh_decision(input: CloudRefreshContext<'_>) -> CloudRef
             start: false,
             waiting: true,
             next_at: Some(next_at),
+            error: None,
         };
     }
     CloudRefreshDecision {
         start: true,
         waiting: false,
         next_at: None,
+        error: None,
     }
 }
 
-pub(super) fn load_refresh_state(
+pub(super) fn load_refresh_state_with_watermarks(
     conn: &Connection,
+    in_memory_preference_changed: i64,
     in_memory_attempt: i64,
 ) -> rusqlite::Result<RefreshState> {
     let (preference_changed_at, cloud_attempted_at) = conn.query_row(
-        "SELECT preference_changed_at, cloud_attempted_at FROM recommendation_refresh_state WHERE id = 1", [],
+        "SELECT preference_changed_at, cloud_attempted_at FROM recommendation_refresh_state WHERE id = 1",
+        [],
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
     )?;
     Ok(RefreshState {
-        preference_changed_at,
+        preference_changed_at: preference_changed_at.max(in_memory_preference_changed),
         cloud_attempted_at: cloud_attempted_at.max(in_memory_attempt),
     })
 }
 
+#[cfg(test)]
+pub(super) fn load_refresh_state(
+    conn: &Connection,
+    in_memory_attempt: i64,
+) -> rusqlite::Result<RefreshState> {
+    load_refresh_state_with_watermarks(conn, 0, in_memory_attempt)
+}
+
 impl RecommendationService {
-    pub(in crate::recommendation::service) fn mark_cloud_preferences_changed(&self) {
-        self.cloud_refresh_requested.store(true, Ordering::SeqCst);
+    pub(in crate::recommendation::service) fn persist_preference_changed_at(
+        &self,
+        changed_at: i64,
+    ) {
         if let Ok(conn) = self.conn_handle() {
             if let Err(error) = conn.lock().execute(
-                "UPDATE recommendation_refresh_state SET preference_changed_at = ?1 WHERE id = 1",
-                [catalog::now_ms()],
+                "UPDATE recommendation_refresh_state SET preference_changed_at = MAX(preference_changed_at, ?1) WHERE id = 1",
+                [changed_at],
             ) {
                 log::warn!("保存推荐失效时间失败: {}", error);
             }

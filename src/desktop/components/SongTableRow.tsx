@@ -135,7 +135,7 @@ function SongTableRow({
         </span>
       </span>
       <span className="song-album">{album}</span>
-      <span className="source-badge">{getMusicSourceLabel(song.source)}</span>
+      <span className="source-badge" data-source={song.source}>{getMusicSourceLabel(song.source)}</span>
       <span className="table-actions" onClick={stopRowActivation} onKeyDown={stopRowActivation}>
         {slots.favorite && (
           <Tooltip label={favoriteActive ? '取消收藏' : '收藏歌曲'}>

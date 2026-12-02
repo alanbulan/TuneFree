@@ -25,6 +25,7 @@ export { normalizeMusicUrl as fixUrl } from "./utils";
 
 export {
   fetchNativeUrl,
+  getSongPlaybackUrl,
   getSongUrl,
   getLyrics,
   fetchFallbackLyrics,
@@ -80,7 +81,10 @@ const interleaveSearchResults = (results: Song[][]): Song[] => {
   const merged: Song[] = [];
   const maxLen = Math.max(0, ...results.map((result) => result.length));
   for (let index = 0; index < maxLen; index++) {
-    for (const result of results) if (result[index]) merged.push(result[index]);
+    for (const result of results) {
+      const item = result[index];
+      if (item) merged.push(item);
+    }
   }
   return merged;
 };

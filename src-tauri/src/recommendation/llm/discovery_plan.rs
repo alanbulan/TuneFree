@@ -32,20 +32,21 @@ pub async fn build_discovery_plan(
     request_id: &str,
     limit: usize,
 ) -> DiscoveryPlanResult {
-    let worker_id = request_id.to_string();
-    let item_count = local_items.len();
-    let context = match run_llm_blocking(Arc::clone(&conn), move |connection| {
-        discovery_context(connection, &worker_id, item_count)
-    })
+    let context = match load_request_context_unlocked(
+        Arc::clone(&conn),
+        request_id.to_string(),
+        local_items.len(),
+        "discovery_context_error",
+    )
     .await
-    .unwrap_or_else(|error| {
-        Err(DiscoveryPlanResult {
-            queries: Vec::new(),
-            error: Some(error),
-        })
-    }) {
+    {
         Ok(context) => context,
-        Err(result) => return result,
+        Err(error) => {
+            return DiscoveryPlanResult {
+                queries: Vec::new(),
+                error: Some(error),
+            };
+        }
     };
     let local_candidates = local_items
         .iter()
@@ -140,31 +141,6 @@ fn complete_discovery(
         queries,
         error: None,
     }
-}
-
-fn discovery_context(
-    conn: &Connection,
-    request_id: &str,
-    candidate_count: usize,
-) -> Result<LlmRequestContext, DiscoveryPlanResult> {
-    load_request_context(conn).map_err(|error| {
-        log_llm_call(
-            conn,
-            LlmCallLog {
-                request_id,
-                model: "",
-                status: "discovery_context_error",
-                latency_ms: None,
-                candidate_count,
-                result_count: 0,
-                error_code: Some(&error),
-            },
-        );
-        DiscoveryPlanResult {
-            queries: Vec::new(),
-            error: Some(error),
-        }
-    })
 }
 
 struct DiscoveryFailure<'a> {

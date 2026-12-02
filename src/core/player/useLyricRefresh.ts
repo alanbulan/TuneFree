@@ -16,7 +16,7 @@ export const useLyricRefresh = (runtime: PlayerRuntime): void => {
   const { currentSong, refs } = runtime;
   const {
     lyricBindings: lyricBindingsRef, playRequestId: playRequestIdRef, lyricRefreshKey: lyricRefreshKeyRef,
-    playAbort: playAbortRef, parsedSongCache: parsedSongCacheRef,
+    playAbort: playAbortRef, parsedSongCache: parsedSongCacheRef, activeQuality: activeQualityRef,
   } = refs;
   const runtimeRef = useRef(runtime);
   useLayoutEffect(() => { runtimeRef.current = runtime; }, [runtime]);
@@ -43,7 +43,9 @@ export const useLyricRefresh = (runtime: PlayerRuntime): void => {
       songMeta: { name: currentSong.name, artist: currentSong.artist, album: currentSong.album },
     } : null);
     if (!lyricRequest) return;
-    const knownDuration = runtime.duration > 0 ? runtime.duration : currentSong.durationSeconds || 0;
+    // 时长仅用于匹配与越界过滤，不放进依赖和 refreshKey，避免音频元数据到达时重复拉取。
+    const knownDuration = runtimeRef.current.duration > 0 ? runtimeRef.current.duration : currentSong.durationSeconds || 0;
+    const playbackQuality = activeQualityRef.current || runtimeRef.current.audioQuality || '320k';
     const needsLyrics = shouldFetchBetterLyrics({ source: lyricRequest.source }, currentSong.lrc)
       || analyzeLyricTimeline(currentSong.lrc, knownDuration).status === 'overrun';
     // 封面交给注册表：哪个 provider 能出封面由声明决定，不再判断具体平台。
@@ -56,7 +58,7 @@ export const useLyricRefresh = (runtime: PlayerRuntime): void => {
       lyricRequest.id,
       lyricRequest.songMeta.lyricId || "",
       currentSong.lrc?.length || 0,
-      refreshNonce, currentSong.pic || "", requestId, Math.round(knownDuration),
+      refreshNonce, currentSong.pic || "", requestId,
     ].join(":");
     if (lyricRefreshKeyRef.current === refreshKey) return;
     lyricRefreshKeyRef.current = refreshKey;
@@ -68,13 +70,13 @@ export const useLyricRefresh = (runtime: PlayerRuntime): void => {
     if (playbackSignal?.aborted) abort();
     const lyrics = needsLyrics ? getLyrics(lyricRequest.id, lyricRequest.source,
       { ...lyricRequest.songMeta, ...(knownDuration > 0 ? { durationSeconds: knownDuration } : {}) },
-      { signal: controller.signal, forceRefresh: refreshNonce > 0 }) : Promise.resolve('');
+      { signal: controller.signal, forceRefresh: refreshNonce > 0, quality: playbackQuality }) : Promise.resolve('');
     const cover = needsCover
       ? resolvePic({
           ...lyricRequest.songMeta,
           platform: lyricRequest.source,
           id: lyricRequest.id,
-          quality: '320k',
+          quality: playbackQuality,
           signal: controller.signal,
         })
       : Promise.resolve('');
@@ -95,5 +97,5 @@ export const useLyricRefresh = (runtime: PlayerRuntime): void => {
       playbackSignal?.removeEventListener('abort', abort);
       releaseKey();
     };
-  }, [currentSong, runtime.duration, refreshNonce, lyricBindingsRef, playRequestIdRef, lyricRefreshKeyRef, playAbortRef, parsedSongCacheRef]);
+  }, [currentSong, refreshNonce, lyricBindingsRef, playRequestIdRef, lyricRefreshKeyRef, playAbortRef, parsedSongCacheRef, activeQualityRef]);
 };

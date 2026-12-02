@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-llm-config"
+description = "Enables the get_llm_config command without any pre-configured scope."
+commands.allow = ["get_llm_config"]
+
+[[permission]]
+identifier = "deny-get-llm-config"
+description = "Denies the get_llm_config command without any pre-configured scope."
+commands.deny = ["get_llm_config"]

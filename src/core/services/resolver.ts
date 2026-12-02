@@ -11,13 +11,15 @@ import {
   fallbackPlatformsFor,
   getNameMatchCandidates,
   isRejectedUrl,
-  resolveDirectUrl,
+  resolveDirectPlayback,
   resolveFull,
   resolveLyrics,
   resolvePic,
   searchSongs as searchPlatformSongs,
 } from "./sources/registry";
-import { toSourceResolveRequest, type SourceResolveRequest } from "./sources/types";
+import { getProviderPlaybackUrl, toSourceResolveRequest, type ResolvedPlaybackUrl, type SourceResolveRequest } from "./sources/types";
+import { UNVERIFIED_SHORT_SECONDS } from "./sources/playbackVerification";
+import { readSongDuration } from "./songDuration";
 import { resolveAccountUrl } from './accountResolution';
 import { resolveLyricFallback } from './lyricsFallback';
 
@@ -41,6 +43,14 @@ export interface ResolveOptions {
   verifyMedia?: SourceResolveRequest['verifyMedia'];
   /** 播放先取 URL，歌词和封面由补充请求获取。 */
   deferMetadata?: boolean;
+  /** 歌词请求使用的当前播放音质。 */
+  quality?: string;
+  /** 预加载路径：不启用播放总时限与单源短超时。 */
+  isPreload?: boolean;
+  /** 直链解析总时间预算（毫秒）。 */
+  totalTimeoutMs?: number;
+  /** 单源直链解析超时（毫秒）。 */
+  perSourceTimeoutMs?: number;
 }
 
 export type ParsedSongFull = {
@@ -86,16 +96,18 @@ export const getLyrics = async (
   songMeta?: SongMeta,
   options?: ResolveOptions,
 ): Promise<string> => {
-  const request = toSourceRequest(id, source, "320k", songMeta, { ...options, verifyMedia: undefined });
+  const request = toSourceRequest(id, source, options?.quality || "320k", songMeta, { ...options, verifyMedia: undefined });
   const native = hasPlayableId(id) ? await resolveLyrics(request) : '';
   return resolveLyricFallback(request, native);
 };
 
 const checkExternalUrl = async (request: SourceResolveRequest, url?: string | null): Promise<string | null> => {
-  if (!url || isRejectedUrl(request, url)) return null;
+  if (!url) return null;
+  const normalized = normalizeMusicUrl(url);
+  if (!normalized || isRejectedUrl(request, normalized)) return null;
   try {
-    await request.verifyMedia?.(url, request.durationSeconds, request.signal);
-    return normalizeMusicUrl(url) || url;
+    await request.verifyMedia?.(normalized, request.durationSeconds, request.signal);
+    return normalized;
   } catch (error) {
     if (request.signal?.aborted) throw abortReasonError(request.signal);
     console.warn('[Resolver] 音频核验失败：', error);
@@ -103,19 +115,20 @@ const checkExternalUrl = async (request: SourceResolveRequest, url?: string | nu
   }
 };
 
-const getDirectSongUrl = async (
+const getDirectSongPlayback = async (
   id: string | number,
   source: string,
   quality: string = "320k",
   songMeta?: SongMeta,
   options?: ResolveOptions,
-): Promise<string | null> => {
+): Promise<ResolvedPlaybackUrl | null> => {
   if (!hasPlayableId(id) || !source || source === "undefined") {
     return null;
   }
   const request = toSourceRequest(id, source, quality, songMeta, options);
   const account = await resolveAccountUrl(request);
-  return await checkExternalUrl(request, account?.url) ?? resolveDirectUrl(request);
+  const url = await checkExternalUrl(request, account?.url);
+  return url ? { url, quality: account?.quality || quality } : resolveDirectPlayback(request);
 };
 
 const resolveDirectSongFull = async (
@@ -135,7 +148,7 @@ const resolveDirectSongFull = async (
   if (account && accountUrl) {
     return {
       url: accountUrl,
-      lrc: options?.deferMetadata ? '' : await getLyrics(id, platform, songMeta, options),
+      lrc: options?.deferMetadata ? '' : await getLyrics(id, platform, songMeta, { ...options, quality: account.quality || quality }),
       pic: songMeta?.pic ? normalizeMusicUrl(songMeta.pic) : '',
       resolvedSource: platform, resolvedId: id, resolvedLyricId: songMeta?.lyricId || id,
       resolvedPicId: songMeta?.picId, playbackAccount: platform,
@@ -155,25 +168,26 @@ const resolveDirectSongFull = async (
     };
   }
 
-  const [url, lrc] = await Promise.all([
-    resolveDirectUrl(request),
-    options?.deferMetadata ? Promise.resolve('') : getLyrics(id, platform, songMeta, options),
+  const [stream, lrc] = await Promise.all([
+    resolveDirectPlayback(request),
+    options?.deferMetadata ? Promise.resolve('') : getLyrics(id, platform, songMeta, { ...options, quality }),
   ]);
   const declaredPic = songMeta?.pic ? normalizeMusicUrl(songMeta.pic) : "";
   // 自定义音源常在 pic action 里给封面；只有缺封面时才多花一次请求。
   const pic = declaredPic || (options?.deferMetadata ? '' : await resolvePic(request));
 
-  if (!url && !lrc && !pic && !account?.message) return null;
+  if (!stream && !lrc && !pic && !account?.message) return null;
 
   return {
-    url,
+    url: stream?.url ?? null,
+    ...(stream && { playbackQuality: stream.quality }),
     lrc,
     pic,
     resolvedSource: platform,
     resolvedId: id,
     resolvedLyricId: songMeta?.lyricId || id,
     resolvedPicId: songMeta?.picId,
-    ...(!url && account?.message ? { playbackNotice: account.message } : {}),
+    ...(!stream && account?.message ? { playbackNotice: account.message } : {}),
   };
 };
 
@@ -199,7 +213,7 @@ const resolveNameMatchFallback = async (
     NAME_MATCH_TOTAL_TIMEOUT_MS,
     async (candidate, signal) => {
       try {
-        const url = await candidate.provider.getUrl?.({
+        const stream = await getProviderPlaybackUrl(candidate.provider, {
           platform: candidate.platform,
           id: "",
           quality,
@@ -210,10 +224,13 @@ const resolveNameMatchFallback = async (
           verifyMedia: options?.verifyMedia,
           signal,
         });
-        if (!url || isRejectedUrl(options ?? {}, url)) return null;
+        if (!stream) return null;
+        const normalized = normalizeMusicUrl(stream.url);
+        if (!normalized || isRejectedUrl(options ?? {}, normalized)) return null;
         // 保持原平台与原 id 的元数据绑定，避免播放器把曲目认成另一首歌。
         return {
-          url: normalizeMusicUrl(url) || url,
+          url: normalized,
+          playbackQuality: stream.quality,
           lrc: "",
           pic: songMeta.pic ? normalizeMusicUrl(songMeta.pic) : "",
           resolvedSource: originalSource,
@@ -264,8 +281,13 @@ const resolveFallbackSongFull = async (
             if (!hasPlayableId(candidate.id) || candidate.source === originalSource
               || tried.has(candidate.id) || !search.matches(candidate)) continue;
             tried.add(candidate.id);
+            const originalDuration = readSongDuration(songMeta?.durationSeconds);
+            const candidateDuration = readSongDuration(candidate.durationSeconds);
+            // 旧收藏缺少原曲时长时，不得把短于试听阈值的候选元数据当作可信目标时长，以免放行 1 分钟试听。
+            const expectedDuration = originalDuration
+              ?? (candidateDuration && candidateDuration > UNVERIFIED_SHORT_SECONDS ? candidateDuration : undefined);
             const parsed = await resolveDirectSongFull(candidate.id, candidate.source, quality,
-              { ...candidate, durationSeconds: songMeta?.durationSeconds ?? candidate.durationSeconds }, { ...options, signal });
+              { ...candidate, durationSeconds: expectedDuration }, { ...options, signal });
             if (signal.aborted) return null;
             if (parsed?.url) {
               return { ...parsed, pic: parsed.pic || candidate.pic || songMeta?.pic || "", resolvedSongMeta: candidate };
@@ -286,13 +308,13 @@ const resolveFallbackSongFull = async (
   return resolveNameMatchFallback(originalSource, originalId, quality, songMeta, options);
 };
 
-export const getSongUrl = async (
+export const getSongPlaybackUrl = async (
   id: string | number,
   source: string,
   quality: string = "320k",
   songMeta?: SongMeta,
   options?: ResolveOptions,
-): Promise<string | null> => {
+): Promise<ResolvedPlaybackUrl | null> => {
   options = { ...options, deferMetadata: true };
   // embeat 源：走 autosource 跨源匹配
   if (source === "embeat" && songMeta) {
@@ -304,22 +326,22 @@ export const getSongUrl = async (
         source: "embeat",
       }, quality, options?.signal);
       const url = await checkExternalUrl(toSourceRequest(id, source, quality, songMeta, options), autosource?.url);
-      if (url) return url;
+      if (url) return { url, quality: autosource.playbackQuality || quality };
     } catch (e) {
       if (options?.signal?.aborted) throw abortReasonError(options.signal);
       console.warn("[Resolver] resolveAutosource failed in getSongUrl, falling back:", e);
     }
-    // autosource 失败走常规 fallback
-    const fallback = await resolveFallbackSongFull(source, id, quality, songMeta, options);
-    return fallback?.url || null;
+  } else {
+    const direct = await getDirectSongPlayback(id, source, quality, songMeta, options);
+    if (direct) return direct;
   }
 
-  const directUrl = await getDirectSongUrl(id, source, quality, songMeta, options);
-  if (directUrl) return directUrl;
-
   const fallback = await resolveFallbackSongFull(source, id, quality, songMeta, options);
-  return fallback?.url || null;
+  return fallback?.url ? { url: fallback.url, quality: fallback.playbackQuality || quality } : null;
 };
+
+export const getSongUrl = async (...args: Parameters<typeof getSongPlaybackUrl>): Promise<string | null> =>
+  (await getSongPlaybackUrl(...args))?.url ?? null;
 
 export const parseSongFull = async (
   id: string | number,

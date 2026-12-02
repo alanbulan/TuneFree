@@ -1,12 +1,21 @@
 use super::*;
 
 struct Fixture {
-    app: tauri::App,
+    app: tauri::App<tauri::test::MockRuntime>,
     path: PathBuf,
 }
 impl Fixture {
     fn new() -> Self {
-        let app = crate::test_support::app();
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = format!(
+            "com.alanbulan.tunefree.lyric-bounds-test-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let app = tauri::test::mock_builder()
+            .build(context)
+            .expect("创建隔离的桌面歌词测试应用");
         app.manage(DesktopLyricBoundsSaveState::default());
         let path = desktop_lyric_bounds_path(app.handle()).unwrap();
         Self { app, path }

@@ -143,8 +143,9 @@ export const useLibraryStore = (): LibraryStore => {
     if (fromIndex < 0 || fromIndex >= songs.length) return false;
     if (toIndex < 0 || toIndex >= songs.length) return false;
     const next = [...songs];
+    // fromIndex 已由上文校验满足 0 <= fromIndex < songs.length，splice 必返回 1 项。
     const [moved] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, moved);
+    next.splice(toIndex, 0, moved!);
     return commit(playlistId === FAVORITES_PLAYLIST_ID
       ? { ...current, favorites: next }
       : { ...current, playlists: current.playlists.map((playlist) =>

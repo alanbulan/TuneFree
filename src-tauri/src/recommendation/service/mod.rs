@@ -2,17 +2,19 @@ mod candidates;
 mod feedback;
 mod jobs;
 mod library;
+mod llm_flight;
+mod maintenance;
 mod portrait;
 mod storage;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/background.rs"]
 mod background_tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/event_transactions.rs"]
 mod event_transaction_tests;
 
@@ -26,7 +28,7 @@ use std::{
 };
 
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use tauri::Emitter;
 use tokio::sync::watch;
 
@@ -44,6 +46,7 @@ use super::{
 };
 use crate::app::error::{CommandError, CommandResult};
 use crate::app::run_recommendation_blocking;
+use llm_flight::SingleFlightSlot;
 
 const RECOMMENDATION_JOB_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const DISCOVERY_QUERY_LIMIT: usize = 6;
@@ -74,6 +77,36 @@ struct LibraryMembershipKey {
     track_key: String,
 }
 
+/// 隔离生产 `Wry` 句柄与测试 `MockRuntime` 句柄，让全部服务测试在 macOS / Windows 均可脱离主线程运行。
+#[derive(Clone)]
+pub(super) enum AppRuntime {
+    Wry(tauri::AppHandle),
+    #[cfg(test)]
+    Mock(tauri::AppHandle<tauri::test::MockRuntime>),
+}
+
+impl AppRuntime {
+    pub(super) fn emit<S: serde::Serialize + Clone>(
+        &self,
+        event: &str,
+        payload: S,
+    ) -> tauri::Result<()> {
+        match self {
+            Self::Wry(app) => app.emit(event, payload),
+            #[cfg(test)]
+            Self::Mock(app) => app.emit(event, payload),
+        }
+    }
+
+    fn open_database(&self) -> Result<db::RecommendationDatabase, String> {
+        match self {
+            Self::Wry(app) => db::open_database(app),
+            #[cfg(test)]
+            Self::Mock(app) => db::open_database(app),
+        }
+    }
+}
+
 /// Database state published once background initialization finishes.
 pub(super) struct DbHandle {
     pub(super) conn: Arc<Mutex<Connection>>,
@@ -82,17 +115,21 @@ pub(super) struct DbHandle {
 
 #[derive(Clone)]
 pub struct RecommendationService {
-    app: tauri::AppHandle,
+    app: AppRuntime,
     client: reqwest::Client,
     provider: OpenAiCompatibleProvider,
     db: Arc<OnceLock<DbHandle>>,
     init_started: Arc<AtomicBool>,
+    maintenance_lock: Arc<Mutex<()>>,
+    clearing: Arc<AtomicBool>,
     last_llm_error: Arc<Mutex<Option<String>>>,
     last_recommendation_error: Arc<Mutex<Option<String>>>,
+    initial_sync_error: Arc<Mutex<Option<String>>>,
     recommendation_jobs: Arc<Mutex<HashMap<String, RecommendationJob>>>,
     dynamic_refresh_pending: Arc<AtomicBool>,
     last_dynamic_refresh_at: Arc<AtomicI64>,
     last_cloud_refresh_at: Arc<AtomicI64>,
+    last_preference_changed_at: Arc<AtomicI64>,
     cloud_refresh_requested: Arc<AtomicBool>,
     initial_library_synced: Arc<AtomicBool>,
     current_job_id: Arc<Mutex<Option<String>>>,
@@ -101,24 +138,44 @@ pub struct RecommendationService {
     cloud_cancel: Arc<Mutex<watch::Sender<bool>>>,
     portrait_generation: Arc<AtomicU64>,
     portrait_request: Arc<tokio::sync::Mutex<()>>,
+    portrait_cancel: Arc<Mutex<watch::Sender<bool>>>,
+    models_flight: Arc<SingleFlightSlot<String, Vec<String>>>,
+    provider_test_flight: Arc<SingleFlightSlot<String, LlmProviderTestResult>>,
+    context_search_flight: Arc<SingleFlightSlot<(String, usize), Vec<llm::ContextSongSuggestion>>>,
 }
 
 impl RecommendationService {
     /// Cheap constructor: stores handles only, never touches the database, so
     /// it is safe to call on the Tauri setup thread.
     pub fn new_deferred(app: tauri::AppHandle, client: reqwest::Client) -> Self {
+        Self::new_with_runtime(AppRuntime::Wry(app), client)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_deferred_mock(
+        app: tauri::AppHandle<tauri::test::MockRuntime>,
+        client: reqwest::Client,
+    ) -> Self {
+        Self::new_with_runtime(AppRuntime::Mock(app), client)
+    }
+
+    fn new_with_runtime(app: AppRuntime, client: reqwest::Client) -> Self {
         Self {
             app,
             client: client.clone(),
             provider: OpenAiCompatibleProvider::new(client),
             db: Arc::new(OnceLock::new()),
             init_started: Arc::new(AtomicBool::new(false)),
+            maintenance_lock: Arc::new(Mutex::new(())),
+            clearing: Arc::new(AtomicBool::new(false)),
             last_llm_error: Arc::new(Mutex::new(None)),
             last_recommendation_error: Arc::new(Mutex::new(None)),
+            initial_sync_error: Arc::new(Mutex::new(None)),
             recommendation_jobs: Arc::new(Mutex::new(HashMap::new())),
             dynamic_refresh_pending: Arc::new(AtomicBool::new(false)),
             last_dynamic_refresh_at: Arc::new(AtomicI64::new(0)),
             last_cloud_refresh_at: Arc::new(AtomicI64::new(0)),
+            last_preference_changed_at: Arc::new(AtomicI64::new(0)),
             cloud_refresh_requested: Arc::new(AtomicBool::new(false)),
             initial_library_synced: Arc::new(AtomicBool::new(false)),
             current_job_id: Arc::new(Mutex::new(None)),
@@ -127,6 +184,10 @@ impl RecommendationService {
             cloud_cancel: Arc::new(Mutex::new(watch::channel(false).0)),
             portrait_generation: Arc::new(AtomicU64::new(0)),
             portrait_request: Arc::new(tokio::sync::Mutex::new(())),
+            portrait_cancel: Arc::new(Mutex::new(watch::channel(false).0)),
+            models_flight: Arc::new(SingleFlightSlot::default()),
+            provider_test_flight: Arc::new(SingleFlightSlot::default()),
+            context_search_flight: Arc::new(SingleFlightSlot::default()),
         }
     }
 
@@ -157,8 +218,8 @@ impl RecommendationService {
             if service.db.set(handle).is_err() {
                 return;
             }
-            service.schedule_maintenance();
             service.run_pending_rebuilds_in_background().await;
+            service.schedule_maintenance();
             let warmup = (*service).clone();
             match tauri::async_runtime::spawn_blocking(move || {
                 warmup.start_startup_recommendation_job()
@@ -173,15 +234,16 @@ impl RecommendationService {
         });
     }
 
-    /// 迁移标记的画像/共现重建：初始化完成后在独立连接上执行，
-    /// 不占用全局连接锁，也不阻塞服务就绪。
+    /// 迁移标记的画像/共现重建：与定期维护、手动重建串行执行，不占用全局连接锁。
     async fn run_pending_rebuilds_in_background(&self) {
         let Some(handle) = self.db.get() else {
             return;
         };
         let path = handle.path.clone();
         let conn = Arc::clone(&handle.conn);
+        let maintenance_lock = Arc::clone(&self.maintenance_lock);
         let result = tauri::async_runtime::spawn_blocking(move || {
+            let _maintenance_guard = maintenance_lock.lock();
             if path.as_os_str().is_empty() {
                 return migration::run_pending_rebuilds(&conn.lock());
             }
@@ -210,8 +272,13 @@ impl RecommendationService {
         Ok(Arc::clone(&self.db_handle()?.conn))
     }
 
-    pub(super) fn app_handle(&self) -> &tauri::AppHandle {
+    pub(super) fn app_handle(&self) -> &AppRuntime {
         &self.app
+    }
+
+    pub(super) fn cancel_inflight_llm_commands(&self) {
+        let _ = self.portrait_cancel.lock().send(true);
+        self.context_search_flight.cancel_current();
     }
 
     pub fn log_event(&self, event: RecommendationEvent) -> CommandResult<()> {
@@ -220,25 +287,21 @@ impl RecommendationService {
         let weight = events::event_weight(&event.event_type);
         {
             let mut conn = conn.lock();
-            let tx = conn.transaction().map_err(|error| {
-                CommandError::database(format!("开启推荐事件事务失败: {}", error))
-            })?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| CommandError::from_sqlite("开启推荐事件事务失败", error))?;
             let inserted = events::insert_event(&tx, &event)
-                .map_err(|error| CommandError::database(format!("写入推荐事件失败: {}", error)))?;
+                .map_err(|error| CommandError::from_sqlite("写入推荐事件失败", error))?;
             if let Some(song) = &event.song {
                 profile::update_profile_for_song(&tx, song, weight, event.quality.as_deref())
-                    .map_err(|error| {
-                        CommandError::database(format!("更新推荐画像失败: {}", error))
-                    })?;
+                    .map_err(|error| CommandError::from_sqlite("更新推荐画像失败", error))?;
             }
             if event_type == "play_start" {
-                events::update_session_cooccurrence_for_event(&tx, &inserted).map_err(|error| {
-                    CommandError::database(format!("更新播放共现失败: {}", error))
-                })?;
+                events::update_session_cooccurrence_for_event(&tx, &inserted)
+                    .map_err(|error| CommandError::from_sqlite("更新播放共现失败", error))?;
             }
-            tx.commit().map_err(|error| {
-                CommandError::database(format!("提交推荐事件事务失败: {}", error))
-            })?;
+            tx.commit()
+                .map_err(|error| CommandError::from_sqlite("提交推荐事件事务失败", error))?;
         }
         self.handle_event_signal(&event_type, weight);
         Ok(())
@@ -263,7 +326,7 @@ impl RecommendationService {
         }
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(super) fn cancel_inflight_cloud_job(&self) {
         let _ = self.cloud_cancel.lock().send(true);
     }
@@ -292,8 +355,8 @@ pub(super) fn should_refresh_for_weak_signals(
         || elapsed_since_refresh_ms >= DYNAMIC_REFRESH_MIN_INTERVAL_MS
 }
 
-fn open_database_with_fallback(app: &tauri::AppHandle) -> Option<db::RecommendationDatabase> {
-    match db::open_database(app) {
+fn open_database_with_fallback(app: &AppRuntime) -> Option<db::RecommendationDatabase> {
+    match app.open_database() {
         Ok(database) => Some(database),
         Err(error) => {
             log::error!("推荐数据库不可用，使用内存降级模式: {}", error);
@@ -322,7 +385,9 @@ use jobs::{invalidate_recommendation_state, is_current_generation};
 #[cfg(test)]
 use library::{apply_library_delta, rebuild_cooccurrence_index, sync_library_snapshot};
 #[cfg(test)]
+use maintenance::run_recommendation_maintenance_at;
+#[cfg(test)]
 use storage::{
     clear_recommendation_storage, load_latest_cloud_recommendation_job,
-    run_recommendation_maintenance_at, save_cloud_recommendation_result,
+    save_cloud_recommendation_result,
 };

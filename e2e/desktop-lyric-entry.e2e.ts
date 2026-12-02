@@ -21,7 +21,7 @@ test('lyric resize frame appears during interaction and disappears after leaving
   await expect(page.getByText('TuneFree Desktop', { exact: true })).toHaveCSS('font-size', '32px');
   await lyrics.hover();
   await expect.poll(frameOpacity).toBe('1');
-  expect(await lyrics.evaluate(element => getComputedStyle(element, '::before').borderColor)).toBe('rgba(248, 250, 252, 0.65)');
+  expect(await lyrics.evaluate(element => getComputedStyle(element, '::before').borderColor)).toBe('rgba(244, 244, 245, 0.65)');
   await expect(page.locator('.desktop-lyric-resize-s')).toHaveCSS('height', '16px');
   await page.getByRole('button', { name: '字号放大', exact: true }).click();
   await expect(page.getByText('TuneFree Desktop', { exact: true })).toHaveCSS('font-size', '34px');

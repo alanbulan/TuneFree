@@ -39,6 +39,14 @@ fn legacy_model_settings_gain_credential_columns_without_losing_saved_values() {
             0
         )
     );
+    let origin: String = conn
+        .query_row(
+            "SELECT api_key_origin FROM llm_config WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(origin, "http://127.0.0.1:1");
     assert!(!column_exists(&conn, "llm_config", "not_a_column").unwrap());
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM llm_config", [], |row| row
@@ -80,6 +88,7 @@ fn unreadable_migration_metadata_is_reported_and_never_treated_as_applied() {
     assert!(run_llm_timeout_migration_v5(&conn).is_err());
     assert!(mark_rebuild_pending(&conn, PENDING_REBUILD_PROFILE).is_err());
     assert!(run_pending_rebuilds(&conn).is_err());
+    assert!(api_key_origin::run_api_key_origin_migration_v7(&conn).is_err());
 }
 
 #[test]

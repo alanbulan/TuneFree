@@ -73,7 +73,11 @@ for (const theme of ['light', 'dark'] as const) {
     await recommendationFixture(page, theme); await page.goto('/');
     await expect(page.getByRole('button', { name: /^Bloub 音乐伙伴，正在为你挑选音乐/ })).toBeVisible();
     const navigate = (name: string) => page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name, exact: true }).click();
-    await navigate('设置');
+    const openRecommendationSettings = async () => {
+      await navigate('设置');
+      await page.getByRole('tab', { name: '推荐与 AI', exact: true }).click();
+    };
+    await openRecommendationSettings();
     const advanced = page.getByRole('button', { name: '高级参数', exact: true });
     await advanced.click();
     const fields = page.getByRole('region', { name: '高级参数' }).getByRole('spinbutton');
@@ -111,7 +115,7 @@ for (const theme of ['light', 'dark'] as const) {
         items: [fixture.item('local', '本地推荐歌曲')] });
     });
     await expect(page.getByRole('button', { name: '立即播放 本地推荐歌曲' })).toBeVisible();
-    await navigate('设置');
+    await openRecommendationSettings();
     await page.mouse.move(720, 110); await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath(`recommendation-status-${theme}.png`), animations: 'disabled' });
     await page.getByRole('button', { name: '推荐数据管理' }).click();
@@ -120,7 +124,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(card.getByText('暂无推荐', { exact: true })).toBeVisible();
     await navigate('首页'); await page.getByRole('button', { name: '为你推荐', exact: true }).click();
     await expect(page.getByRole('button', { name: '立即播放 本地推荐歌曲' })).toHaveCount(0);
-    await navigate('设置');
+    await openRecommendationSettings();
     await page.getByRole('checkbox', { name: '根据播放与收藏发现好音乐' }).uncheck();
     await expect(page.getByRole('checkbox', { name: '使用已配置的模型发现和精选音乐' })).toBeDisabled();
     await page.locator('.settings-core-card').filter({ has: page.getByRole('heading', { name: '音乐推荐', exact: true }) })

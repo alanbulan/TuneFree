@@ -76,26 +76,20 @@ for (const scenario of longPlaylistCases) {
 
     await outer.evaluate((element) => { element.scrollTop = 0; });
     await expectReachable(back, '.workspace');
-    expect(await navigation.evaluate((element) => element.getBoundingClientRect().top
-      - document.querySelector('.library-page-header')!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0);
+    expect(await navigation.evaluate((element) => document.querySelector('.playlist-detail-header')!.getBoundingClientRect().top
+      - element.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0);
+
+    // Outer workspace container must not spawn a nested scrollbar; only the song list scrolls.
+    await expect.poll(() => outer.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
 
     for (const fraction of [0.5, 1]) {
-      // Exercise both scrolling layers: the virtual list and the workspace.
       await songs.evaluate((element, amount) => {
         element.scrollTop = (element.scrollHeight - element.clientHeight) * amount;
       }, fraction);
-      await outer.evaluate((element, amount) => {
-        element.scrollTop = (element.scrollHeight - element.clientHeight) * amount;
-      }, fraction);
       await expect.poll(() => songs.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-      await expect.poll(() => outer.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      await expect.poll(() => outer.evaluate((element) => element.scrollTop)).toBe(0);
       await expectReachable(back, '.workspace');
     }
-
-    // No strip of scrolled song rows should remain above the pinned navigation.
-    await expect.poll(() => navigation.evaluate((element) => Math.abs(
-      element.getBoundingClientRect().top - document.querySelector('.workspace')!.getBoundingClientRect().top,
-    ))).toBeLessThanOrEqual(1);
 
     if (scenario.width === 900 && !scenario.collapsed) {
       const screenshot = testInfo.outputPath('long-playlist-scrolled.png');
@@ -120,7 +114,6 @@ for (const scenario of longPlaylistCases) {
     await expect.poll(() => page.evaluate(() => localStorage.getItem('tunefree_play_mode'))).toBe('"loop"');
     await expectReachable(page.locator('.transport').getByRole('button', { name: '打开全屏播放器' }), '.transport');
 
-    await expect.poll(() => outer.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     await clickAtCurrentPosition(page, back, '.workspace');
     await expect(page.getByRole('button', { name: new RegExp(`${playlistName}.*249 首.*打开`) })).toBeVisible();
     await expect(back).toHaveCount(0);

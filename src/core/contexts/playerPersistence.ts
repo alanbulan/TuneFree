@@ -39,15 +39,15 @@ const readRawItem = (key: string): string | null => {
   }
 };
 
-const persistJson = (key: string, value: unknown): void => {
+const persistJson = (key: string, value: unknown): boolean => {
   let payload = "";
   try {
     payload = JSON.stringify(value);
   } catch (error) {
     console.warn(`序列化本地数据失败: ${key}`, error);
-    return;
+    return false;
   }
-  setStoredValue(key, payload);
+  return setStoredValue(key, payload);
 };
 
 export const loadStoredQueue = (): Song[] =>
@@ -68,24 +68,21 @@ export const loadStoredAudioQuality = (): AudioQuality =>
     PLAYER_STORAGE_KEYS.quality, DEFAULT_AUDIO_QUALITY, normalizeAudioQuality,
   );
 
-export const persistQueue = (queue: Song[]): void => {
+export const persistQueue = (queue: Song[]): boolean =>
   persistJson(PLAYER_STORAGE_KEYS.queue, queue.map(stripRuntimeSongFields));
-};
 
-export const persistCurrentSong = (song: Song | null): void => {
+export const persistCurrentSong = (song: Song | null): boolean => {
   if (!song) {
     removeStoredValue(PLAYER_STORAGE_KEYS.currentSong);
-    return;
+    return true;
   }
-  persistJson(PLAYER_STORAGE_KEYS.currentSong, stripRuntimeSongFields(song));
+  return persistJson(PLAYER_STORAGE_KEYS.currentSong, stripRuntimeSongFields(song));
 };
 
-export const persistPlayMode = (mode: PlayMode): void => {
+export const persistPlayMode = (mode: PlayMode): boolean =>
   persistJson(PLAYER_STORAGE_KEYS.playMode, normalizePlayMode(mode) || DEFAULT_PLAY_MODE);
-};
 
-export const persistAudioQuality = (quality: AudioQuality): void => {
+export const persistAudioQuality = (quality: AudioQuality): boolean =>
   persistJson(
     PLAYER_STORAGE_KEYS.quality, normalizeAudioQuality(quality) || DEFAULT_AUDIO_QUALITY,
   );
-};

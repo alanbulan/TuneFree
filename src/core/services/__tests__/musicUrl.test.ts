@@ -56,6 +56,8 @@ describe('音乐资源地址', () => {
     expect(normalizeMusicUrl('http://asset.localhost/C%3A/music/cover.jpg')).toBe('http://asset.localhost/C%3A/music/cover.jpg');
     expect(normalizeMusicUrl('asset://localhost/cover.jpg')).toBe('asset://localhost/cover.jpg');
     expect(stableMusicUrl('http://127.0.0.1:51001/api/temporary?token=old')).toBe('');
+    expect(normalizeMusicUrl('http://127.0.0.2:3002/api/secret')).toBe('');
+    expect(normalizeMusicUrl('http://0.0.0.0:3002/api/secret')).toBe('');
   });
 
   it('持久化保留已知录音时长，非法时长丢弃不用于外部歌词匹配', () => {

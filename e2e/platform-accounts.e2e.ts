@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { routePlayableAudio } from './playableAudio';
 
 async function nativeFixture(page: Page, theme: 'light' | 'dark', seeded = false) {
   await page.addInitScript(({ theme, seeded }) => {
@@ -41,14 +42,7 @@ async function nativeFixture(page: Page, theme: 'light' | 'dark', seeded = false
     contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="32" fill="#ff3151"/><circle cx="32" cy="25" r="12" fill="white"/><path d="M12 57a20 20 0 0 1 40 0" fill="white"/></svg>',
   }));
   await page.route('http://127.0.0.1:43210/**', (route) => route.fulfill({ json: { hosts: [] } }));
-  // A deterministic playable WAV proves preview → resolver → media → origin UI.
-  const bytes = 120 * 16000;
-  const wav = Buffer.alloc(44 + bytes);
-  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
-  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
-  wav.write('data', 36); wav.writeUInt32LE(bytes, 40);
-  await page.route('https://account-audio.test/**', (route) => route.fulfill({ body: wav, contentType: 'audio/wav', headers: { 'access-control-allow-origin': '*' } }));
+  await routePlayableAudio(page, 'https://account-audio.test/**');
 }
 
 for (const theme of ['light', 'dark'] as const) {
@@ -118,6 +112,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(dialog.locator('.song-table .table-head')).toBeVisible();
     await dialog.getByLabel('平台歌曲 1 - 测试歌手', { exact: true }).click();
     await expect(page.getByLabel('播放来源：网易云音乐账号 · 128K')).toHaveCount(1);
+    await expect(page.locator('.mini-player .quality-button.active')).toHaveText('128K');
     await dialog.getByRole('button', { name: '暂停播放' }).click();
     await expect(dialog.getByRole('button', { name: '继续播放' })).toBeVisible();
     await dialog.getByRole('button', { name: '继续播放' }).click();

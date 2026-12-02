@@ -14,6 +14,8 @@ import type { ShuffleOrder } from "../contexts/playerQueue";
 import type { AudioHandlers, ParsedSongCacheEntry, PlaybackOrigin, PlayerNotice, PlayerRefs } from "./types";
 import type { RecoveryStage } from "./playbackRecovery";
 
+const QUEUE_PERSIST_DEBOUNCE_MS = 500;
+
 const createPlayerRefs = (
   currentSong: Song | null,
   queue: Song[],
@@ -36,6 +38,7 @@ const createPlayerRefs = (
     currentSong: ref(currentSong), queue: ref(queue),
     shuffleOrder: ref<ShuffleOrder | null>(null), playMode: ref(playMode),
     audioQuality: ref(audioQuality), activeQuality: ref<AudioQuality>(audioQuality),
+    activeRequestQuality: ref<AudioQuality>(audioQuality), mediaOrigin: ref<PlaybackOrigin | null>(null),
     progressFrame: ref<number | null>(null), lastProgressTime: ref(0),
     play30LoggedKey: ref<string | null>(null), completeLoggedKey: ref<string | null>(null),
     lyricRefreshKey: ref<string | null>(null), lyricBindings: ref(new Map()),
@@ -103,7 +106,37 @@ export const usePlayerRuntime = () => {
     setUnplayableSongKeys(next);
   }, []);
 
-  useEffect(() => { persistQueue(queue); }, [queue]);
+  // 大队列每次变动都全量 JSON 序列化会卡顿，防抖 500ms 并在 pagehide/卸载时立刻落盘。
+  const queuePersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPersistedQueueRef = useRef<Song[]>(queue);
+
+  const flushQueuePersist = useCallback(() => {
+    if (queuePersistTimerRef.current !== null) {
+      clearTimeout(queuePersistTimerRef.current);
+      queuePersistTimerRef.current = null;
+    }
+    if (queueRef.current === lastPersistedQueueRef.current) return;
+    if (persistQueue(queueRef.current)) {
+      lastPersistedQueueRef.current = queueRef.current;
+    }
+  }, [queueRef]);
+
+  useEffect(() => {
+    if (queue === lastPersistedQueueRef.current) return;
+    if (queuePersistTimerRef.current !== null) {
+      clearTimeout(queuePersistTimerRef.current);
+    }
+    queuePersistTimerRef.current = setTimeout(flushQueuePersist, QUEUE_PERSIST_DEBOUNCE_MS);
+  }, [queue, flushQueuePersist]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flushQueuePersist);
+    return () => {
+      window.removeEventListener("pagehide", flushQueuePersist);
+      flushQueuePersist();
+    };
+  }, [flushQueuePersist]);
+
   useEffect(() => { persistCurrentSong(currentSong); }, [currentSong]);
   useEffect(() => {
     persistPlayMode(playMode);

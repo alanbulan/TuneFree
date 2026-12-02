@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "1.1.49"
+version = "1.1.50"
 description = "TuneFree Desktop - Modern desktop music player"
 authors = ["AlanBulan"]
 license = "MIT"
@@ -74,3 +74,8 @@ core-foundation = "0.10.1"
 
 [dev-dependencies]
 tauri = { version = "2.13.0", features = ["test"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

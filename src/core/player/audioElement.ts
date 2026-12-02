@@ -94,7 +94,7 @@ const handleAudioFailure = (
   }
   recovery.runRecovery({
     song,
-    quality: refs.activeQuality.current,
+    quality: refs.activeRequestQuality.current,
     trigger: "mediaError",
     canRetryWithoutCors: isSourceError && !refs.forceNoCorsPlayback.current,
     onGiveUp: giveUp,

@@ -15,7 +15,8 @@ import {
   type IpcError,
   type UnlistenFn,
 } from '../../core/ipc';
-import { getSongUrl, triggerDownload } from '../../core/services/api';
+import { getSongPlaybackUrl, triggerDownload } from '../../core/services/api';
+import { readReportedQuality } from '../../core/services/playbackQuality';
 import { verifySourceMedia } from '../../core/services/sources/playbackVerification';
 import { notifyOfflineChanged } from '../../core/services/offlineDownloads';
 import { stripRuntimeSongFields } from '../../core/services/songStorage';
@@ -185,18 +186,20 @@ export function DownloadProvider({ children }: PropsWithChildren) {
       setDownloadProgress(0);
       setIsCancelling(false);
       try {
-        const url = await getSongUrl(song.id, song.source, quality, song, { verifyMedia: verifySourceMedia });
+        const stream = await getSongPlaybackUrl(song.id, song.source, quality, song, { verifyMedia: verifySourceMedia });
         if (!canContinueDownloadTask(
           taskId,
           activeTaskIdRef.current,
           cancellationRequestedRef.current,
         )) return;
-        if (!url) {
+        if (!stream) {
           showToast('无法获取下载地址', 'error');
           return;
         }
 
-        const meta = getDownloadMeta(quality);
+        const { url } = stream;
+        const storedQuality = readReportedQuality(stream) ?? quality;
+        const meta = getDownloadMeta(storedQuality);
         const filename = `${song.artist} - ${song.name}.${meta.ext}`;
 
         if (!isTauri()) {
@@ -210,10 +213,10 @@ export function DownloadProvider({ children }: PropsWithChildren) {
           url,
           filename,
           taskId,
-          metadata: { song: { ...stripRuntimeSongFields(song), lrc: song.lrc, lyricBundle: song.lyricBundle }, quality },
+          metadata: { song: { ...stripRuntimeSongFields(song), lrc: song.lrc, lyricBundle: song.lyricBundle }, quality: storedQuality },
         });
         notifyOfflineChanged();
-        void logRecommendationEvent({ eventType: 'download', song, quality, context: 'download' }).catch(() => {});
+        void logRecommendationEvent({ eventType: 'download', song, quality: storedQuality, context: 'download' }).catch(() => {});
         showToast('下载成功，已保存至本地下载目录', 'success');
       } catch (err: unknown) {
         reportDownloadFailure(err);

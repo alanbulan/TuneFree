@@ -4,6 +4,7 @@ import {
   PlayerAnalyserContext,
   PlayerNoticeContext,
   PlayerNowPlayingContext,
+  PlayerPlayModeContext,
   PlayerProgressContext,
   PlayerQueueStateContext,
   PlayerSettingsContext,
@@ -15,6 +16,7 @@ export {
   usePlayerActions,
   usePlayerNowPlaying,
   usePlayerQueueState,
+  usePlayerPlayMode,
   usePlayerSettings,
   usePlayerAnalyser,
   usePlayerProgress,
@@ -27,15 +29,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     <PlayerActionsContext.Provider value={controller.actionsValue}>
       <PlayerNowPlayingContext.Provider value={controller.nowPlayingValue}>
         <PlayerQueueStateContext.Provider value={controller.queueStateValue}>
-          <PlayerSettingsContext.Provider value={controller.settingsValue}>
-            <PlayerAnalyserContext.Provider value={controller.analyserValue}>
-              <PlayerProgressContext.Provider value={controller.progressValue}>
-                <PlayerNoticeContext.Provider value={controller.noticeValue}>
-                  {children}
-                </PlayerNoticeContext.Provider>
-              </PlayerProgressContext.Provider>
-            </PlayerAnalyserContext.Provider>
-          </PlayerSettingsContext.Provider>
+          <PlayerPlayModeContext.Provider value={controller.playModeValue}>
+            <PlayerSettingsContext.Provider value={controller.settingsValue}>
+              <PlayerAnalyserContext.Provider value={controller.analyserValue}>
+                <PlayerProgressContext.Provider value={controller.progressValue}>
+                  <PlayerNoticeContext.Provider value={controller.noticeValue}>
+                    {children}
+                  </PlayerNoticeContext.Provider>
+                </PlayerProgressContext.Provider>
+              </PlayerAnalyserContext.Provider>
+            </PlayerSettingsContext.Provider>
+          </PlayerPlayModeContext.Provider>
         </PlayerQueueStateContext.Provider>
       </PlayerNowPlayingContext.Provider>
     </PlayerActionsContext.Provider>

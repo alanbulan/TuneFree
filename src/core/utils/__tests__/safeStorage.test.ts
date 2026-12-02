@@ -1,23 +1,63 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { backupCorruptStorage, safeGetItem, safeGetJson, safeRemoveItem, safeSetItem, safeSetJson } from '../safeStorage';
+import {
+  STORAGE_FULL_MESSAGE,
+  backupCorruptStorage,
+  resetStorageWriteFailureNotice,
+  safeGetItem,
+  safeGetJson,
+  safeRemoveItem,
+  safeSetItem,
+  safeSetJson,
+  subscribeStorageWriteFailure,
+} from '../safeStorage';
 import { readCachedDownloadDir, writeCachedDownloadDir } from '../../../desktop/utils/downloadDirCache';
 
-beforeEach(() => { localStorage.clear(); });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+beforeEach(() => { localStorage.clear(); resetStorageWriteFailureNotice(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetStorageWriteFailureNotice(); });
 
 describe('安全存储', () => {
-  it('文本与 JSON 往返，校验失败和损坏输入可备份，不覆盖原值', () => {
+  it('文本与 JSON 往返，损坏输入备份后移除原键避免重复备份', () => {
     expect(safeGetItem('missing', 'fallback')).toBe('fallback');
     expect(safeSetItem('text', 'hello')).toBe(true); expect(safeGetItem('text')).toBe('hello');
     expect(safeSetJson('json', { value: 2 })).toBe(true); expect(safeGetJson('json', {})).toEqual({ value: 2 });
     expect(safeGetJson('json', 0, (value) => typeof value === 'object' ? 2 : null)).toBe(2);
     expect(safeGetJson('json', 'fallback', () => null)).toBe('fallback');
     expect(safeGetJson('missing', [])).toEqual([]);
-    safeSetItem('broken', '{'); vi.spyOn(Date, 'now').mockReturnValue(123);
+    safeSetItem('broken', '{'); const now = vi.spyOn(Date, 'now').mockReturnValue(123);
     expect(safeGetJson('broken', null, undefined, { backupCorrupt: true })).toBeNull();
-    expect(safeGetItem('broken_corrupt_123')).toBe('{'); expect(safeGetItem('broken')).toBe('{');
+    expect(safeGetItem('broken_corrupt_123')).toBe('{'); expect(safeGetItem('broken')).toBeNull();
+    // 再次读取同一键不会再次生成损坏备份。
+    now.mockReturnValue(456);
+    expect(safeGetJson('broken', null, undefined, { backupCorrupt: true })).toBeNull();
+    expect(safeGetItem('broken_corrupt_456')).toBeNull();
     expect(safeRemoveItem('text')).toBe(true); expect(safeGetItem('text')).toBeNull();
-    backupCorruptStorage('manual', 'bad'); expect(safeGetItem('manual_corrupt_123')).toBe('bad');
+    safeSetItem('manual', 'bad');
+    backupCorruptStorage('manual', 'bad');
+    expect(safeGetItem('manual_corrupt_456')).toBe('bad');
+    expect(safeGetItem('manual')).toBeNull();
+  });
+
+  it('备份写入失败时保留原键，写入失败通知同一会话内只触发一次', () => {
+    const removeItem = vi.fn();
+    const failingBackupStorage = {
+      getItem: () => '{',
+      setItem: () => { throw new DOMException('quota', 'QuotaExceededError'); },
+      removeItem,
+    };
+    backupCorruptStorage('broken', '{', failingBackupStorage);
+    expect(removeItem).not.toHaveBeenCalled();
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeStorageWriteFailure(listener);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(safeSetItem('a', '1', failingBackupStorage)).toBe(false);
+    expect(safeSetItem('b', '2', failingBackupStorage)).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(STORAGE_FULL_MESSAGE);
+    resetStorageWriteFailureNotice();
+    unsubscribe();
+    expect(safeSetItem('c', '3', failingBackupStorage)).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('明确的存储读写失败和循环 JSON 返回失败，不产生未处理异常', () => {

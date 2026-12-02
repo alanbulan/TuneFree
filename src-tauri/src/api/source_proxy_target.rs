@@ -71,6 +71,30 @@ pub(crate) fn is_public_target(url: &Url) -> bool {
     }
 }
 
+/// 校验源代理的每一跳重定向：目标必须为公网地址，且任何已走 HTTPS 的请求链路不得降级回明文 HTTP。
+pub(crate) fn is_allowed_source_redirect(previous: &[Url], next: &Url) -> Result<(), &'static str> {
+    if !is_public_target(next) {
+        return Err("source proxy redirect target is not public");
+    }
+    if previous.iter().any(|url| url.scheme() == "https") && next.scheme() != "https" {
+        return Err("source proxy redirect downgraded from https");
+    }
+    Ok(())
+}
+
+/// 自定义音源代理重定向策略：最多 5 跳、每跳复检公网性并禁止 HTTPS -> HTTP 降级。
+pub(crate) fn source_proxy_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if let Err(reason) = is_allowed_source_redirect(attempt.previous(), attempt.url()) {
+            return attempt.error(reason);
+        }
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many source proxy redirects");
+        }
+        attempt.follow()
+    })
+}
+
 fn public_addresses(addresses: Vec<SocketAddr>) -> std::io::Result<Addrs> {
     if addresses.is_empty()
         || addresses
@@ -268,5 +292,30 @@ mod tests {
             .resolve("localhost".parse().unwrap())
             .await
             .is_err());
+    }
+
+    #[test]
+    fn source_redirect_policy_blocks_https_downgrade_and_non_public_hops() {
+        let https_start = Url::parse("https://cdn.example.com/source.js").unwrap();
+        let https_next = Url::parse("https://mirror.example.com/source.js").unwrap();
+        let http_next = Url::parse("http://mirror.example.com/source.js").unwrap();
+        let http_start = Url::parse("http://api.example.com/v1").unwrap();
+        let private_https = Url::parse("https://127.0.0.1/source.js").unwrap();
+
+        assert!(
+            is_allowed_source_redirect(std::slice::from_ref(&https_start), &https_next).is_ok()
+        );
+        assert!(
+            is_allowed_source_redirect(std::slice::from_ref(&https_start), &http_next).is_err()
+        );
+        assert!(
+            is_allowed_source_redirect(&[http_start.clone(), https_next.clone()], &http_next)
+                .is_err()
+        );
+        assert!(
+            is_allowed_source_redirect(std::slice::from_ref(&https_start), &private_https).is_err()
+        );
+        assert!(is_allowed_source_redirect(std::slice::from_ref(&http_start), &http_next).is_ok());
+        assert!(is_allowed_source_redirect(std::slice::from_ref(&http_start), &https_next).is_ok());
     }
 }

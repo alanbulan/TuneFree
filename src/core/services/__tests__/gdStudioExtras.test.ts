@@ -67,5 +67,15 @@ describe('gdStudioExtras', () => {
       expect(result.resolvedSource).toBeUndefined();
       expect(result.resolvedId).toBeUndefined();
     });
+
+    it('autosource 响应包含试听标记时直接拒绝，让上层继续跨平台找完整录音', async () => {
+      mocks.fetchData.mockResolvedValueOnce({ url: 'https://a.test/sample.mp3', isTrial: true });
+      await expect(resolveAutosource({ name: '晴天', artist: '周杰伦', album: '', source: 'embeat' }))
+        .rejects.toThrow('试听');
+
+      mocks.fetchData.mockResolvedValueOnce({ url: 'https://a.test/sample.mp3', is_trial: 1 });
+      await expect(resolveAutosource({ name: '晴天', artist: '周杰伦', album: '', source: 'embeat' }))
+        .rejects.toThrow('试听');
+    });
   });
 });

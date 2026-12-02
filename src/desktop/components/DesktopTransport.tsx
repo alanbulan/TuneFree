@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CloseIcon,
   DownloadIcon,
@@ -16,12 +16,11 @@ import { useLibrary } from '../../core/contexts/LibraryContext';
 import {
   usePlayerActions,
   usePlayerNowPlaying,
-  usePlayerQueueState,
+  usePlayerPlayMode,
   usePlayerSettings,
 } from '../../core/contexts/PlayerContext';
 import { Radio } from 'lucide-react';
 import AudioVisualizer from '../../core/components/AudioVisualizer';
-import type { AudioQuality } from '../../core/types';
 import CoverArt from './CoverArt';
 import { useToast } from './ToastHost';
 import ConnectedProgressSlider from './ConnectedProgressSlider';
@@ -36,6 +35,7 @@ import {
   saveRecommendationFeedback,
 } from '../../core/services/recommendation';
 import { DesktopLyricToggle, TransportMiniLyric } from './DesktopTransportWidgets';
+import { extractCoverPalette, getCachedCoverPalette } from '../utils/coverPalette';
 
 interface DesktopTransportProps {
   onExpand: () => void;
@@ -44,8 +44,8 @@ interface DesktopTransportProps {
 }
 
 export default function DesktopTransport({ onExpand, suspended = false }: DesktopTransportProps) {
-  const { currentSong, isPlaying, isLoading } = usePlayerNowPlaying();
-  const { playMode } = usePlayerQueueState();
+  const { currentSong, isPlaying, isLoading, playbackOrigin } = usePlayerNowPlaying();
+  const { playMode } = usePlayerPlayMode();
   const { audioQuality } = usePlayerSettings();
   const { toggleFavorite, isFavorite } = useLibrary();
   const { togglePlay, playNext, playPrev, togglePlayMode, setAudioQuality, playQueue } = usePlayerActions();
@@ -53,6 +53,15 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
   const { isDownloading, isCancelling, downloadProgress, handleDownload, cancelDownload } = useSongDownload();
 
   const [loadingSimilar, setLoadingSimilar] = useState(false);
+
+  // 切歌时预先提取并缓存 32×32 缩略图与氛围色，点开全屏播放器时首帧即可同步命中。
+  useEffect(() => {
+    const pic = currentSong?.pic?.trim();
+    if (!pic || getCachedCoverPalette(pic) !== undefined) return;
+    const controller = new AbortController();
+    void extractCoverPalette(pic, controller.signal);
+    return () => controller.abort();
+  }, [currentSong?.pic]);
 
   const handleStartSimilarFlow = async () => {
     if (!currentSong || loadingSimilar) return;
@@ -102,6 +111,7 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
       <div className="transport-wave-bg mini-wave-bg" aria-hidden="true">
         <AudioVisualizer isPlaying={isPlaying} suspended={suspended} />
       </div>
+      <ConnectedProgressSlider variant="edge" />
 
       <button
         type="button"
@@ -114,6 +124,7 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
           alt={currentSong?.name || 'TuneFree'}
           className={`transport-cover spinning-cover ${isPlaying ? 'is-rotating' : ''}`}
           iconSize={20}
+          eager
         />
         <span className="transport-info">
           <span className="transport-title">{currentSong?.name || '选择一首音乐开始'}</span>
@@ -125,7 +136,7 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
       <div className="transport-center">
         <TransportMiniLyric onExpand={onExpand} />
         <div className="transport-controls">
-          <button type="button" className="control-button" aria-label="上一首" onClick={() => playPrev()}>
+          <button type="button" className="control-button" aria-label="上一首" disabled={!currentSong && !isPlaying} onClick={() => playPrev()}>
             <PrevIcon size={19} />
           </button>
           <button
@@ -137,11 +148,10 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
           >
             {isLoading ? <span>…</span> : isPlaying ? <PauseIcon size={23} /> : <PlayIcon size={23} />}
           </button>
-          <button type="button" className="control-button" aria-label="下一首" onClick={() => playNext(true)}>
+          <button type="button" className="control-button" aria-label="下一首" disabled={!currentSong && !isPlaying} onClick={() => playNext(true)}>
             <NextIcon size={19} />
           </button>
         </div>
-        <ConnectedProgressSlider />
       </div>
 
       <div className="transport-tools">
@@ -194,7 +204,7 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
         <button type="button" className="icon-button" aria-label="切换播放模式" onClick={togglePlayMode}>
           {modeIcon}
         </button>
-        <QualitySelector audioQuality={audioQuality} onQualityChange={(q: AudioQuality) => setAudioQuality(q)} />
+        <QualitySelector audioQuality={playbackOrigin?.quality ?? audioQuality} onQualityChange={setAudioQuality} />
         <DesktopLyricToggle />
       </div>
     </div>

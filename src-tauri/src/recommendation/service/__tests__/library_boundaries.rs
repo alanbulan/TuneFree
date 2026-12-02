@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::error::ErrorCode;
 use serde_json::json;
 
 fn database() -> Connection {
@@ -52,9 +53,9 @@ fn invalid_delta_memberships_are_rejected_before_mutating_the_library() {
                 },
                 removed_memberships: if is_removal { vec![member] } else { vec![] },
             };
-            assert!(apply_library_delta(&mut conn, &delta)
-                .unwrap_err()
-                .contains("成员参数无效"));
+            let error = apply_library_delta(&mut conn, &delta).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+            assert!(error.message.contains("成员参数无效"));
             assert_eq!(track_count(&conn), 0);
         }
     }
@@ -72,9 +73,9 @@ fn a_membership_cannot_reference_a_song_missing_from_both_the_database_and_delta
         }],
         removed_memberships: vec![],
     };
-    assert!(apply_library_delta(&mut conn, &delta)
-        .unwrap_err()
-        .contains("缺少歌曲信息"));
+    let error = apply_library_delta(&mut conn, &delta).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("缺少歌曲信息"));
     assert_eq!(track_count(&conn), 0);
 }
 
@@ -98,11 +99,17 @@ fn rejected_queue_or_current_song_rolls_back_the_rest_of_a_library_snapshot() {
             ..empty_snapshot()
         };
         let error = sync_library_snapshot(&mut conn, &snapshot).unwrap_err();
-        assert!(error.contains(if current {
+        assert_eq!(error.code, ErrorCode::Database);
+        assert!(error.message.contains(if current {
             "同步当前歌曲失败"
         } else {
             "同步播放队列失败"
         }));
+        assert!(
+            !error.message.contains("song unavailable"),
+            "底层 SQLite 触发器错误文案不得暴露到用户消息: {}",
+            error.message
+        );
         assert_eq!(track_count(&conn), 0);
         assert_eq!(
             conn.query_row("SELECT COUNT(*) FROM library_membership", [], |row| row
@@ -130,4 +137,59 @@ fn old_unrecognized_memberships_do_not_contribute_preference_weight() {
         0
     );
     assert_eq!(track_count(&conn), 1);
+}
+
+#[test]
+fn wal_concurrent_read_then_write_fails_with_deferred_and_passes_with_immediate() {
+    let dir = crate::test_support::TempDir::new();
+    let path = dir.0.join("wal-concurrency.sqlite");
+    let mut conn_one = db::open_database_at(path.clone()).unwrap().conn;
+    let mut conn_two = db::open_maintenance_connection(&path).unwrap();
+
+    // 1) WAL 模式下 DEFERRED 事务先读后写，若中间另一连接提交了写入，升级写锁会立刻报 SQLITE_BUSY。
+    {
+        let deferred_tx = conn_one
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .unwrap();
+        let _count: i64 = deferred_tx
+            .query_row("SELECT COUNT(*) FROM library_membership", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        catalog::upsert_track(&conn_two, &song("from-conn-two")).unwrap();
+        let upgrade_error =
+            catalog::upsert_track(&deferred_tx, &song("from-deferred")).unwrap_err();
+        assert!(
+            crate::app::error::is_sqlite_busy(&upgrade_error),
+            "DEFERRED 读写升级遇到并发提交应报 SQLITE_BUSY，实际: {:?}",
+            upgrade_error
+        );
+    }
+
+    // 2) 使用 IMMEDIATE 事务的 sync_library_snapshot 会尊重 busy_timeout 等待另一连接提交后成功。
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let writer_thread = std::thread::spawn(move || {
+        let tx = conn_two
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        catalog::upsert_track(&tx, &song("concurrent-writer")).unwrap();
+        let _ = locked_tx.send(());
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        tx.commit().unwrap();
+    });
+
+    locked_rx.recv().unwrap();
+    let snapshot = LibrarySnapshot {
+        favorites: vec![song("from-immediate-sync")],
+        ..empty_snapshot()
+    };
+    assert!(sync_library_snapshot(&mut conn_one, &snapshot).unwrap());
+    writer_thread.join().unwrap();
+
+    assert!(catalog::get_track(&conn_one, "qq:concurrent-writer")
+        .unwrap()
+        .is_some());
+    assert!(catalog::get_track(&conn_one, "qq:from-immediate-sync")
+        .unwrap()
+        .is_some());
 }

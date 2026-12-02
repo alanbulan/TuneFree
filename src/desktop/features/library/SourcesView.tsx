@@ -80,12 +80,47 @@ export default function SourcesView() {
         if (files.length) void model.importFiles(files);
       }}
     >
+      <div className="page-header library-page-header">
+        <div>
+          <h1 className="page-title">音源</h1>
+          <p className="page-description">
+            共 {entries.length} 个音源{entries.length > 1 ? ' · 序号即解析优先级，可拖动调整' : ''}
+          </p>
+        </div>
+        <div className="inline-actions library-header-actions">
+          {model.probe ? (
+            <>
+              <span className="sources-probe-progress" role="status">检测中 {model.probe.done}/{model.probe.total}</span>
+              <button type="button" className="soft-button" onClick={model.cancelProbe}>
+                <CircleStop size={14} aria-hidden="true" /> 取消检测
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="soft-button"
+              disabled={busy || entries.length === 0}
+              onClick={() => void model.probeSources(entries)}
+            >
+              <Stethoscope size={14} aria-hidden="true" /> 一键检测全部音源
+            </button>
+          )}
+          <button type="button" className="soft-button" disabled={busy}
+            onClick={() => void model.checkUpdates()}>
+            <Download size={14} aria-hidden="true" /> {model.checkingUpdates ? '检查更新中…' : '检查更新'}
+          </button>
+          <button type="button" className="soft-button" disabled={busy} onClick={() => void model.reload()}>
+            <RefreshCw size={14} aria-hidden="true" /> {model.reloading ? '加载中…' : '重新加载'}
+          </button>
+        </div>
+      </div>
+
       <SourceImportPanel model={model} />
 
       {model.openCircuits.length > 0 && (
         <details className="sources-breaker-panel" aria-label="已熔断的通道">
           <summary>部分解析通道已暂停 <span>{model.openCircuits.length}</span><small>查看原因</small></summary>
-          <p>连续失败的通道暂时跳过，不影响其他音源。冷却 5 分钟后，下次请求会尝试恢复。</p>
+          <p>失败通道已暂停，5 分钟后下次请求会尝试恢复。</p>
           <ul>
             {model.openCircuits.map((circuit) => {
               const entry = entries.find((item) => circuit.providerId.startsWith(`lx:${item.record.id}:`));
@@ -100,30 +135,6 @@ export default function SourcesView() {
         </details>
       )}
 
-      <div className="sources-list-heading">
-        <h2>全部音源 <span>{entries.length}</span></h2>
-        <div className="sources-list-tools">
-          {model.probe ? <>
-            <span className="sources-probe-progress" role="status">检测中 {model.probe.done}/{model.probe.total}</span>
-            <button type="button" className="soft-button sources-reload" onClick={model.cancelProbe}>
-              <CircleStop size={14} aria-hidden="true" /> 取消检测
-            </button>
-          </> : (
-            <button type="button" className="soft-button sources-reload sources-probe" disabled={busy || entries.length === 0}
-              onClick={() => void model.probeSources(entries)}>
-              <Stethoscope size={14} aria-hidden="true" /> 一键检测全部音源
-            </button>
-          )}
-          <button type="button" className="soft-button sources-reload" disabled={busy}
-            onClick={() => void model.checkUpdates()}>
-            <Download size={14} aria-hidden="true" /> {model.checkingUpdates ? '检查更新中…' : '检查并更新'}
-          </button>
-          <button type="button" className="soft-button sources-reload" disabled={busy} onClick={() => void model.reload()}>
-            <RefreshCw size={14} aria-hidden="true" /> {model.reloading ? '加载中…' : '重新加载'}
-          </button>
-        </div>
-      </div>
-
       {entries.length === 0 || !activeEntry ? (
         <div className="sources-empty">
           <span className="sources-empty-icon" aria-hidden="true"><AudioLines size={28} /></span>
@@ -131,9 +142,7 @@ export default function SourcesView() {
           <p>导入文件或粘贴链接，即可添加。</p>
         </div>
       ) : (
-        <>
-          <p className="sources-order-hint">序号即解析优先级：从 1 开始依次尝试，可拖动调整（Alt + 上下方向键）。失败时尝试下一音源，最后使用原生解析。</p>
-          <div className="sources-layout">
+        <div className="sources-layout">
             {/* tabIndex=-1：容器本身参与键盘事件处理（方向键切换），但不进入 Tab 序列，
                 焦点始终由内部的 tab 按钮承担，避免多一个空停靠点。 */}
             <div className="source-tabs" role="tablist" aria-orientation="vertical" aria-label="音源列表（按解析优先级排序）"
@@ -188,7 +197,6 @@ export default function SourcesView() {
               <SourceRow key={activeEntry.record.id} entry={activeEntry} model={model} />
             </div>
           </div>
-        </>
       )}
       {model.dropActive && <div className="sources-drop-hint" role="status">
         <Upload size={30} aria-hidden="true" />

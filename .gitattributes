@@ -1,0 +1,3 @@
+# Existing TypeScript sources use both LF and CRLF. Check trailing spaces in both.
+*.ts  whitespace=trailing-space,space-before-tab,cr-at-eol
+*.tsx whitespace=trailing-space,space-before-tab,cr-at-eol

@@ -3,7 +3,7 @@ import { getVersion, invokeCommand, isTauri, listenEvent } from '../../../../cor
 import { useToast } from '../../../components/ToastHost';
 import { describeIpcFailure } from '../ipcErrorFeedback';
 
-const RELEASES_PAGE_URL = 'https://github.com/alanbulan/TuneFree_Mobile/releases';
+const RELEASES_PAGE_URL = 'https://github.com/alanbulan/TuneFree/releases';
 
 interface UseUpdateCheckerResult {
   appVersion: string;

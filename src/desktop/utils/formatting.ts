@@ -21,4 +21,7 @@ export type OffsetStyle = CSSProperties & {
 
 export type CoverPanelStyle = CSSProperties & {
   '--full-cover-bg'?: string;
+  '--full-ambient-1-rgb'?: string;
+  '--full-ambient-2-rgb'?: string;
+  '--full-ambient-3-rgb'?: string;
 };

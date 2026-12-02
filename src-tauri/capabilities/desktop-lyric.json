@@ -19,6 +19,9 @@
     "core:window:allow-outer-size",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:event:allow-emit-to"
+    "core:event:allow-emit-to",
+    "allow-get-runtime-info",
+    "allow-mark-desktop-lyric-ready",
+    "allow-relay-player-control"
   ]
 }

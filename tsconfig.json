@@ -15,8 +15,8 @@
     "noFallthroughCasesInSwitch": true,
     "allowUnreachableCode": false,
     "allowUnusedLabels": false,
-    // 开启后当前有 213 处报错（播放队列、歌词时间轴等大量数组下标访问），
-    // 需按 src/core/utils/lyrics → src/core/services → 组件层分阶段收敛，暂不启用。
+    // 全局开启后当前非测试源码剩余 54 处报错（含测试与 e2e 共 583 处）；
+    // src/core/utils/lyrics 与核心工具/队列/顶层服务已收敛，由 tsconfig.strict-index.json 分阶段守护。
     "noUncheckedIndexedAccess": false,
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,

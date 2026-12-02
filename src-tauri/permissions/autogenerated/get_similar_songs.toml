@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-similar-songs"
+description = "Enables the get_similar_songs command without any pre-configured scope."
+commands.allow = ["get_similar_songs"]
+
+[[permission]]
+identifier = "deny-get-similar-songs"
+description = "Denies the get_similar_songs command without any pre-configured scope."
+commands.deny = ["get_similar_songs"]

@@ -3,6 +3,14 @@ use axum::{body::to_bytes, extract::Request, Router};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+fn build_request(method: Method, headers: HeaderMap, body: Vec<u8>) -> Request {
+    let mut builder = Request::builder().method(method).uri("/api/cors-proxy");
+    for (name, value) in &headers {
+        builder = builder.header(name, value);
+    }
+    builder.body(Body::from(body)).unwrap()
+}
+
 #[tokio::test]
 async fn proxy_streams_partial_content_and_limits_forwarded_headers() {
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -15,19 +23,20 @@ async fn proxy_streams_partial_content_and_limits_forwarded_headers() {
             let (parts, body) = request.into_parts();
             recorded.lock().push((parts.method, parts.headers));
             let body = to_bytes(body, 4096).await.unwrap();
-            (
-                StatusCode::PARTIAL_CONTENT,
-                [
-                    ("content-range", "bytes 0-3/10"),
-                    ("etag", "version-1"),
-                    ("set-cookie", "secret=1"),
-                    ("connection", "x-private"),
-                    ("x-private", "hidden"),
-                    ("access-control-allow-origin", "https://upstream.test"),
-                ],
-                body,
-            )
-                .into_response()
+            let mut response = (StatusCode::PARTIAL_CONTENT, body).into_response();
+            let response_headers = response.headers_mut();
+            response_headers.append("content-range", "bytes 0-3/10".parse().unwrap());
+            response_headers.append("etag", "version-1".parse().unwrap());
+            response_headers.append("vary", "Accept".parse().unwrap());
+            response_headers.append("vary", "Range".parse().unwrap());
+            response_headers.append("set-cookie", "secret=1".parse().unwrap());
+            response_headers.append("connection", "x-private".parse().unwrap());
+            response_headers.append("x-private", "hidden".parse().unwrap());
+            response_headers.append(
+                "access-control-allow-origin",
+                "https://upstream.test".parse().unwrap(),
+            );
+            response
         }
     });
     let server = tokio::spawn(async move {
@@ -71,12 +80,10 @@ async fn proxy_streams_partial_content_and_limits_forwarded_headers() {
         };
         let response = handle_cors_proxy(
             State(state),
-            Method::POST,
-            proxy_request_headers(),
             Query(ProxyQuery {
                 url: format!("http://{host}:{}/audio", address.port()),
             }),
-            Bytes::from_static(b"data"),
+            build_request(Method::POST, proxy_request_headers(), b"data".to_vec()),
         )
         .await;
         assert_filtered_response(response).await;
@@ -118,7 +125,7 @@ async fn proxy_keeps_signed_query_and_binary_range_bytes() {
                     ("content-range", "bytes 1024-1027/4096"),
                     ("accept-ranges", "bytes"),
                 ],
-                Bytes::from_static(&[0, 255, 128, 42]),
+                axum::body::Bytes::from_static(&[0, 255, 128, 42]),
             )
                 .into_response()
         }
@@ -151,7 +158,12 @@ async fn proxy_keeps_signed_query_and_binary_range_bytes() {
     let mut headers = proxy_request_headers();
     headers.insert("range", "bytes=1024-1027".parse().unwrap());
     headers.insert("if-range", "signed-etag".parse().unwrap());
-    let response = handle_cors_proxy(State(state), Method::GET, headers, query, Bytes::new()).await;
+    let response = handle_cors_proxy(
+        State(state),
+        query,
+        build_request(Method::GET, headers, Vec::new()),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()["content-type"], "audio/mpeg");
     assert_eq!(response.headers()["content-range"], "bytes 1024-1027/4096");
@@ -182,29 +194,112 @@ async fn proxy_rejects_invalid_targets_and_preflight_does_not_contact_upstream()
     for (url, expected) in [
         ("not a url", StatusCode::BAD_REQUEST),
         ("file:///secret", StatusCode::BAD_REQUEST),
+        ("ftp://music.163.com/song.mp3", StatusCode::BAD_REQUEST),
         ("http://localhost/private", StatusCode::FORBIDDEN),
+        (
+            "https://evil.music-api.gdstudio.xyz/api.php",
+            StatusCode::FORBIDDEN,
+        ),
+        ("https://sub.tunehub.sayqz.com/api", StatusCode::FORBIDDEN),
     ] {
         let response = handle_cors_proxy(
             State(state.clone()),
-            Method::GET,
-            HeaderMap::new(),
             Query(ProxyQuery { url: url.into() }),
-            Bytes::new(),
+            build_request(Method::GET, HeaderMap::new(), Vec::new()),
         )
         .await;
-        assert_eq!(response.status(), expected);
+        assert_eq!(response.status(), expected, "unexpected status for {url}");
     }
     let response = handle_cors_proxy(
         State(state),
-        Method::OPTIONS,
-        HeaderMap::new(),
         Query(ProxyQuery {
             url: "not a url".into(),
         }),
-        Bytes::new(),
+        build_request(Method::OPTIONS, HeaderMap::new(), Vec::new()),
     )
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn proxy_enforces_response_body_size_caps() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = Router::new().fallback(|| async { (StatusCode::OK, "0123456789abcdef") });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+    for (host, max_api, max_media) in [
+        ("music-api.gdstudio.xyz", 8, 64),
+        ("m10.music.126.net", 64, 8),
+    ] {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve(host, address)
+            .build()
+            .unwrap();
+        let state = ServerState {
+            api_client: client.clone(),
+            proxy_client: client.clone(),
+            source_proxy_client: client,
+            token: "local-token".into(),
+            port: 0,
+        };
+        let response = handle_cors_proxy_with_limits(
+            state,
+            Query(ProxyQuery {
+                url: format!("http://{host}:{}/oversize", address.port()),
+            })
+            .0,
+            build_request(Method::GET, HeaderMap::new(), Vec::new()),
+            max_api,
+            max_media,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+    server.abort();
+
+    // 无 Content-Length 的分块响应也必须在读体阶段被上限截断。
+    let chunked_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let chunked_address = chunked_listener.local_addr().unwrap();
+    let chunked_server = tokio::spawn(async move {
+        let (mut stream, _) = chunked_listener.accept().await.unwrap();
+        let mut request = [0_u8; 4096];
+        let _ = stream.read(&mut request).await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n")
+            .await;
+    });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("music-api.gdstudio.xyz", chunked_address)
+        .build()
+        .unwrap();
+    let state = ServerState {
+        api_client: client.clone(),
+        proxy_client: client.clone(),
+        source_proxy_client: client,
+        token: "local-token".into(),
+        port: 0,
+    };
+    let response = handle_cors_proxy_with_limits(
+        state,
+        ProxyQuery {
+            url: format!(
+                "http://music-api.gdstudio.xyz:{}/chunked",
+                chunked_address.port()
+            ),
+        },
+        build_request(Method::GET, HeaderMap::new(), Vec::new()),
+        8,
+        64,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    chunked_server.await.unwrap();
 }
 
 fn proxy_request_headers() -> HeaderMap {
@@ -226,6 +321,13 @@ async fn assert_filtered_response(response: axum::response::Response) {
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()["content-range"], "bytes 0-3/10");
     assert_eq!(response.headers()["etag"], "version-1");
+    let vary_values: Vec<_> = response
+        .headers()
+        .get_all("vary")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(vary_values, vec!["Accept", "Range"]);
     for header in [
         "set-cookie",
         "x-private",

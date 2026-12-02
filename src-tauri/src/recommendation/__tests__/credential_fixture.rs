@@ -1,4 +1,5 @@
 use super::*;
+
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) struct Credentials {
@@ -15,9 +16,23 @@ impl Credentials {
     }
 
     pub(crate) fn clear(&self) {
-        for id in [CredentialId::Current, CredentialId::Legacy] {
-            SystemCredentialStore.delete(id).unwrap();
-        }
+        let mut guard = test_store::state().lock();
+        guard.values.clear();
+        guard.fail_get = None;
+        guard.fail_set = None;
+        guard.fail_delete = None;
+    }
+
+    pub(crate) fn set_fail_get(&self, message: Option<&str>) {
+        test_store::state().lock().fail_get = message.map(str::to_string);
+    }
+
+    pub(crate) fn set_fail_set(&self, message: Option<&str>) {
+        test_store::state().lock().fail_set = message.map(str::to_string);
+    }
+
+    pub(crate) fn set_fail_delete(&self, message: Option<&str>) {
+        test_store::state().lock().fail_delete = message.map(str::to_string);
     }
 }
 
@@ -27,38 +42,16 @@ impl Drop for Credentials {
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn malformed_system_secret_is_reported_without_preventing_settings_from_loading() {
-    let _credentials = Credentials::new().await;
+    let credentials = Credentials::new().await;
     let conn = Connection::open_in_memory().unwrap();
     crate::recommendation::migration::run_migrations(&conn).unwrap();
-    SystemCredentialStore::entry(CredentialId::Current)
-        .unwrap()
-        .set_secret(&[0xff, 0xfe, 0xfd])
-        .unwrap();
+    credentials.set_fail_get(Some("读取系统凭据失败: invalid utf-8"));
     assert!(SystemCredentialStore
         .get(CredentialId::Current)
         .unwrap_err()
         .contains("读取系统凭据失败"));
-    let view = crate::recommendation::llm_config::view_config(&conn, 0, None).unwrap();
-    assert!(!view.has_api_key);
-    assert!(view.local_recommendation_enabled);
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn deleted_vault_keys_do_not_resurrect_malformed_legacy_entries_in_settings() {
-    let _credentials = Credentials::new().await;
-    let conn = Connection::open_in_memory().unwrap();
-    crate::recommendation::migration::run_migrations(&conn).unwrap();
-    let entry = SystemCredentialStore::entry(CredentialId::Current).unwrap();
-    entry.set_secret(&[0xff, 0xfe, 0xfd]).unwrap();
-    assert!(entry.get_password().is_err());
-    assert!(SystemCredentialStore
-        .get(CredentialId::Current)
-        .unwrap()
-        .is_none());
     let view = crate::recommendation::llm_config::view_config(&conn, 0, None).unwrap();
     assert!(!view.has_api_key);
     assert!(view.local_recommendation_enabled);

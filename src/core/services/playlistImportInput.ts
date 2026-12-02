@@ -73,10 +73,12 @@ export const parsePlaylistImportInput = (source: string, input: string) => {
   if (!trimmedInput) throw new PlaylistImportError('invalidInput');
   const detected = detectSource(trimmedInput);
   if (detected && detected !== normalizedSource) throw new PlaylistImportError('sourceMismatch');
-  if (!Object.prototype.hasOwnProperty.call(extractors, normalizedSource)) {
+  const extractor = Object.prototype.hasOwnProperty.call(extractors, normalizedSource)
+    ? extractors[normalizedSource]
+    : undefined;
+  if (!extractor) {
     throw new PlaylistImportError('unsupportedSource');
   }
-  const extractor = extractors[normalizedSource];
   const id = extractor(trimmedInput);
   if (!id) throw new PlaylistImportError('invalidInput');
   return { source: normalizedSource as PlaylistImportSource, id };

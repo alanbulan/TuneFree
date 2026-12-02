@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SourceMediaError, verifySourceMedia } from '../playbackVerification';
+import { getSourcePlaybackIssue, SourceMediaError, verifySourceMedia } from '../playbackVerification';
 
 const url = 'https://media.test/song.mp3';
 const createdAudio: TestAudio[] = [];
@@ -28,10 +28,24 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 it.each([
   ['https://media.test/preview/song.mp3', '试听'],
   ['https://media.test/song.mp3?isTrial=1', '试听'],
+  ['https://media.test/song.mp3?is_trial=1', '试听'],
+  ['https://media.test/song.mp3?trial_duration=60', '试听'],
   ['https://isure6.stream.qqmusic.qq.com/RS0200123456.mp3', '试听'],
   ['https://media.test/song.mgg1?token=x', '无法解码'],
+  ['http://127.0.0.1:3002/api/secret', '不被允许'],
 ])('拒绝明确标记的试听和不支持的格式 %s', async (candidate, message) => {
   await expect(verifySourceMedia(candidate)).rejects.toThrow(message);
+});
+
+it.each([
+  [{ url, is_trial: 1 }],
+  [{ url, is_preview: true }],
+  [{ url, free_trial: '1' }],
+  [{ url, free_trial_info: { start: 0, end: 60 } }],
+  [{ url, trial_duration: 60 }],
+  [{ url, preview_url: url }],
+])('公共试听校验统一识别导入脚本返回的下划线试听字段 %o', (payload) => {
+  expect(getSourcePlaybackIssue(url, payload)).toContain('试听');
 });
 
 it('只读元数据后释放检查元素，并接受有可信时长的短曲', async () => {

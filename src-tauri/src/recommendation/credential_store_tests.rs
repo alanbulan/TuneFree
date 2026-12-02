@@ -273,3 +273,95 @@ fn key_status_does_not_decrypt_or_migrate_keys_and_respects_explicit_deletion() 
     assert!(!has_api_key_with_store(&conn, &store).unwrap());
     assert_eq!(get_api_key_with_store(&conn, &store).unwrap(), "");
 }
+
+#[test]
+fn deleting_credentials_vacuums_and_wipes_plaintext_from_disk_pages() {
+    let dir = std::env::temp_dir().join(format!(
+        "tunefree-sec7-vacuum-{}-{}",
+        std::process::id(),
+        catalog::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("recommendation.sqlite");
+    let sentinel = "sk-sec7-unique-plaintext-sentinel-9876543210";
+
+    {
+        let database = crate::recommendation::db::open_database_at(db_path.clone()).unwrap();
+        let secure_delete: i64 = database
+            .conn
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(secure_delete, 1);
+        let journal_limit: i64 = database
+            .conn
+            .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            journal_limit,
+            crate::recommendation::db::JOURNAL_SIZE_LIMIT_BYTES
+        );
+        database
+            .conn
+            .execute("UPDATE llm_config SET api_key = ?1", [sentinel])
+            .unwrap();
+        database
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let before = std::fs::read(&db_path).unwrap();
+        assert!(
+            before
+                .windows(sentinel.len())
+                .any(|window| window == sentinel.as_bytes()),
+            "删除前明文应已落盘"
+        );
+
+        let store = MockStore::default();
+        delete_api_key_with_store(&database.conn, &store).unwrap();
+    }
+
+    for suffix in ["", "-wal"] {
+        let candidate = if suffix.is_empty() {
+            db_path.clone()
+        } else {
+            dir.join(format!("recommendation.sqlite{suffix}"))
+        };
+        if let Ok(bytes) = std::fs::read(&candidate) {
+            assert!(
+                !bytes
+                    .windows(sentinel.len())
+                    .any(|window| window == sentinel.as_bytes()),
+                "删除凭据并 VACUUM 后不得在 {:?} 残留明文",
+                candidate
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unlocked_api_key_read_releases_database_mutex_before_calling_store() {
+    struct LockProbingStore<'a> {
+        conn: &'a Mutex<Connection>,
+    }
+    impl CredentialStore for LockProbingStore<'_> {
+        fn get(&self, id: CredentialId) -> Result<Option<String>, String> {
+            assert!(
+                self.conn.try_lock().is_some(),
+                "读取凭据期间不得持有数据库锁"
+            );
+            Ok((id == CredentialId::Current).then(|| "secret-from-keychain".to_string()))
+        }
+        fn set(&self, _id: CredentialId, _secret: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _id: CredentialId) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let conn = Mutex::new(database(""));
+    let store = LockProbingStore { conn: &conn };
+    let key = get_api_key_unlocked_with_store(&conn, &store).unwrap();
+    assert_eq!(key, "secret-from-keychain");
+}

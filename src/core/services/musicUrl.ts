@@ -11,7 +11,10 @@ export const stableMusicUrl = (value?: string): string => {
   while (current) {
     let parsed: URL;
     try { parsed = new URL(current); } catch { return current; }
-    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+    const loopback = parsed.hostname === 'localhost'
+      || parsed.hostname === '[::1]'
+      || parsed.hostname === '0.0.0.0'
+      || parsed.hostname.startsWith('127.');
     if (!loopback || !['http:', 'https:'].includes(parsed.protocol)) return current;
     if (parsed.pathname !== '/api/cors-proxy') return '';
     const target = parsed.searchParams.get('url');

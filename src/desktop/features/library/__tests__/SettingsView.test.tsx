@@ -11,6 +11,7 @@ import { formatBytes } from '../settings/useStorageOverview';
 import SettingsView from '../SettingsView';
 import StorageOverviewCard from '../components/StorageOverviewCard';
 import { updateRecommendationTaskProgress } from '../../../../core/services/recommendationTaskProgress';
+import { requestSettingsTab } from '../../../utils/settingsTarget';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), toast: vi.fn(), confirm: vi.fn(), list: vi.fn(),
   tauri: true, offlineChanged: null as null | (() => void), unsubscribe: vi.fn() }));
@@ -58,10 +59,11 @@ describe('设置持久化与备份', () => {
     const { result } = mountModel(); await ready();
     expect(result.current.core.downloadPath).toBe('C:/Music');
     expect(result.current.recommendation.llmConfig.databaseSizeBytes).toBe(2048);
-    act(() => { result.current.core.setTempProxy('https://proxy.test/?url='); result.current.core.setTempShowPet(false); });
     const toggle = vi.fn(); window.addEventListener('tunefree_pet_toggle', toggle);
+    act(() => { result.current.core.setTempProxy('https://proxy.test/?url='); result.current.core.setTempShowPet(false); });
+    expect(localStorage.getItem('tunefree_desktop_show_pet')).toBe('false'); expect(toggle).toHaveBeenCalledTimes(1);
     act(() => result.current.core.saveCoreSettings());
-    expect(localStorage.getItem('tunefree_desktop_show_pet')).toBe('false'); expect(toggle).toHaveBeenCalledOnce();
+    expect(toggle).toHaveBeenCalledTimes(2);
     window.removeEventListener('tunefree_pet_toggle', toggle);
     act(() => result.current.appearance.changeLyricDisplayMode('karaoke', '逐字动态'));
     expect(result.current.appearance.lyricDisplayMode).toBe('karaoke');
@@ -82,6 +84,10 @@ describe('设置持久化与备份', () => {
     await act(() => result.current.core.resetDownloadDir()); expect(mocks.toast).toHaveBeenLastCalledWith('目录不可写', 'error');
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     failStorageWrites();
+    const toggle = vi.fn(); window.addEventListener('tunefree_pet_toggle', toggle);
+    act(() => result.current.core.setTempShowPet(false));
+    expect(toggle).not.toHaveBeenCalled();
+    window.removeEventListener('tunefree_pet_toggle', toggle);
     mocks.toast.mockClear(); act(() => result.current.core.saveCoreSettings());
     expect(mocks.toast).not.toHaveBeenCalled(); expect(warning).toHaveBeenCalled();
   });
@@ -134,10 +140,13 @@ describe('设置持久化与备份', () => {
     vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) { this.dispatchEvent(new ProgressEvent('error')); });
     mocks.toast.mockClear(); act(() => result.current.backup.importFile(new File(['{}'], 'io.json')));
     expect(mocks.toast).toHaveBeenCalledWith('文件读取失败', 'error');
+    vi.useFakeTimers();
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:backup');
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     act(() => result.current.backup.exportLibrary());
+    expect(revoke).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
     expect(revoke).toHaveBeenCalledWith('blob:backup');
     expect(mocks.toast).toHaveBeenLastCalledWith(expect.stringContaining('已导出'), 'success');
     create.mockImplementation(() => { throw new Error('no blob'); });
@@ -213,10 +222,13 @@ describe('推荐配置与统计', () => {
 });
 
 describe('设置页面真实控件', () => {
+  const selectTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }));
+
   it('模型目录请求失败显示原因，重新获取后清除错误', async () => {
     vi.mocked(getLlmConfig).mockResolvedValue({ ...config, baseUrl: 'https://model.test/v1', hasApiKey: true });
     vi.mocked(listLlmModels).mockRejectedValueOnce(new Error('目录服务暂不可用'));
     render(<SettingsView />, { wrapper: Wrapper });
+    selectTab('推荐与 AI');
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', '目录服务暂不可用');
     fireEvent.click(screen.getByRole('button', { name: '获取列表' }));
     await screen.findByText('已从服务商获取 2 个模型');
@@ -229,6 +241,7 @@ describe('设置页面真实控件', () => {
   it('保存过密钥时自动获取目录，连接测试保留尚未保存的模型选择', async () => {
     vi.mocked(getLlmConfig).mockResolvedValue({ ...config, baseUrl: 'https://model.test/v1', hasApiKey: true, model: 'old-model' });
     render(<SettingsView />, { wrapper: Wrapper });
+    selectTab('推荐与 AI');
     await screen.findByText('已从服务商获取 2 个模型');
     fireEvent.click(screen.getByLabelText('模型'));
     await screen.findByRole('option', { name: 'test-model' });
@@ -258,7 +271,16 @@ describe('设置页面真实控件', () => {
 
   it('主题、歌词、行为、推荐输入和备份操作均与视图模型连接', async () => {
     render(<SettingsView />, { wrapper: Wrapper }); await ready();
-    for (const name of ['深色模式', '浅色模式', '跟随系统', '逐字动态', '逐行显示', '后台运行', '退出应用', '每次询问']) {
+    // 通用分组
+    for (const name of ['后台运行', '退出应用', '每次询问']) {
+      fireEvent.click(screen.getByRole('button', { name }));
+    }
+    fireEvent.click(screen.getByRole('checkbox', { name: '显示音乐伙伴' }));
+    expect(localStorage.getItem('tunefree_desktop_show_pet')).toBe('false');
+
+    // 外观与歌词分组
+    selectTab('外观与歌词');
+    for (const name of ['深色模式', '浅色模式', '跟随系统']) {
       fireEvent.click(screen.getByRole('button', { name }));
     }
     fireEvent.change(screen.getByRole('slider'), { target: { value: '30' } });
@@ -266,14 +288,24 @@ describe('设置页面真实控件', () => {
     const swatches = document.querySelectorAll('.color-swatch'); fireEvent.click(swatches[2]);
     fireEvent.change(document.querySelector('input[type=color]')!, { target: { value: '#123456' } });
     fireEvent.click(screen.getByRole('button', { name: '系统默认' })); fireEvent.click(screen.getByRole('option', { name: '宋体' }));
-    for (const name of ['启用桌面歌词', '锁定桌面歌词', '锁定桌面歌词', '显示音乐伙伴', '根据播放与收藏发现好音乐', '使用已配置的模型发现和精选音乐', '清除已保存密钥', '允许上传最近少量事件摘要']) {
-      if (name === '使用已配置的模型发现和精选音乐') {
-        expect(screen.getByRole('checkbox', { name })).toHaveProperty('disabled', true);
-        fireEvent.click(screen.getByRole('checkbox', { name: '根据播放与收藏发现好音乐' }));
-      }
+    for (const name of ['启用桌面歌词', '锁定桌面歌词', '锁定桌面歌词', '歌词描边']) {
       fireEvent.click(screen.getByRole('checkbox', { name }));
     }
-    fireEvent.change(screen.getByPlaceholderText('留空使用内置代理（推荐）'), { target: { value: 'https://proxy.test/' } });
+
+    // 播放分组
+    selectTab('播放');
+    for (const name of ['逐字动态', '逐行显示', '更改目录', '恢复默认']) {
+      fireEvent.click(screen.getByRole('button', { name }));
+    }
+
+    // 推荐与 AI 分组
+    selectTab('推荐与 AI');
+    fireEvent.click(screen.getByRole('checkbox', { name: '根据播放与收藏发现好音乐' }));
+    expect(screen.getByRole('checkbox', { name: '使用已配置的模型发现和精选音乐' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('checkbox', { name: '根据播放与收藏发现好音乐' }));
+    for (const name of ['使用已配置的模型发现和精选音乐', '清除已保存密钥', '允许上传最近少量事件摘要']) {
+      fireEvent.click(screen.getByRole('checkbox', { name }));
+    }
     fireEvent.change(screen.getByPlaceholderText('https://api.openai.com/v1'), { target: { value: 'https://model.test/v1' } });
     fireEvent.change(screen.getByPlaceholderText('输入服务商提供的 API Key'), { target: { value: 'test-key' } });
     fireEvent.click(screen.getByRole('button', { name: '获取列表' }));
@@ -283,13 +315,19 @@ describe('设置页面真实控件', () => {
     fireEvent.click(screen.getByRole('option', { name: 'test-model' }));
     fireEvent.click(screen.getByRole('button', { name: '高级参数' }));
     for (const input of screen.getAllByRole('spinbutton')) fireEvent.change(input, { target: { value: '1000' } });
-    fireEvent.click(screen.getByRole('button', { name: '更改目录' })); fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
-    for (const button of screen.getAllByRole('button', { name: '保存配置' })) fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
     fireEvent.click(screen.getByRole('button', { name: '测试连接' })); await ready();
     expect(testLlmProvider).toHaveBeenCalledWith(expect.objectContaining({ model: 'test-model', baseUrl: 'https://model.test/v1', timeoutMs: 1000 }));
     fireEvent.click(screen.getByRole('button', { name: '推荐数据管理' }));
     fireEvent.click(screen.getByRole('button', { name: '重建索引' })); await ready();
     fireEvent.click(screen.getByRole('button', { name: '清空推荐数据' })); await ready();
+    act(() => updateRecommendationTaskProgress({ cloud: { status: 'done', detail: '精选完成', updatedAt: 1000 } }));
+    expect(screen.getByText('精选完成')).toBeTruthy();
+
+    // 高级分组
+    selectTab('高级');
+    fireEvent.change(screen.getByPlaceholderText('留空使用内置代理（推荐）'), { target: { value: 'https://proxy.test/' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
     fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File([importJson], 'backup.json')] } });
     await screen.findByText('导入预览');
     fireEvent.click(screen.getByRole('button', { name: '合并导入' })); await ready();
@@ -300,8 +338,6 @@ describe('设置页面真实控件', () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test'); vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     fireEvent.click(screen.getByRole('button', { name: '导出 JSON' }));
-    act(() => updateRecommendationTaskProgress({ cloud: { status: 'done', detail: '精选完成', updatedAt: 1000 } }));
-    expect(screen.getByText('精选完成')).toBeTruthy();
   });
 
   it('空存储图没有无效比例，统计失败提示可读', () => {
@@ -309,5 +345,38 @@ describe('设置页面真实控件', () => {
       segments={[{ id: 'empty', label: '空', value: 0, formattedValue: '0 B', color: '#000000' }]} stats={[]} />);
     expect(within(view.container).getByRole('status').textContent).toBe('统计失败');
     expect(view.container.innerHTML).not.toMatch(/NaN|Infinity/);
+  });
+
+  it('低对比度主题色不再展示干扰横幅，分段标签支持键盘方向键与首尾跳转', async () => {
+    localStorage.setItem('tunefree_theme_mode', 'light');
+    localStorage.setItem('tunefree_theme_color', '#ffcc00');
+    render(<SettingsView />, { wrapper: Wrapper }); await ready();
+
+    const activeTab = () => screen.getByRole('tab', { selected: true });
+    fireEvent.keyDown(activeTab(), { key: 'Tab' });
+    expect(screen.getByRole('tab', { name: '通用' }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(activeTab(), { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: '外观与歌词' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByText(/当前强调色与背景对比度偏低/)).toBeNull();
+
+    fireEvent.keyDown(activeTab(), { key: 'End' });
+    expect(screen.getByRole('tab', { name: '高级' }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(activeTab(), { key: 'ArrowLeft' });
+    expect(screen.getByRole('tab', { name: '推荐与 AI' }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(activeTab(), { key: 'Home' });
+    expect(screen.getByRole('tab', { name: '通用' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('跨页入口指定目标分组时直达对应页签且仅生效一次', async () => {
+    requestSettingsTab('recommendation');
+    const first = render(<SettingsView />, { wrapper: Wrapper }); await ready();
+    expect(screen.getByRole('tab', { name: '推荐与 AI' }).getAttribute('aria-selected')).toBe('true');
+    first.unmount();
+
+    render(<SettingsView />, { wrapper: Wrapper }); await ready();
+    expect(screen.getByRole('tab', { name: '通用' }).getAttribute('aria-selected')).toBe('true');
   });
 });

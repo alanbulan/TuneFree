@@ -1,6 +1,5 @@
 import { Song, TopList } from "../types";
 import { mergeLyricTracks } from "../utils/lyrics";
-import { decryptQrc } from "qrc-decoder";
 import { buildLocalServerHeaders, SELF_HOSTED_PROXY } from "./config";
 import { createLinkedAbort, getProxies, throwIfAborted } from "./proxy";
 import { fixUrl } from "./utils";
@@ -27,6 +26,14 @@ const MUSICU_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 /** 经典桌面搜索接口：未登录即可返回结果（musicu 的搜索已不再可用）。 */
 const SEARCH_URL = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp";
 
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+
+const formatQQSingers = (singers: unknown): string =>
+  Array.isArray(singers)
+    ? singers.map((si) => String(asRecord(si)?.name ?? "")).join(", ")
+    : "";
+
 const decodeQQBase64 = (value: unknown): string => {
   if (typeof value !== "string" || !value) return "";
 
@@ -52,11 +59,13 @@ const extractQrcLyricContent = (xml: string): string => {
   return content ? decodeXmlEntities(content) : xml;
 };
 
-const decodeQQEncryptedQrc = (value: unknown): string => {
+const decodeQQEncryptedQrc = async (value: unknown): Promise<string> => {
   if (typeof value !== "string" || !value) return "";
 
   try {
     if (!/^[a-fA-F0-9]+$/.test(value) || value.length % 16 !== 0) return "";
+    // 动态加载 qrc-decoder，避免其自带的 pako@2 与主包的 pako@3 同时打进首屏包。
+    const { decryptQrc } = await import("qrc-decoder");
     const decrypted = decryptQrc(value);
     return decrypted ? extractQrcLyricContent(decrypted) : "";
   } catch {
@@ -72,9 +81,9 @@ const decodeQQEncryptedQrc = (value: unknown): string => {
  * @param reqBody  req 字段内容（module、method、param）
  */
 export const qqMusicuFetch = async (
-  reqBody: any,
+  reqBody: Record<string, unknown>,
   signal?: AbortSignal,
-): Promise<any> => {
+): Promise<Record<string, unknown> | null> => {
   const body = {
     comm: QQ_COMM,
     req: reqBody,
@@ -100,8 +109,9 @@ export const qqMusicuFetch = async (
       });
 
       if (!resp.ok) { await resp.body?.cancel(); continue; }
-      const data = await resp.json();
-      if (data?.req?.code === 0) return data.req.data;
+      const data = asRecord(await resp.json());
+      const req = asRecord(data?.req);
+      if (req?.code === 0) return asRecord(req.data);
     } catch {
       throwIfAborted(signal);
       /* 继续下一个代理 */
@@ -124,7 +134,7 @@ export const qqMusicuFetch = async (
 const qqSearchFetch = async (
   params: Record<string, string | number>,
   signal?: AbortSignal,
-): Promise<any> => {
+): Promise<Record<string, unknown> | null> => {
   const query = new URLSearchParams(
     Object.entries(params).map(([key, value]) => [key, String(value)]),
   ).toString();
@@ -152,8 +162,9 @@ const qqSearchFetch = async (
       });
 
       if (!resp.ok) { await resp.body?.cancel(); continue; }
-      const data = await resp.json();
-      if (data?.code === 0 && data?.data) return data.data;
+      const data = asRecord(await resp.json());
+      const payload = asRecord(data?.data);
+      if (data?.code === 0 && payload) return payload;
       if (typeof data?.code === "number" && data.code !== 0) {
         businessError = new Error(`QQ 音乐搜索失败（业务码 ${data.code}）`);
       }
@@ -194,30 +205,36 @@ export const searchQQ = async (
     w: keyword,
   }, signal);
 
-  const songs = data?.song?.list;
+  const songSection = asRecord(data?.song);
+  const songs = songSection?.list;
   if (!Array.isArray(songs)) {
-    if (data?.song?.totalnum === 0) return [];
+    if (songSection?.totalnum === 0) return [];
     throw new Error('QQ 音乐搜索响应不可用');
   }
 
-  return songs.map((s: any) => ({
-    id: s.songmid || String(s.songid),
-    lyricId: s.songid ? String(s.songid) : undefined,
-    // strMediaMid 才是媒体文件 MID，解析播放地址时必须用它。
-    strMediaMid: typeof s.strMediaMid === "string" ? s.strMediaMid
-      : typeof s.media_mid === "string" ? s.media_mid
-      : undefined,
-    name: s.songname || "",
-    artist: s.singer?.map((si: any) => si.name).join(", ") || "",
-    album: s.albumname || "",
-    pic: s.albummid
-      ? fixUrl(
-          `https://y.gtimg.cn/music/photo_new/T002R500x500M000${s.albummid}.jpg`,
-        )
-      : "",
-    source: "qq" as const,
-    ...(getPlatformSongDuration(s, 'qq') ? { durationSeconds: getPlatformSongDuration(s, 'qq') } : {}),
-  }));
+  return songs.map((raw) => {
+    const s = asRecord(raw) ?? {};
+    const albummid = typeof s.albummid === "string" ? s.albummid : "";
+    const durationSeconds = getPlatformSongDuration(s, 'qq');
+    return {
+      id: String(s.songmid || s.songid || ""),
+      lyricId: s.songid ? String(s.songid) : undefined,
+      // strMediaMid 才是媒体文件 MID，解析播放地址时必须用它。
+      strMediaMid: typeof s.strMediaMid === "string" ? s.strMediaMid
+        : typeof s.media_mid === "string" ? s.media_mid
+        : undefined,
+      name: String(s.songname || ""),
+      artist: formatQQSingers(s.singer),
+      album: String(s.albumname || ""),
+      pic: albummid
+        ? fixUrl(
+            `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albummid}.jpg`,
+          )
+        : "",
+      source: "qq" as const,
+      ...(durationSeconds ? { durationSeconds } : {}),
+    };
+  });
 };
 
 // ==============================
@@ -236,22 +253,31 @@ export const getQQTopLists = async (): Promise<TopList[]> => {
   });
   if (!data) return [];
 
-  const groups: any[] = data.group || data.groupList || [];
+  const groups = Array.isArray(data.group)
+    ? data.group
+    : Array.isArray(data.groupList)
+      ? data.groupList
+      : [];
   const allLists: TopList[] = [];
 
-  for (const g of groups) {
-    const toplists: any[] = g.toplist || g.topList || g.list || [];
-    for (const item of toplists) {
+  for (const rawGroup of groups) {
+    const g = asRecord(rawGroup) ?? {};
+    const toplists = Array.isArray(g.toplist)
+      ? g.toplist
+      : Array.isArray(g.topList)
+        ? g.topList
+        : Array.isArray(g.list)
+          ? g.list
+          : [];
+    for (const rawItem of toplists) {
+      const item = asRecord(rawItem) ?? {};
+      const cover = String(item.frontPicUrl || item.headPicUrl || item.musichallPicUrl || "");
       allLists.push({
         id: String(item.topId),
-        name: item.title || item.name || "",
-        updateFrequency: item.period || "",
-        picUrl: fixUrl(
-          item.frontPicUrl || item.headPicUrl || item.musichallPicUrl || "",
-        ),
-        coverImgUrl: fixUrl(
-          item.frontPicUrl || item.headPicUrl || item.musichallPicUrl || "",
-        ),
+        name: String(item.title || item.name || ""),
+        updateFrequency: String(item.period || ""),
+        picUrl: fixUrl(cover),
+        coverImgUrl: fixUrl(cover),
       });
     }
   }
@@ -276,26 +302,33 @@ export const getQQTopListDetail = async (
   if (!data) return [];
 
   // songInfoList 可能在 data.data 或直接在 data 下
-  const songs: any[] =
-    data.data?.songInfoList || data.songInfoList || [];
+  const nested = asRecord(data.data);
+  const songs = nested?.songInfoList ?? data.songInfoList;
 
   if (!Array.isArray(songs) || songs.length === 0) return [];
 
-  return songs.map((s: any) => ({
-    id: s.mid || String(s.id || ""),
-    lyricId: s.id ? String(s.id) : undefined,
-    strMediaMid: typeof s.file?.media_mid === 'string' ? s.file.media_mid : undefined,
-    name: s.title || s.name || "",
-    artist: s.singer?.map((si: any) => si.name).join(", ") || "",
-    album: s.album?.title || s.album?.name || "",
-    pic: s.album?.mid
-      ? fixUrl(
-          `https://y.gtimg.cn/music/photo_new/T002R500x500M000${s.album.mid}.jpg`,
-        )
-      : "",
-    source: "qq" as const,
-    ...(getPlatformSongDuration(s, 'qq') ? { durationSeconds: getPlatformSongDuration(s, 'qq') } : {}),
-  }));
+  return songs.map((raw) => {
+    const s = asRecord(raw) ?? {};
+    const file = asRecord(s.file);
+    const album = asRecord(s.album);
+    const albumMid = typeof album?.mid === "string" ? album.mid : "";
+    const durationSeconds = getPlatformSongDuration(s, 'qq');
+    return {
+      id: String(s.mid || s.id || ""),
+      lyricId: s.id ? String(s.id) : undefined,
+      strMediaMid: typeof file?.media_mid === 'string' ? file.media_mid : undefined,
+      name: String(s.title || s.name || ""),
+      artist: formatQQSingers(s.singer),
+      album: String(album?.title || album?.name || ""),
+      pic: albumMid
+        ? fixUrl(
+            `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`,
+          )
+        : "",
+      source: "qq" as const,
+      ...(durationSeconds ? { durationSeconds } : {}),
+    };
+  });
 };
 
 // ==============================
@@ -333,7 +366,7 @@ export const fetchQQLyrics = async (
     if (!data) return "";
 
     const encryptedQrc = typeof data.qrc === "number" && data.qrc === 1;
-    const karaoke = encryptedQrc ? decodeQQEncryptedQrc(data.lyric) : "";
+    const karaoke = encryptedQrc ? await decodeQQEncryptedQrc(data.lyric) : "";
     const main = karaoke || decodeQQBase64(data.lyric);
     const trans = decodeQQBase64(data.trans);
     const romanization = decodeQQBase64(data.roma);

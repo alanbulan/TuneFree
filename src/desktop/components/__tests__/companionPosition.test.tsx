@@ -29,9 +29,36 @@ describe('伙伴拖动和键盘移动', () => {
     const pet = screen.getByRole('button');
     for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) fireEvent.keyDown(pet, { key });
     expect(position()).toEqual({ x: 300, y: 450 }); fireEvent.keyDown(pet, { key: 'ArrowRight', shiftKey: true }); expect(position().x).toBe(332);
-    fireEvent.keyDown(pet, { key: 'Home' }); expect(position()).toEqual({ x: 52, y: 468 });
-    vi.stubGlobal('innerWidth', 90); vi.stubGlobal('innerHeight', 80); fireEvent.resize(window); expect(position()).toEqual({ x: 8, y: 8 });
-    fireEvent.keyDown(pet, { key: 'Tab' }); expect(position()).toEqual({ x: 8, y: 8 });
+    fireEvent.keyDown(pet, { key: 'Home' }); expect(position()).toEqual({ x: 760, y: 488 }); expect(position().x).toBeGreaterThanOrEqual(216);
+    vi.stubGlobal('innerWidth', 90); vi.stubGlobal('innerHeight', 80); fireEvent.resize(window); expect(position()).toEqual({ x: 8, y: 52 });
+    fireEvent.keyDown(pet, { key: 'Tab' }); expect(position()).toEqual({ x: 8, y: 52 });
+  });
+  it('存在 .workspace 时将活动边界限制在工作区内，避开顶栏、侧栏与底栏', async () => {
+    const workspace = document.createElement('main');
+    workspace.className = 'workspace';
+    document.body.append(workspace);
+    const disconnect = vi.fn();
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) { resizeCallback = cb; }
+      observe() {}
+      disconnect() { disconnect(); }
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === workspace) {
+        return { x: 216, y: 44, left: 216, top: 44, width: 684, height: 560, right: 900, bottom: 604, toJSON: () => ({}) };
+      }
+      return { x: 260, y: 400, left: 260, top: 400, width: 112, height: 112, right: 372, bottom: 512, toJSON: () => ({}) };
+    });
+    localStorage.setItem(key, JSON.stringify({ x: 20, y: 650 }));
+    const view = render(<Pet />); await frame();
+    expect(position()).toEqual({ x: 224, y: 488 });
+    act(() => resizeCallback?.([], {} as ResizeObserver));
+    expect(position()).toEqual({ x: 224, y: 488 });
+    view.unmount(); workspace.remove();
+    expect(disconnect).toHaveBeenCalledOnce();
   });
   it('只处理当前指针，区分单击与拖动，取消不保存未完成位置', async () => {
     render(<Pet />); await frame(); const pet = screen.getByRole('button');
@@ -43,15 +70,15 @@ describe('伙伴拖动和键盘移动', () => {
     fireEvent.pointerUp(pet, { pointerId: 1, clientX: 61, clientY: 410 }); expect(pet.getAttribute('data-action')).toBe('wink');
     fireEvent.pointerDown(pet, { pointerId: 3, clientX: 60, clientY: 410 }); fireEvent.pointerMove(pet, { pointerId: 3, clientX: 600, clientY: 610 });
     expect(pet.getAttribute('data-dragging')).toBe('true'); fireEvent.pointerUp(pet, { pointerId: 3, clientX: 600, clientY: 610 });
-    expect(position()).toEqual({ x: 590, y: 580 }); const saved = localStorage.getItem(key);
+    expect(position()).toEqual({ x: 590, y: 488 }); const saved = localStorage.getItem(key);
     fireEvent.pointerDown(pet, { pointerId: 4, clientX: 60, clientY: 410 }); fireEvent.pointerMove(pet, { pointerId: 4, clientX: 400, clientY: 200 });
     fireEvent.pointerCancel(pet, { pointerId: 4, clientX: 400, clientY: 200 }); expect(localStorage.getItem(key)).toBe(saved); expect(pet.getAttribute('data-action')).toBeNull(); expect(release).toHaveBeenCalledTimes(3);
   });
   it('无效存储和写入失败不妨碍互动，重复手势替换恢复计时器', async () => {
-    localStorage.setItem(key, '{bad'); const view = render(<Pet />); await frame(); expect(position().x).toBe(52);
+    localStorage.setItem(key, '{bad'); const view = render(<Pet />); await frame(); expect(position().x).toBe(760);
     const pet = screen.getByRole('button'); fireEvent.keyDown(pet, { key: 'Enter' }); fireEvent.keyDown(pet, { key: ' ' }); expect(pet.getAttribute('data-action')).toBe('burst');
     await act(async () => vi.advanceTimersByTimeAsync(1800)); expect(pet.getAttribute('data-action')).toBeNull();
     const storage = localStorage; vi.stubGlobal('localStorage', { getItem: storage.getItem.bind(storage), setItem: () => { throw new Error('quota'); } });
-    fireEvent.keyDown(pet, { key: 'Home' }); expect(position().x).toBe(52); view.unmount();
+    fireEvent.keyDown(pet, { key: 'Home' }); expect(position().x).toBe(760); view.unmount();
   });
 });

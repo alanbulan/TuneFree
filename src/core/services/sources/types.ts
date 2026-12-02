@@ -37,7 +37,15 @@ export interface SourceResolveRequest {
   /** 播放器刚刚播放失败的地址：provider 再返回它时按解析失败处理，链路改试下一个音源。 */
   rejectedUrls?: readonly string[];
   verifyMedia?: typeof verifySourceMedia;
+  /** Reports the quality of this successful URL, including a cached resolution. */
+  onResolvedQuality?: (quality: string) => void;
   signal?: AbortSignal;
+  /** 预加载路径：不施加播放总时限与单源短超时。 */
+  isPreload?: boolean;
+  /** 直链解析总时间预算（毫秒，仅播放路径使用）。 */
+  totalTimeoutMs?: number;
+  /** 单个音源的时间上限（毫秒，仅播放路径使用）。 */
+  perSourceTimeoutMs?: number;
 }
 
 /** provider 类别，用于日志与音源管理页展示。 */
@@ -68,6 +76,10 @@ export interface MusicProvider {
   readonly fallback?: boolean | 'with-custom';
   /** 允许在缺少平台 id 时按歌名 + 歌手尝试解析（自定义源专用）。 */
   readonly nameMatch?: boolean;
+  /** 声明的细粒度能力签名（动作集合、支持音质等），供注册表判断唤醒或重载后是否需重建。 */
+  readonly capabilitySignature?: string;
+  /** 是否声明可提供播放地址（缺省按 getUrl / resolveFull 存在性推断）。 */
+  readonly canResolveUrl?: boolean;
 
   /** 返回可直接播放的 URL；失败或不可用返回 null。 */
   getUrl?(request: SourceResolveRequest): Promise<string | null>;
@@ -77,21 +89,39 @@ export interface MusicProvider {
   getPic?(request: SourceResolveRequest): Promise<string>;
   /** 一次性拿到 url + 歌词 + 封面（GD 的 joox / bilibili 走这种模式）。 */
   resolveFull?(request: SourceResolveRequest): Promise<ParsedSongFull | null>;
-  /** 搜索；`platform` 必然是 `searchPlatforms` 之一。 */
+  /** 搜索；`platform` 必然是 `searchPlatforms` 之一；返回 null 表示本次已不再支持搜索，交由后续搜索源接力。 */
   search?(
     keyword: string,
     platform: string,
     page: number,
     limit: number,
     signal?: AbortSignal,
-  ): Promise<Song[]>;
+  ): Promise<Song[] | null>;
   topLists?(platform: string): Promise<TopList[]>;
   topListDetail?(id: string | number, platform: string): Promise<Song[]>;
 }
 
+export interface ResolvedPlaybackUrl {
+  url: string;
+  quality: string;
+}
+
+/** Each attempt owns its quality, including concurrent cross-platform candidates. */
+export const getProviderPlaybackUrl = async (
+  provider: MusicProvider, request: SourceResolveRequest,
+): Promise<ResolvedPlaybackUrl | null> => {
+  let quality = request.quality;
+  const url = await provider.getUrl?.({ ...request, onResolvedQuality: (value) => { quality = value; } });
+  return url ? { url, quality } : null;
+};
+
 /** 该 provider 是否负责某个平台（解析 / 歌词）。 */
 export const providerHandles = (provider: MusicProvider, platform: string): boolean =>
   provider.platforms.includes(platform);
+
+/** 该 provider 当前是否声明具备可用播放能力（避免仅歌词或空音质脚本触发自动换源）。 */
+export const providerCanResolveUrl = (provider: MusicProvider): boolean =>
+  provider.canResolveUrl ?? Boolean(provider.getUrl || provider.resolveFull);
 
 /** 该 provider 是否为某个平台提供搜索。 */
 export const providerSearches = (provider: MusicProvider, platform: string): boolean =>
@@ -105,7 +135,7 @@ export const providerLists = (provider: MusicProvider, platform: string): boolea
 export const toSourceResolveRequest = (
   song: Pick<Song, 'id' | 'source'> & SongMeta,
   quality: string,
-  options: Pick<SourceResolveRequest, 'forceRefresh' | 'rejectedUrls' | 'verifyMedia' | 'signal'> = {},
+  options: Pick<SourceResolveRequest, 'forceRefresh' | 'rejectedUrls' | 'verifyMedia' | 'signal' | 'isPreload' | 'totalTimeoutMs' | 'perSourceTimeoutMs'> = {},
 ): SourceResolveRequest => ({
   platform: String(song.source || ''),
   id: song.id,
@@ -125,4 +155,7 @@ export const toSourceResolveRequest = (
   rejectedUrls: options.rejectedUrls,
   ...(options.verifyMedia ? { verifyMedia: options.verifyMedia } : {}),
   signal: options.signal,
+  ...(options.isPreload ? { isPreload: true } : {}),
+  ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+  ...(options.perSourceTimeoutMs !== undefined ? { perSourceTimeoutMs: options.perSourceTimeoutMs } : {}),
 });

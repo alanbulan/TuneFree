@@ -123,7 +123,7 @@ export function DesktopLyricStage({ player, styleState }: DesktopLyricStageProps
           className="desktop-lyric-current-line"
           data-tauri-drag-region
           style={{
-            color: 'var(--accent, #fa233b)',
+            color: 'var(--desktop-lyric-accent, var(--accent, #fa233b))',
             textShadow: activeShadow,
             textAlign: 'center',
           }}
@@ -133,7 +133,7 @@ export function DesktopLyricStage({ player, styleState }: DesktopLyricStageProps
             style={{
               display: 'block',
               fontSize: `${size}px`,
-              fontWeight: 800,
+              fontWeight: 700,
               lineHeight: 1.26,
               overflowWrap: 'anywhere',
               wordBreak: 'break-word',

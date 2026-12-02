@@ -5,11 +5,14 @@ mod json;
 mod rerank;
 mod response;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/pipeline.rs"]
 mod pipeline_tests;
 
-pub use context_search::{build_context_songs, ContextSearchResult, ContextSongSuggestion};
+pub use context_search::{
+    build_context_songs, normalize_context_keyword, ContextSearchResult, ContextSongSuggestion,
+    MAX_CONTEXT_KEYWORD_CHARS, MAX_CONTEXT_KEYWORD_TERMS, MAX_CONTEXT_RESULTS,
+};
 pub use discovery_plan::build_discovery_plan;
 pub use json::{extract_json, response_sample};
 pub use rerank::enhance_recommendations;
@@ -59,7 +62,7 @@ impl LlmEnhancementResult {
     }
 }
 
-pub(super) fn can_call_llm(config: &super::model::LlmConfig) -> bool {
+pub(super) fn can_call_llm(config: &LlmConfig) -> bool {
     !crate::app::is_smoke_test()
         && config.enabled
         && !config.base_url.trim().is_empty()
@@ -73,14 +76,19 @@ pub(super) struct LlmRequestContext {
     pub recent_events: Vec<RecentEventSummary>,
 }
 
-pub(super) fn load_request_context(conn: &Connection) -> Result<LlmRequestContext, String> {
-    let config = llm_config::load_config(conn).map_err(|error| error.to_string())?;
+struct RequestDbContext {
+    config: LlmConfig,
+    profile_tokens: Vec<ProfileToken>,
+    recent_events: Vec<RecentEventSummary>,
+}
+
+fn load_request_db_context(conn: &Connection) -> Result<RequestDbContext, String> {
+    let config = llm_config::load_config(conn).map_err(|error| {
+        log::warn!("读取模型配置失败: {}", error);
+        "读取模型配置失败".to_string()
+    })?;
     if !can_call_llm(&config) {
         return Err("云端推荐未启用或配置不完整".to_string());
-    }
-    let api_key = llm_config::get_api_key(conn)?;
-    if api_key.trim().is_empty() {
-        return Err("未保存模型 API Key".to_string());
     }
     let profile_tokens = profile::top_profile_tokens(conn, 30).unwrap_or_else(|error| {
         log::warn!("读取推荐画像失败，云端推荐降级为空画像: {}", error);
@@ -94,12 +102,93 @@ pub(super) fn load_request_context(conn: &Connection) -> Result<LlmRequestContex
     } else {
         Vec::new()
     };
-    Ok(LlmRequestContext {
+    Ok(RequestDbContext {
         config,
-        api_key,
         profile_tokens,
         recent_events,
     })
+}
+
+/// 在后台线程池读取请求上下文：数据库读完即释放锁，钥匙串读取全程不持 DB 锁。
+pub(super) async fn load_request_context_unlocked(
+    conn: Arc<Mutex<Connection>>,
+    request_id: String,
+    candidate_count: usize,
+    error_status: &'static str,
+) -> Result<LlmRequestContext, String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _lifetime = CancelBlockingOnDrop(Arc::clone(&cancelled));
+    let worker_cancelled = Arc::clone(&cancelled);
+    crate::app::run_recommendation_blocking(move || {
+        let db_context = {
+            let guard = conn.lock();
+            if worker_cancelled.load(Ordering::Acquire) {
+                return Err(crate::app::error::CommandError::cancelled(
+                    "模型后台任务已取消",
+                ));
+            }
+            match load_request_db_context(&guard) {
+                Ok(context) => context,
+                Err(error) => {
+                    log_llm_call(
+                        &guard,
+                        LlmCallLog {
+                            request_id: &request_id,
+                            model: "",
+                            status: error_status,
+                            latency_ms: None,
+                            candidate_count,
+                            result_count: 0,
+                            error_code: Some(&error),
+                        },
+                    );
+                    return Ok(Err(error));
+                }
+            }
+        };
+
+        // 数据库锁已释放，此时在凭据读锁下原子校验 origin 并读取钥匙串。
+        let key_result: Result<String, String> = (|| {
+            let api_key =
+                llm_config::read_bound_api_key_unlocked(&conn, &db_context.config.base_url)
+                    .map_err(|error| error.message)?;
+            if api_key.trim().is_empty() {
+                return Err("未保存模型 API Key".to_string());
+            }
+            Ok(api_key)
+        })();
+
+        match key_result {
+            Ok(api_key) => Ok(Ok(LlmRequestContext {
+                config: db_context.config,
+                api_key,
+                profile_tokens: db_context.profile_tokens,
+                recent_events: db_context.recent_events,
+            })),
+            Err(error) => {
+                if !worker_cancelled.load(Ordering::Acquire) {
+                    let guard = conn.lock();
+                    if !worker_cancelled.load(Ordering::Acquire) {
+                        log_llm_call(
+                            &guard,
+                            LlmCallLog {
+                                request_id: &request_id,
+                                model: "",
+                                status: error_status,
+                                latency_ms: None,
+                                candidate_count,
+                                result_count: 0,
+                                error_code: Some(&error),
+                            },
+                        );
+                    }
+                }
+                Ok(Err(error))
+            }
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub(crate) async fn request_json_with_fallback(

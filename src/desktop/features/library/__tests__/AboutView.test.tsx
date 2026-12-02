@@ -51,7 +51,7 @@ describe('版本更新生命周期', () => {
     const { result } = renderHook(useUpdateChecker); await ready(); await act(() => result.current.handleCheckUpdate());
     expect(result.current.downloadingUpdate).toBe(false); expect(result.current.updateDownloadProgress).toBeNull();
     expect(mocks.toast).toHaveBeenLastCalledWith('签名不匹配，已为您打开官方发布页', 'error');
-    expect(open).toHaveBeenCalledWith('https://github.com/alanbulan/TuneFree_Mobile/releases', '_blank', 'noopener,noreferrer');
+    expect(open).toHaveBeenCalledWith('https://github.com/alanbulan/TuneFree/releases', '_blank', 'noopener,noreferrer');
     mocks.invoke.mockClear(); mocks.toast.mockClear(); open.mockClear();
     mocks.invoke.mockImplementation((command) => command === 'check_for_update' ? Promise.resolve({ version: '2' }) : Promise.reject(new IpcError('CANCELLED', 'cancel')));
     await act(() => result.current.handleCheckUpdate());
@@ -99,7 +99,7 @@ describe('关于页', () => {
     expect(screen.getByText(versions.react)).toBeTruthy(); expect(screen.getByText(versions.bloub)).toBeTruthy();
     expect(screen.getByRole('link', { name: new RegExp(`Tauri ${versions.tauri}`) })).toBeTruthy();
     fireEvent.click(screen.getByRole('link', { name: /版本发布/ })); await ready();
-    expect(mocks.invoke).toHaveBeenCalledWith('open_external_url', { url: 'https://github.com/alanbulan/TuneFree_Mobile/releases' });
+    expect(mocks.invoke).toHaveBeenCalledWith('open_external_url', { url: 'https://github.com/alanbulan/TuneFree/releases' });
     const open = vi.spyOn(window, 'open').mockReturnValue(null); mocks.invoke.mockRejectedValueOnce(new Error('open'));
     fireEvent.click(screen.getByRole('link', { name: /bloub/ })); await ready(); expect(open).toHaveBeenCalledWith('https://github.com/jeremy-prt/bloub', '_blank', 'noopener,noreferrer');
     const check = deferred<unknown>(); mocks.invoke.mockReturnValueOnce(check.promise);

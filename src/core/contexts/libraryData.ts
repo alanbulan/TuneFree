@@ -1,6 +1,9 @@
 import { stripRuntimeSongFields } from '../services/songStorage';
 import { normalizeMusicUrl } from '../services/musicUrl';
 import { getSongKey, type Playlist, type Song } from '../types';
+import { notifyStorageWriteFailure } from '../utils/safeStorage';
+
+const EXPORT_URL_REVOKE_DELAY_MS = 1_000;
 
 export interface LibraryBackup {
   favorites: Song[];
@@ -125,6 +128,7 @@ export const setStoredValue = (key: string, value: string) => {
     return true;
   } catch (error) {
     console.warn(`写入本地数据失败: ${key}`, error);
+    notifyStorageWriteFailure();
     return false;
   }
 };
@@ -256,10 +260,12 @@ export const exportLibraryData = (favorites: Song[], playlists: Playlist[]): Lib
     anchor.href = url;
     anchor.download = filename;
     anchor.click();
+    // 立即 revoke 在部分引擎（尤其是 WKWebView）里会中断刚发起的下载，延迟释放。
+    const objectUrl = url;
+    setTimeout(() => URL.revokeObjectURL(objectUrl), EXPORT_URL_REVOKE_DELAY_MS);
     return { ok: true, filename };
   } catch {
-    return { ok: false, error: '导出失败，请稍后再试' };
-  } finally {
     if (url) URL.revokeObjectURL(url);
+    return { ok: false, error: '导出失败，请稍后再试' };
   }
 };

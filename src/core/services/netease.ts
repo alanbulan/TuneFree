@@ -9,6 +9,9 @@ import { getPlatformSongDuration } from './songDuration';
 // 通过 CORS 代理直接调用网易云 API
 // ==============================
 
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+
 const getLyricText = (value: unknown): string => {
   if (typeof value === "string") return value;
   if (value && typeof value === "object" && typeof (value as { lyric?: unknown }).lyric === "string") {
@@ -76,21 +79,21 @@ const buildNeteaseLyricLegacyUrl = (id: string | number): string =>
 const fetchNeteaseLyricJson = async (
   url: string,
   signal?: AbortSignal,
-): Promise<any> => {
-  const proxied = await proxyFetchJson(url, 8000, signal);
+): Promise<Record<string, unknown> | null> => {
+  const proxied = asRecord(await proxyFetchJson(url, 8000, signal));
   if (proxied) return proxied;
   const linked = createLinkedAbort(signal, 5000);
   try {
     const resp = await fetch(url, { credentials: 'omit', signal: linked.signal });
     if (!resp.ok) { await resp.body?.cancel(); return null; }
-    return await resp.json();
+    return asRecord(await resp.json());
   } catch {
     throwIfAborted(signal);
     return null;
   } finally { linked.cleanup(); }
 };
 
-const extractNeteaseLyricTracks = (data: any) => ({
+const extractNeteaseLyricTracks = (data: Record<string, unknown> | null) => ({
   main: normalizeNeteaseLyricTrack(getLyricText(data?.lrc), true),
   translation: normalizeNeteaseLyricTrack(getLyricText(data?.tlyric), true),
   romanization: normalizeNeteaseLyricTrack(getLyricText(data?.romalrc), true),
@@ -116,15 +119,16 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 
 const fetchNeteaseJsonWithRetry = async (
   url: string,
-  isValid: (data: any) => boolean,
-): Promise<any> => {
+  isValid: (data: Record<string, unknown> | null) => boolean,
+): Promise<Record<string, unknown> | null> => {
   const retryDelays = [180, 360, 720];
 
   for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
-    const data = await proxyFetchJson(url);
+    const data = asRecord(await proxyFetchJson(url));
     if (isValid(data)) return data;
-    if (attempt < retryDelays.length) {
-      await wait(retryDelays[attempt]);
+    const retryDelay = retryDelays[attempt];
+    if (retryDelay !== undefined) {
+      await wait(retryDelay);
     }
   }
 
@@ -146,11 +150,12 @@ export const searchNetease = async (
   const offset = (page - 1) * limit;
   const url = `https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(keyword)}&type=1&offset=${offset}&limit=${limit}`;
 
-  const data = await proxyFetchJson(url, 8000, signal);
-  const songs = data?.result?.songs;
+  const data = asRecord(await proxyFetchJson(url, 8000, signal));
+  const result = asRecord(data?.result);
+  const songs = result?.songs;
 
   if (!Array.isArray(songs)) {
-    if (data?.code === 200 && data?.result?.songCount === 0) return [];
+    if (data?.code === 200 && result?.songCount === 0) return [];
     throw new Error('网易云搜索响应不可用');
   }
 
@@ -202,9 +207,9 @@ export const getNeteaseTopListDetail = async (
   const url = `https://music.163.com/api/v6/playlist/detail?id=${id}&n=30`;
   const data = await fetchNeteaseJsonWithRetry(
     url,
-    (value) => Array.isArray(value?.playlist?.tracks),
+    (value) => Array.isArray(asRecord(value?.playlist)?.tracks),
   );
-  const tracks = data?.playlist?.tracks;
+  const tracks = asRecord(data?.playlist)?.tracks;
 
   if (!tracks || !Array.isArray(tracks)) return [];
 

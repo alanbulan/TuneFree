@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::error::{CommandError, CommandResult, ErrorCode};
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/lyric_readiness.rs"]
 mod tests;
 

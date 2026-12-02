@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getStoredJson, getStoredValue, normalizeSongArray, parseLibraryImport, removeStoredValue } from '../libraryData';
+import { exportLibraryData, getStoredJson, getStoredValue, normalizeSongArray, parseLibraryImport, removeStoredValue } from '../libraryData';
 import { LIBRARY_KEY, persistLibrary } from '../libraryStorage';
 import { loadStoredCurrentSong, persistCurrentSong } from '../playerPersistence';
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 describe('存储边界失败', () => {
   it('权限拒绝时读取采用默认值，删除失败不会抛出', () => {
@@ -38,5 +38,27 @@ describe('存储边界失败', () => {
     expect(() => persistCurrentSong(song)).not.toThrow();
     expect(localStorage.getItem('tunefree_current_song')).toBeNull();
     expect(parseLibraryImport('{"version":4}')).toEqual({ ok: false, error: '导入文件缺少收藏或歌单数据' });
+  });
+
+  it('导出曲库时延迟释放对象 URL，点击异常时立即释放', () => {
+    vi.useFakeTimers();
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export-1');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const result = exportLibraryData([], []);
+    expect(result.ok).toBe(true);
+    expect(click).toHaveBeenCalledOnce();
+    expect(revoke).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(999);
+    expect(revoke).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(revoke).toHaveBeenCalledWith('blob:export-1');
+
+    create.mockReturnValueOnce('blob:export-2');
+    click.mockImplementationOnce(() => { throw new Error('click blocked'); });
+    expect(exportLibraryData([], [])).toEqual({ ok: false, error: '导出失败，请稍后再试' });
+    expect(revoke).toHaveBeenCalledWith('blob:export-2');
   });
 });

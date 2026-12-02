@@ -1,6 +1,6 @@
 use super::*;
 use crate::recommendation::credential_store::test_fixture::Credentials;
-use crate::recommendation::service::tests::initialized_service;
+use crate::recommendation::service::tests::{initialized_service, mock_app, LlmServer};
 use crate::test_support::config_input;
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
 async fn concurrent_requests_reuse_one_cloud_job() {
     let _credentials = Credentials::new().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     llm_config::save_config(
         &service.conn_handle().unwrap().lock(),
@@ -52,7 +52,7 @@ async fn concurrent_requests_reuse_one_cloud_job() {
 
 #[test]
 fn local_only_refresh_records_its_time_and_consumes_the_refresh_request() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     service
         .cloud_refresh_requested
@@ -74,8 +74,8 @@ fn local_only_refresh_records_its_time_and_consumes_the_refresh_request() {
 #[tokio::test]
 async fn invalidated_or_cleared_preparations_cannot_publish_stale_jobs() {
     let _credentials = Credentials::new().await;
-    let model = crate::test_support::LlmServer::contents(&[]).await;
-    let app = crate::test_support::app();
+    let model = LlmServer::contents(&[]).await;
+    let app = mock_app();
     for use_cloud in [false, true] {
         for clear_data in [false, true] {
             let service = initialized_service(&app);
@@ -131,7 +131,7 @@ async fn invalidated_or_cleared_preparations_cannot_publish_stale_jobs() {
 async fn a_published_job_receives_cancellation_when_data_is_cleared() {
     let _credentials = Credentials::new().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     llm_config::save_config(
         &service.conn_handle().unwrap().lock(),
@@ -169,7 +169,7 @@ async fn a_published_job_receives_cancellation_when_data_is_cleared() {
 #[test]
 fn a_failed_clear_keeps_the_previous_result_and_publishes_cancellation() {
     use tauri::Listener;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     let job = build_initial_job(true, &[], vec![]);
     *service.current_job_id.lock() = Some(job.job_id.clone());
@@ -211,7 +211,7 @@ fn a_failed_clear_keeps_the_previous_result_and_publishes_cancellation() {
 
 #[test]
 fn recommendation_clicks_keep_inflight_jobs_and_dismissal_retries_update_once() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     let song: RecSong = serde_json::from_value(serde_json::json!({
         "id":"click", "source":"qq", "name":"歌曲", "artist":"歌手", "album":""
@@ -273,7 +273,7 @@ fn recommendation_clicks_keep_inflight_jobs_and_dismissal_retries_update_once() 
 
 #[tokio::test]
 async fn dynamic_refresh_debounces_and_stops_for_disabled_or_invalidated_requests() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let debounced = initialized_service(&app);
     let disabled = initialized_service(&app);
     disabled
@@ -345,7 +345,7 @@ async fn dynamic_refresh_debounces_and_stops_for_disabled_or_invalidated_request
 
 #[tokio::test]
 async fn dynamic_refresh_respects_the_minimum_interval_and_retries_after_a_running_job() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let throttled = initialized_service(&app);
     throttled.last_dynamic_refresh_at.store(
         catalog::now_ms() - DYNAMIC_REFRESH_MIN_INTERVAL_MS + 25_000,
@@ -389,7 +389,7 @@ async fn dynamic_refresh_respects_the_minimum_interval_and_retries_after_a_runni
 #[tokio::test]
 async fn invalidation_emits_the_superseded_job_before_scheduling_a_refresh() {
     use tauri::Listener;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     let job = build_initial_job(true, &[], vec![]);
     service

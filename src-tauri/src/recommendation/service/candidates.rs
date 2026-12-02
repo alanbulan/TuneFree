@@ -14,31 +14,42 @@ impl RecommendationService {
             context: Some("similar".to_string()),
         };
         self.local_recommendations(&query, "local")
-            .map_err(CommandError::database)
     }
 
     pub(super) fn local_recommendations(
         &self,
         query: &RecommendationQuery,
         recommendation_source: &str,
-    ) -> Result<Vec<RecommendationItem>, String> {
-        let handle = self.conn_handle().map_err(|error| error.message.clone())?;
+    ) -> CommandResult<Vec<RecommendationItem>> {
+        let handle = self.conn_handle()?;
         let request_id = new_request_id();
-        // SQL 召回与排序在锁内完成；MMR 重排等纯计算移到锁外，
+        // SQL 召回与排序在锁内共享同一份 top_profile_tokens；MMR 重排等纯计算移到锁外，
         // 缩短全局连接锁的持有时间。
         let candidates = {
             let conn = handle.lock();
             if let Some(seed) = &query.seed {
                 catalog::upsert_track(&conn, seed)
-                    .map_err(|e| format!("保存相似推荐种子失败: {}", e))?;
+                    .map_err(|error| CommandError::from_sqlite("保存相似推荐种子失败", error))?;
             }
-            let mut candidates = recall::collect_candidates(&conn, query.seed.as_ref(), 500)
-                .map_err(|e| format!("召回推荐候选失败: {}", e))?;
+            let profile_tokens = profile::top_profile_tokens(&conn, 30)
+                .map_err(|error| CommandError::from_sqlite("读取本地推荐画像失败", error))?;
+            let mut candidates = recall::collect_candidates_with_profile(
+                &conn,
+                query.seed.as_ref(),
+                &profile_tokens,
+                500,
+            )
+            .map_err(|error| CommandError::from_sqlite("召回推荐候选失败", error))?;
             if let Some(seed) = query.seed.as_ref() {
                 candidates.retain(|candidate| !is_seed_song(&candidate.song, seed));
             }
-            rank::rank_candidates(&conn, candidates, query.seed.as_ref())
-                .map_err(|e| format!("推荐排序失败: {}", e))?
+            rank::rank_candidates_with_profile(
+                &conn,
+                candidates,
+                query.seed.as_ref(),
+                &profile_tokens,
+            )
+            .map_err(|error| CommandError::from_sqlite("推荐排序失败", error))?
         };
         let limit = query.limit.unwrap_or(30).clamp(1, 50);
         let candidates = rerank::mmr(candidates, limit);

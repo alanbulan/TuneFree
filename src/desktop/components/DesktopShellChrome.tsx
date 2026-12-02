@@ -2,10 +2,11 @@ import { useId, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BoxesIcon, HomeIcon, InfoIcon, LibraryIcon, SearchIcon,
   SettingsIcon, SidebarCollapseIcon, SidebarExpandIcon } from '../../core/components/Icons';
-import { BookHeart, CircleUserRound, FolderDown, Laptop, Moon, Sun, TextSearch } from 'lucide-react';
+import { BookHeart, CircleUserRound, FolderDown, Laptop, Minus, Moon, Square, Sun, TextSearch, X } from 'lucide-react';
 import { useTheme } from '../../core/contexts/ThemeContext';
 import { getCurrentWindow, isTauri } from '../../core/ipc';
 import type { DesktopView } from '../types';
+import { detectDesktopPlatform, hasWindowsCaptionFont } from '../utils/platform';
 import MotionChoice from './MotionChoice';
 import Tooltip from './Tooltip';
 
@@ -39,6 +40,16 @@ const handleWindowControl = async (action: 'minimize' | 'maximize' | 'close') =>
   }
 };
 
+function CaptionGlyph({ action, useFluentFont }: { action: 'minimize' | 'maximize' | 'close'; useFluentFont: boolean }) {
+  if (useFluentFont) {
+    const glyph = action === 'minimize' ? '\uE921' : action === 'maximize' ? '\uE922' : '\uE8BB';
+    return <span className="win-caption-glyph" aria-hidden="true">{glyph}</span>;
+  }
+  if (action === 'minimize') return <Minus size={12} strokeWidth={1.6} aria-hidden="true" />;
+  if (action === 'maximize') return <Square size={10} strokeWidth={1.6} aria-hidden="true" />;
+  return <X size={12} strokeWidth={1.6} aria-hidden="true" />;
+}
+
 interface WindowBarProps {
   view: DesktopView;
   commandQuery: string;
@@ -48,53 +59,61 @@ interface WindowBarProps {
 
 export function WindowBar({ view, commandQuery, onCommandQueryChange, onCommandSearch }: WindowBarProps) {
   const { themeMode, setThemeMode } = useTheme();
+  const native = isTauri();
+  const platform = detectDesktopPlatform();
+  const isNativeMac = native && platform === 'macos';
+  const showCustomControls = native && !isNativeMac;
+  const useFluentFont = platform === 'windows' && hasWindowsCaptionFont();
   const themeLabel = themeMode === 'light' ? '浅色' : themeMode === 'dark' ? '深色' : '随系统';
   const nextThemeMode = themeMode === 'light' ? 'dark' : themeMode === 'dark' ? 'system' : 'light';
   const nextThemeLabel = nextThemeMode === 'light' ? '浅色' : nextThemeMode === 'dark' ? '深色' : '随系统';
   return (
-    <header className="window-bar" data-tauri-drag-region>
-      <div className="window-brand-zone" data-tauri-drag-region>
-        <div className="window-brand-lockup" aria-label="TuneFree Desktop" data-tauri-drag-region>
-          <img className="brand-mark" src="/icon.svg" alt="" aria-hidden="true" data-tauri-drag-region />
-          <span data-tauri-drag-region>TuneFree</span>
-        </div>
-        <Tooltip label={`当前主题：${themeLabel}\n点击切换到${nextThemeLabel}`}>
-          <button type="button" className="theme-toggle-btn brand-theme-toggle"
-            aria-label={`当前主题：${themeLabel}，点击切换到${nextThemeLabel}`}
-            onClick={() => setThemeMode(nextThemeMode)}>
-            <AnimatePresence initial={false} mode="wait">
-              <motion.span key={themeMode} className="theme-mode-icon"
-                initial={{ opacity: 0, rotate: -35, scale: 0.8 }} animate={{ opacity: 1, rotate: 0, scale: 1 }}
-                exit={{ opacity: 0, rotate: 35, scale: 0.8 }} transition={{ duration: 0.14 }}>
-                {themeMode === 'light' ? <Sun size={14} /> : themeMode === 'dark' ? <Moon size={14} /> : <Laptop size={14} />}
-              </motion.span>
-            </AnimatePresence>
-          </button>
-        </Tooltip>
-      </div>
+    <header className={`window-bar${isNativeMac ? ' is-macos' : ''}${showCustomControls ? ' has-caption-controls' : ''}`} data-tauri-drag-region>
+      <div className="window-bar-leading" data-tauri-drag-region />
       <div className="window-bar-search-zone" data-tauri-drag-region>
         {view !== 'search' && (
           <form className="command-search" onSubmit={onCommandSearch}>
-            <TextSearch size={15} />
+            <TextSearch size={14} />
             <input aria-label="搜索音乐" value={commandQuery}
               onChange={(event) => onCommandQueryChange(event.target.value)} placeholder="搜索歌曲、歌手或专辑" />
           </form>
         )}
         <div className="window-bar-drag-filler" data-tauri-drag-region />
       </div>
-      {isTauri() ? (
-        <div className="window-controls">
-          <Tooltip label="最小化" side="bottom">
-            <button className="win-btn minimize" onClick={() => void handleWindowControl('minimize')} aria-label="最小化" />
-          </Tooltip>
-          <Tooltip label="最大化" side="bottom">
-            <button className="win-btn maximize" onClick={() => void handleWindowControl('maximize')} aria-label="最大化" />
-          </Tooltip>
-          <Tooltip label="关闭" side="bottom">
-            <button className="win-btn close" onClick={() => void handleWindowControl('close')} aria-label="关闭" />
-          </Tooltip>
-        </div>
-      ) : <div />}
+      <div className="window-bar-trailing" data-tauri-drag-region>
+        <Tooltip label={`当前主题：${themeLabel}\n点击切换到${nextThemeLabel}`} side="bottom">
+          <button type="button" className="theme-toggle-btn"
+            aria-label={`当前主题：${themeLabel}，点击切换到${nextThemeLabel}`}
+            onClick={() => setThemeMode(nextThemeMode)}>
+            <AnimatePresence initial={false} mode="wait">
+              <motion.span key={themeMode} className="theme-mode-icon"
+                initial={{ opacity: 0, rotate: -35, scale: 0.8 }} animate={{ opacity: 1, rotate: 0, scale: 1 }}
+                exit={{ opacity: 0, rotate: 35, scale: 0.8 }} transition={{ duration: 0.14 }}>
+                {themeMode === 'light' ? <Sun size={15} /> : themeMode === 'dark' ? <Moon size={15} /> : <Laptop size={15} />}
+              </motion.span>
+            </AnimatePresence>
+          </button>
+        </Tooltip>
+        {showCustomControls && (
+          <div className="window-controls">
+            <Tooltip label="最小化" side="bottom">
+              <button type="button" className="win-btn minimize" onClick={() => void handleWindowControl('minimize')} aria-label="最小化">
+                <CaptionGlyph action="minimize" useFluentFont={useFluentFont} />
+              </button>
+            </Tooltip>
+            <Tooltip label="最大化" side="bottom">
+              <button type="button" className="win-btn maximize" onClick={() => void handleWindowControl('maximize')} aria-label="最大化">
+                <CaptionGlyph action="maximize" useFluentFont={useFluentFont} />
+              </button>
+            </Tooltip>
+            <Tooltip label="关闭" side="bottom">
+              <button type="button" className="win-btn close" onClick={() => void handleWindowControl('close')} aria-label="关闭">
+                <CaptionGlyph action="close" useFluentFont={useFluentFont} />
+              </button>
+            </Tooltip>
+          </div>
+        )}
+      </div>
     </header>
   );
 }
@@ -111,7 +130,10 @@ export function DesktopSidebar({ view, collapsed, onToggle, onViewChange }: Side
   return (
     <aside className="sidebar">
       <div className="sidebar-topline">
-        <span className="sidebar-title">音乐空间</span>
+        <div className="sidebar-brand" aria-label="TuneFree Desktop">
+          <img className="brand-mark" src="/icon.svg" alt="" aria-hidden="true" />
+          <span className="sidebar-title">TuneFree</span>
+        </div>
         <Tooltip label={collapsed ? '展开侧边菜单' : '收起侧边菜单'}>
           <button type="button" className="sidebar-toggle"
             aria-label={collapsed ? '展开侧边菜单' : '收起侧边菜单'} onClick={onToggle}>
@@ -125,8 +147,8 @@ export function DesktopSidebar({ view, collapsed, onToggle, onViewChange }: Side
             {group.label && <p className="sidebar-section-title">{group.label}</p>}
             <div className={`nav-group${index === 2 ? ' nav-group-secondary' : ''}`}>
               {group.items.map((item) => (
-                <Tooltip key={item.view} label={item.label}>
-                  <MotionChoice selected={view === item.view} indicatorId={indicatorId}
+                <Tooltip key={item.view} label={item.label} disabled={!collapsed}>
+                  <MotionChoice selected={view === item.view} indicatorId={`${indicatorId}-${collapsed ? 'collapsed' : 'expanded'}`}
                     className="nav-button" aria-label={item.label} aria-pressed={undefined}
                     aria-current={view === item.view ? 'page' : undefined}
                     onClick={() => onViewChange(item.view)}>

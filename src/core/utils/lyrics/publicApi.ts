@@ -37,8 +37,9 @@ export const mergeLyricTracks = (bundle: LyricTrackBundle): string => {
   ];
   const nonEmpty = entries.map(([type, value]) => [type, value?.trim() || ''] as const)
     .filter(([, value]) => value.length > 0);
-  if (nonEmpty.length === 0) return '';
-  if (nonEmpty.length === 1 && nonEmpty[0][0] === 'main') return nonEmpty[0][1];
+  const firstEntry = nonEmpty[0];
+  if (!firstEntry) return '';
+  if (nonEmpty.length === 1 && firstEntry[0] === 'main') return firstEntry[1];
   return nonEmpty.map(([type, value]) => `[tunefree:${type}]\n${value}`).join('\n\n');
 };
 export const mergeTranslatedLyrics = (main: string, trans: string): string =>
@@ -93,7 +94,8 @@ export const findActiveLyricIndex = (
   let activeIndex = -1;
   while (low <= high) {
     const mid = (low + high) >>> 1;
-    if (getLyricLineTime(rows[mid], timingMode) <= targetTime) {
+    // 二分循环不变量保证 0 <= low <= mid <= high < rows.length。
+    if (getLyricLineTime(rows[mid]!, timingMode) <= targetTime) {
       activeIndex = mid; low = mid + 1;
     } else high = mid - 1;
   }

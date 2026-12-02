@@ -6,18 +6,18 @@ mod scheduling;
 mod state;
 mod updates;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/job_lifecycle.rs"]
 mod lifecycle_tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/dynamic_refresh.rs"]
 mod dynamic_refresh_tests;
 
 use cloud::{cloud_job_timeout_ms, run_cloud_job, CloudJobTask};
-use freshness::{cloud_refresh_decision, load_refresh_state, CloudRefreshContext};
+use freshness::{cloud_refresh_decision, load_refresh_state_with_watermarks, CloudRefreshContext};
 pub(super) use state::idle_job as cleared_job;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 use state::initial_job_detail;
 #[cfg(test)]
 pub(super) use state::is_current_generation;
@@ -67,23 +67,24 @@ impl RecommendationService {
         let conn = self.conn_handle()?;
         let context = recommendation_context(&query);
         let persisted = self.latest_cloud_recommendation_job(&context);
-        let (local, request_id) = self
-            .local_items_with_request(&query)
-            .map_err(CommandError::database)?;
+        let (local, request_id) = self.local_items_with_request(&query)?;
         let cloud_enabled = self.has_cloud_recommendation_config();
         let config = self.cloud_job_config();
         let now = catalog::now_ms();
-        let refresh_state = load_refresh_state(
+        let refresh_state = load_refresh_state_with_watermarks(
             &conn.lock(),
+            self.last_preference_changed_at.load(Ordering::SeqCst),
             self.last_cloud_refresh_at.load(Ordering::SeqCst),
         )
-        .map_err(|error| CommandError::database(format!("读取推荐刷新状态失败: {error}")))?;
+        .map_err(|error| CommandError::from_sqlite("读取推荐刷新状态失败", error))?;
+        let sync_error = self.initial_sync_error.lock().clone();
         let decision = cloud_refresh_decision(CloudRefreshContext {
             now,
             saved: persisted.as_ref(),
             config: &config,
             enabled: cloud_enabled,
             synced: self.initial_library_synced.load(Ordering::SeqCst),
+            sync_error: sync_error.as_deref(),
             requested: self.cloud_refresh_requested.load(Ordering::SeqCst),
             state: &refresh_state,
         });
@@ -136,7 +137,7 @@ impl RecommendationService {
     fn local_items_with_request(
         &self,
         query: &RecommendationQuery,
-    ) -> Result<(Vec<RecommendationItem>, String), String> {
+    ) -> CommandResult<(Vec<RecommendationItem>, String)> {
         let items = self.local_recommendations(query, "local")?;
         let request_id = items
             .first()
@@ -224,18 +225,28 @@ impl RecommendationService {
         self.recommendation_jobs.lock().get(&job_id).cloned()
     }
 
+    /// 读取 DB 配置后立刻释放锁，再检查系统凭据是否存在（不持 DB 锁调用钥匙串）。
     fn has_cloud_recommendation_config(&self) -> bool {
         let Ok(conn) = self.conn_handle() else {
             return false;
         };
-        let conn = conn.lock();
-        let Ok(config) = llm_config::load_config(&conn) else {
-            return false;
+        let (config, credential_state) = {
+            let guard = conn.lock();
+            let Ok(config) = llm_config::load_config(&guard) else {
+                return false;
+            };
+            let Ok(state) =
+                crate::recommendation::credential_store::load_db_credential_state(&guard)
+            else {
+                return false;
+            };
+            (config, state)
         };
         config.enabled
             && !config.base_url.trim().is_empty()
             && !config.model.trim().is_empty()
-            && crate::recommendation::credential_store::has_api_key(&conn).unwrap_or(false)
+            && crate::recommendation::credential_store::has_api_key_from_state(&credential_state)
+                .unwrap_or(false)
     }
 
     pub(super) fn is_recommendation_enabled(&self) -> bool {
@@ -267,7 +278,7 @@ impl RecommendationService {
         self.running_recommendation_job().is_some()
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     fn latest_cloud_recommendation_items(&self, context: &str) -> Option<Vec<RecommendationItem>> {
         self.latest_cloud_recommendation_job(context)
             .map(|job| job.items)

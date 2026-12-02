@@ -3,12 +3,19 @@ use super::super::test_fixture::Downloads;
 use super::*;
 use crate::app::error::ErrorCode;
 use serde_json::{json, Value};
+use std::net::SocketAddr;
 use tauri::{Listener, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn fixture() -> Downloads {
+const TEST_AUDIO_HOST: &str = "audio.test";
+
+fn fixture_for(address: Option<SocketAddr>) -> Downloads {
     let fixture = Downloads::new();
-    fixture.app.manage(DownloadClient(reqwest::Client::new()));
+    let mut builder = reqwest::Client::builder().no_proxy();
+    if let Some(address) = address {
+        builder = builder.resolve(TEST_AUDIO_HOST, address);
+    }
+    fixture.app.manage(DownloadClient(builder.build().unwrap()));
     fixture.app.manage(DownloadTaskRegistry::default());
     fixture
 }
@@ -20,9 +27,12 @@ fn metadata() -> DownloadMetadataInput {
     }
 }
 
-async fn response_server(response: &'static [u8]) -> (String, tokio::task::JoinHandle<String>) {
+async fn response_server(
+    response: &'static [u8],
+) -> (SocketAddr, String, tokio::task::JoinHandle<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/track", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{TEST_AUDIO_HOST}:{}/track", address.port());
     let task = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = vec![0; 4096];
@@ -30,7 +40,7 @@ async fn response_server(response: &'static [u8]) -> (String, tokio::task::JoinH
         stream.write_all(response).await.unwrap();
         String::from_utf8(request[..read].to_vec()).unwrap()
     });
-    (url, task)
+    (address, url, task)
 }
 
 async fn download(
@@ -39,10 +49,12 @@ async fn download(
     filename: &str,
     id: &str,
 ) -> CommandResult<DownloadedFile> {
-    download_song_to_local(
+    let client = fixture.app.state::<DownloadClient>();
+    let registry = fixture.app.state::<DownloadTaskRegistry>();
+    download_song_to_local_inner(
         fixture.app.handle().clone(),
-        fixture.app.state(),
-        fixture.app.state(),
+        &client.0,
+        &registry,
         url.into(),
         filename.into(),
         id.into(),
@@ -53,7 +65,10 @@ async fn download(
 
 #[tokio::test]
 async fn successful_command_commits_audio_metadata_and_progress_then_releases_the_task() {
-    let fixture = fixture();
+    let (address, url, server) =
+        response_server(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\naudio")
+            .await;
+    let fixture = fixture_for(Some(address));
     let progress = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
     let received = progress.clone();
     let listener = fixture.app.listen(DOWNLOAD_PROGRESS_EVENT, move |event| {
@@ -61,9 +76,6 @@ async fn successful_command_commits_audio_metadata_and_progress_then_releases_th
             .lock()
             .push(serde_json::from_str(event.payload()).unwrap());
     });
-    let (url, server) =
-        response_server(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\naudio")
-            .await;
     let result = download(&fixture, &url, "track.mp3", "download:ok")
         .await
         .unwrap();
@@ -88,13 +100,57 @@ async fn successful_command_commits_audio_metadata_and_progress_then_releases_th
 }
 
 #[tokio::test]
-async fn command_rejects_invalid_inputs_http_failures_and_incomplete_responses() {
-    let fixture = fixture();
+async fn local_proxy_url_is_unwrapped_before_downloading_without_leaking_token() {
+    let (address, upstream_url, server) =
+        response_server(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\naudio")
+            .await;
+    let fixture = fixture_for(Some(address));
+    let progress = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+    let received = progress.clone();
+    let listener = fixture.app.listen(DOWNLOAD_PROGRESS_EVENT, move |event| {
+        received
+            .lock()
+            .push(serde_json::from_str(event.payload()).unwrap());
+    });
+    let encoded_upstream = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", "secret-local-token")
+        .append_pair("url", &upstream_url)
+        .finish();
+    let proxied = format!("http://127.0.0.1:43210/api/cors-proxy?{encoded_upstream}");
+    let result = download(&fixture, &proxied, "unwrapped.mp3", "download:unwrap")
+        .await
+        .unwrap();
+    let request = server.await.unwrap();
+    assert!(!request.contains("secret-local-token"));
+    assert_eq!(std::fs::read(&result.filepath).unwrap(), b"audio");
+    assert!(progress.lock().iter().all(|event| {
+        let emitted = event["url"].as_str().unwrap();
+        emitted == upstream_url && !emitted.contains("secret-local-token")
+    }));
+    fixture.app.unlisten(listener);
+}
+
+#[tokio::test]
+async fn command_rejects_invalid_inputs_ssrf_targets_http_failures_and_incomplete_responses() {
+    let fixture = fixture_for(None);
     for (url, filename, id) in [
         ("bad-url", "track.mp3", "valid"),
         ("file:///secret", "track.mp3", "valid"),
-        ("http://localhost", "track.mp3", "bad/id"),
-        ("http://localhost", "../track.mp3", "valid"),
+        ("http://127.0.0.1:8080/secret", "track.mp3", "valid"),
+        ("http://localhost/secret", "track.mp3", "valid"),
+        ("http://192.168.1.1/lan", "track.mp3", "valid"),
+        (
+            "http://169.254.169.254/latest/meta-data",
+            "track.mp3",
+            "valid",
+        ),
+        (
+            "http://127.0.0.1:43210/api/cors-proxy?token=t&url=http%3A%2F%2F127.0.0.1%3A9%2Fsecret",
+            "track.mp3",
+            "valid",
+        ),
+        ("http://audio.test/song", "track.mp3", "bad/id"),
+        ("http://audio.test/song", "../track.mp3", "valid"),
     ] {
         assert_eq!(
             download(&fixture, url, filename, id)
@@ -102,16 +158,18 @@ async fn command_rejects_invalid_inputs_http_failures_and_incomplete_responses()
                 .err()
                 .unwrap()
                 .code,
-            ErrorCode::InvalidArgument
+            ErrorCode::InvalidArgument,
+            "should reject {url} / {filename} / {id}"
         );
     }
     for response in [
         &b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"[..],
         &b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nx"[..],
     ] {
-        let (url, server) = response_server(response).await;
+        let (address, url, server) = response_server(response).await;
+        let failed_fixture = fixture_for(Some(address));
         assert_eq!(
-            download(&fixture, &url, "failed.mp3", "download:failed")
+            download(&failed_fixture, &url, "failed.mp3", "download:failed")
                 .await
                 .err()
                 .unwrap()
@@ -119,21 +177,35 @@ async fn command_rejects_invalid_inputs_http_failures_and_incomplete_responses()
             ErrorCode::DownloadFailed
         );
         server.await.unwrap();
+        assert!(read_downloads_json(&failed_fixture.dir.0)
+            .unwrap()
+            .is_empty());
+        assert_eq!(std::fs::read_dir(&failed_fixture.dir.0).unwrap().count(), 0);
+        assert!(failed_fixture
+            .app
+            .state::<DownloadTaskRegistry>()
+            .tasks
+            .lock()
+            .is_empty());
     }
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", closed.local_addr().unwrap());
+    let closed_addr = closed.local_addr().unwrap();
+    let url = format!("http://{TEST_AUDIO_HOST}:{}/dead", closed_addr.port());
     drop(closed);
+    let closed_fixture = fixture_for(Some(closed_addr));
     assert_eq!(
-        download(&fixture, &url, "failed.mp3", "download:failed")
+        download(&closed_fixture, &url, "failed.mp3", "download:failed")
             .await
             .err()
             .unwrap()
             .code,
         ErrorCode::DownloadFailed
     );
-    assert!(read_downloads_json(&fixture.dir.0).unwrap().is_empty());
-    assert_eq!(std::fs::read_dir(&fixture.dir.0).unwrap().count(), 0);
-    assert!(fixture
+    assert!(read_downloads_json(&closed_fixture.dir.0)
+        .unwrap()
+        .is_empty());
+    assert_eq!(std::fs::read_dir(&closed_fixture.dir.0).unwrap().count(), 0);
+    assert!(closed_fixture
         .app
         .state::<DownloadTaskRegistry>()
         .tasks
@@ -143,11 +215,11 @@ async fn command_rejects_invalid_inputs_http_failures_and_incomplete_responses()
 
 #[tokio::test]
 async fn metadata_failure_preserves_the_completed_audio_and_reports_its_name() {
-    let fixture = fixture();
-    std::fs::write(fixture.dir.0.join("downloads.json"), b"broken json").unwrap();
-    let (url, server) =
+    let (address, url, server) =
         response_server(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\naudio")
             .await;
+    let fixture = fixture_for(Some(address));
+    std::fs::write(fixture.dir.0.join("downloads.json"), b"broken json").unwrap();
     let error = download(&fixture, &url, "kept.mp3", "download:metadata")
         .await
         .err()
@@ -168,9 +240,10 @@ async fn metadata_failure_preserves_the_completed_audio_and_reports_its_name() {
 
 #[tokio::test]
 async fn cancel_command_aborts_a_request_waiting_for_headers_and_releases_registration() {
-    let fixture = fixture();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{TEST_AUDIO_HOST}:{}/slow", address.port());
+    let fixture = fixture_for(Some(address));
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();

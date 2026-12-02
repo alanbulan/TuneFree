@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-recommendation-library"
+description = "Enables the sync_recommendation_library command without any pre-configured scope."
+commands.allow = ["sync_recommendation_library"]
+
+[[permission]]
+identifier = "deny-sync-recommendation-library"
+description = "Denies the sync_recommendation_library command without any pre-configured scope."
+commands.deny = ["sync_recommendation_library"]

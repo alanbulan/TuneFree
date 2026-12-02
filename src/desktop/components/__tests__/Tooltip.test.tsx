@@ -109,4 +109,30 @@ describe('Tooltip', () => {
     hover(); await advance(400);
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
+
+  it('禁用时不弹出，且切换禁用后立即收起已有提示', async () => {
+    stubRect({ top: 400, left: 200, bottom: 430, width: 60, height: 30 });
+    const view = render(
+      <Tooltip label="仅收起时提示" disabled>
+        <button type="button">目标</button>
+      </Tooltip>,
+    );
+    hover(); await advance(400);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    view.rerender(
+      <Tooltip label="仅收起时提示" disabled={false}>
+        <button type="button">目标</button>
+      </Tooltip>,
+    );
+    hover(); await advance(400);
+    expect(screen.getByRole('tooltip').textContent).toBe('仅收起时提示');
+
+    view.rerender(
+      <Tooltip label="仅收起时提示" disabled>
+        <button type="button">目标</button>
+      </Tooltip>,
+    );
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
 });

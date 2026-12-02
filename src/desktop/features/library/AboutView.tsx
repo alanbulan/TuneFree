@@ -48,7 +48,7 @@ const aboutDataSources = [
 ];
 
 const aboutLinks = [
-  { title: '版本发布', desc: '安装包与更新记录', href: 'https://github.com/alanbulan/TuneFree_Mobile/releases', icon: <GithubIcon size={18} /> },
+  { title: '版本发布', desc: '安装包与更新记录', href: 'https://github.com/alanbulan/TuneFree/releases', icon: <GithubIcon size={18} /> },
   { title: 'GD 音乐台', desc: '扩展音源服务', href: 'https://music.gdstudio.xyz/', icon: <MusicIcon size={18} /> },
   { title: `Tauri ${versions.tauri}`, desc: '桌面框架文档', href: 'https://v2.tauri.app/', icon: <BoxesIcon size={18} /> },
   { title: `Vite ${versions.vite}`, desc: '前端构建文档', href: 'https://vite.dev/', icon: <RocketIcon size={18} /> },

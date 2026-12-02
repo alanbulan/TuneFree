@@ -25,9 +25,8 @@ fn apply_desktop_lyric_lock<R: Runtime>(
         .map_err(|error| lyric_window_error("同步桌面歌词锁定状态失败", error))
 }
 
-#[tauri::command]
-pub(crate) async fn show_desktop_lyric_window(
-    app_handle: tauri::AppHandle,
+pub(crate) async fn show_desktop_lyric_window_inner<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     lock: bool,
 ) -> CommandResult<()> {
     let lyric_window = app_handle
@@ -49,8 +48,15 @@ pub(crate) async fn show_desktop_lyric_window(
 }
 
 #[tauri::command]
-pub(crate) fn set_desktop_lyric_lock(
+pub(crate) async fn show_desktop_lyric_window(
     app_handle: tauri::AppHandle,
+    lock: bool,
+) -> CommandResult<()> {
+    show_desktop_lyric_window_inner(&app_handle, lock).await
+}
+
+pub(crate) fn set_desktop_lyric_lock_inner<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     lock: bool,
 ) -> CommandResult<()> {
     let lyric_window = app_handle
@@ -60,7 +66,16 @@ pub(crate) fn set_desktop_lyric_lock(
 }
 
 #[tauri::command]
-pub(crate) async fn hide_desktop_lyric_window(app_handle: tauri::AppHandle) -> CommandResult<()> {
+pub(crate) fn set_desktop_lyric_lock(
+    app_handle: tauri::AppHandle,
+    lock: bool,
+) -> CommandResult<()> {
+    set_desktop_lyric_lock_inner(&app_handle, lock)
+}
+
+pub(crate) async fn hide_desktop_lyric_window_inner<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> CommandResult<()> {
     let lyric_window = app_handle
         .get_webview_window("desktop-lyric")
         .ok_or_else(|| CommandError::window_unavailable("找不到桌面歌词窗口"))?;
@@ -76,4 +91,9 @@ pub(crate) async fn hide_desktop_lyric_window(app_handle: tauri::AppHandle) -> C
         .hide()
         .map_err(|error| lyric_window_error("隐藏桌面歌词失败", error))?;
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn hide_desktop_lyric_window(app_handle: tauri::AppHandle) -> CommandResult<()> {
+    hide_desktop_lyric_window_inner(&app_handle).await
 }

@@ -108,9 +108,31 @@ impl CommandError {
         Self::new(ErrorCode::Database, message)
     }
 
+    pub fn from_sqlite(context: &str, error: rusqlite::Error) -> Self {
+        log::warn!("{}: {}", context, error);
+        if is_sqlite_busy(&error) {
+            Self::busy(format!("{context}，请稍后重试"))
+        } else {
+            Self::database(context)
+        }
+    }
+
     pub fn window_unavailable(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::WindowUnavailable, message)
     }
+}
+
+pub fn is_sqlite_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
+                ..
+            },
+            _,
+        )
+    )
 }
 
 impl std::fmt::Display for CommandError {
@@ -144,7 +166,11 @@ impl From<serde_json::Error> for CommandError {
 impl From<rusqlite::Error> for CommandError {
     fn from(error: rusqlite::Error) -> Self {
         log::warn!("数据库操作失败: {}", error);
-        Self::database("本地数据读写失败")
+        if is_sqlite_busy(&error) {
+            Self::busy("本地数据正忙，请稍后重试")
+        } else {
+            Self::database("本地数据读写失败")
+        }
     }
 }
 
@@ -157,10 +183,11 @@ impl From<tauri::Error> for CommandError {
 
 impl From<reqwest::Error> for CommandError {
     fn from(error: reqwest::Error) -> Self {
-        // Upstream errors can embed hostnames and ports; keep those in the log
-        // and hand the renderer a generic summary.
-        log::warn!("网络请求失败: {}", error);
-        if error.is_timeout() {
+        // Upstream errors can embed hostnames, ports, or token query strings;
+        // strip the URL before logging and hand the renderer a generic summary.
+        let is_timeout = error.is_timeout();
+        log::warn!("网络请求失败: {}", error.without_url());
+        if is_timeout {
             Self::new(ErrorCode::Timeout, "网络请求超时")
         } else {
             Self::network("网络请求失败")
@@ -279,6 +306,33 @@ mod tests {
         let error: CommandError = sqlite_error.into();
         assert_eq!(error.code, ErrorCode::Database);
         assert_eq!(error.message, "本地数据读写失败");
+
+        for raw_code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED] {
+            let busy_error = rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(raw_code),
+                Some("raw sqlite busy text".into()),
+            );
+            let mapped: CommandError = busy_error.into();
+            assert_eq!(mapped.code, ErrorCode::Busy);
+            assert!(!mapped.message.contains("raw sqlite"));
+
+            let busy_error = rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(raw_code),
+                Some("raw sqlite busy text".into()),
+            );
+            let contextual = CommandError::from_sqlite("写入推荐事件失败", busy_error);
+            assert_eq!(contextual.code, ErrorCode::Busy);
+            assert!(contextual.message.contains("写入推荐事件失败"));
+            assert!(!contextual.message.contains("raw sqlite"));
+        }
+
+        let syntax_error = rusqlite::Connection::open_in_memory()
+            .unwrap()
+            .execute("NOT SQL", [])
+            .unwrap_err();
+        let contextual = CommandError::from_sqlite("写入推荐事件失败", syntax_error);
+        assert_eq!(contextual.code, ErrorCode::Database);
+        assert_eq!(contextual.message, "写入推荐事件失败");
     }
 
     #[tokio::test]

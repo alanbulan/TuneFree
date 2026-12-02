@@ -11,8 +11,12 @@ interface CompanionDragState {
 
 // 保留已有版本的键名，组件重命名后仍恢复用户保存的位置。
 const STORAGE_KEY = 'tunefree_desktop_mira_position_v3';
-const DEFAULT_LEFT = 52;
-const DEFAULT_BOTTOM = 120;
+const DEFAULT_RIGHT = 28;
+const DEFAULT_BOTTOM = 100;
+const SIDEBAR_CLEARANCE = 232;
+const TOP_CLEARANCE = 52;
+const BOTTOM_CLEARANCE = 100;
+const WORKSPACE_BOTTOM_MARGIN = 4;
 const VIEWPORT_MARGIN = 8;
 const DEFAULT_WIDTH = 112;
 const DEFAULT_HEIGHT = 112;
@@ -20,12 +24,34 @@ const DRAG_THRESHOLD = 3;
 const GESTURE_HOLD_MS = 1800;
 const clamp = (value: number, min: number, max: number) =>
   Math.min(Math.max(value, min), Math.max(min, max));
-const clampPosition = (position: CompanionPosition, width: number, height: number): CompanionPosition => ({
-  x: clamp(position.x, VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN),
-  y: clamp(position.y, VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN),
-});
+/** 优先以 .workspace 为活动边界（自动避开顶栏、侧栏和底栏播放区），独立渲染时回退到视口安全边距。 */
+const getActivityBounds = (width: number, height: number) => {
+  const workspace = document.querySelector<HTMLElement>('.workspace')?.getBoundingClientRect();
+  if (workspace && workspace.width > 0 && workspace.height > 0) {
+    return {
+      minX: workspace.left + VIEWPORT_MARGIN,
+      maxX: workspace.right - width - VIEWPORT_MARGIN,
+      minY: workspace.top + VIEWPORT_MARGIN,
+      maxY: workspace.bottom - height - WORKSPACE_BOTTOM_MARGIN,
+    };
+  }
+  return {
+    minX: VIEWPORT_MARGIN,
+    maxX: window.innerWidth - width - VIEWPORT_MARGIN,
+    minY: TOP_CLEARANCE,
+    maxY: window.innerHeight - height - BOTTOM_CLEARANCE,
+  };
+};
+const clampPosition = (position: CompanionPosition, width: number, height: number): CompanionPosition => {
+  const { minX, maxX, minY, maxY } = getActivityBounds(width, height);
+  return {
+    x: clamp(position.x, minX, maxX),
+    y: clamp(position.y, minY, maxY),
+  };
+};
 const defaultPosition = (width: number, height: number) => clampPosition({
-  x: DEFAULT_LEFT, y: window.innerHeight - height - DEFAULT_BOTTOM,
+  x: Math.max(SIDEBAR_CLEARANCE, window.innerWidth - width - DEFAULT_RIGHT),
+  y: window.innerHeight - height - DEFAULT_BOTTOM,
 }, width, height);
 const readStoredPosition = (): CompanionPosition | null => {
   try {
@@ -114,7 +140,13 @@ export const useCompanionPosition = () => {
       setPosition((current) => clampPosition(current ?? defaultPosition(width, height), width, height));
     };
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const workspace = document.querySelector<HTMLElement>('.workspace');
+    const observer = workspace && typeof ResizeObserver === 'function' ? new ResizeObserver(handleResize) : null;
+    if (workspace) observer?.observe(workspace);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      observer?.disconnect();
+    };
   }, [getPetSize]);
 
   const handlePointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {

@@ -1,0 +1,21 @@
+# Rust 依赖供应链门禁（advisories / licenses）。
+# 由 .github/workflows/validate.yml 执行：
+#   cargo deny --manifest-path src-tauri/Cargo.toml --locked check advisories licenses
+
+[advisories]
+ignore = []
+
+[licenses]
+# 仅放行当前依赖树实际所需的许可证；新增依赖引入未知许可证时阻断 CI。
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8

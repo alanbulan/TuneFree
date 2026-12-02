@@ -34,24 +34,34 @@ export {
 
 const NETEASE_SONG_DETAIL_BATCH = 100;
 
-const neteaseSongFromTrack = (s: any): Song => ({
-  id: String(s.id),
-  name: s.name || "",
-  artist:
-    (s.ar || s.artists)?.map((a: any) => a.name).join(", ") || "",
-  album: s.al?.name || s.album?.name || "",
-  pic: fixUrl(s.al?.picUrl || s.album?.picUrl || ""),
-  source: "netease" as const,
-});
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+
+const asRecordArray = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value) ? (value as Record<string, unknown>[]) : [];
+
+const neteaseSongFromTrack = (raw: unknown): Song => {
+  const s = asRecord(raw) ?? {};
+  const artists = Array.isArray(s.ar) ? s.ar : Array.isArray(s.artists) ? s.artists : [];
+  const album = asRecord(s.al) ?? asRecord(s.album);
+  return {
+    id: String(s.id),
+    name: String(s.name || ""),
+    artist: artists.map((a) => String(asRecord(a)?.name ?? "")).join(", "),
+    album: String(album?.name || ""),
+    pic: fixUrl(String(album?.picUrl || "")),
+    source: "netease" as const,
+  };
+};
 
 const fetchNeteaseSongsByIds = async (ids: string[]): Promise<Song[]> => {
   const result: Song[] = [];
   for (let i = 0; i < ids.length; i += NETEASE_SONG_DETAIL_BATCH) {
     const batch = ids.slice(i, i + NETEASE_SONG_DETAIL_BATCH);
     try {
-      const data = await proxyFetchJson(
+      const data = asRecord(await proxyFetchJson(
         `https://music.163.com/api/song/detail?ids=[${batch.join(",")}]`,
-      );
+      ));
       const songs = data?.songs;
       if (Array.isArray(songs)) {
         result.push(...songs.map(neteaseSongFromTrack));
@@ -66,10 +76,10 @@ const fetchNeteaseSongsByIds = async (ids: string[]): Promise<Song[]> => {
 const importNeteasePlaylist = async (
   id: string,
 ): Promise<ImportedPlaylistPayload | null> => {
-  const data = await proxyFetchJson(
+  const data = asRecord(await proxyFetchJson(
     `https://music.163.com/api/v6/playlist/detail?id=${id}&n=1000`,
-  );
-  const playlist = data?.playlist;
+  ));
+  const playlist = asRecord(data?.playlist);
   if (!playlist) return null;
 
   const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
@@ -77,7 +87,7 @@ const importNeteasePlaylist = async (
 
   // tracks 被接口截断时，用 trackIds 走 song/detail 分批补齐
   const allTrackIds: string[] = Array.isArray(playlist.trackIds)
-    ? playlist.trackIds.map((t: any) => String(t?.id)).filter(Boolean)
+    ? playlist.trackIds.map((t) => String(asRecord(t)?.id ?? "")).filter(Boolean)
     : [];
   if (allTrackIds.length > songs.length) {
     const existing = new Set(songs.map((s) => String(s.id)));
@@ -109,17 +119,22 @@ const importQQPlaylist = async (
   });
   if (!data) return null;
 
-  const list =
+  const nested = asRecord(data.data);
+  const list = asRecordArray(
     data.songlist ||
-    data.songList ||
-    data.data?.songlist ||
-    data.data?.songList ||
-    [];
+      data.songList ||
+      nested?.songlist ||
+      nested?.songList,
+  );
   const songs = normalizeSongs(list, "qq");
   if (songs.length === 0) return null;
 
   const name =
-    data.dirinfo?.title || data.dirInfo?.title || data.title || data.name || id;
+    asRecord(data.dirinfo)?.title ||
+    asRecord(data.dirInfo)?.title ||
+    data.title ||
+    data.name ||
+    id;
   return { name: String(name), songs };
 };
 
@@ -127,7 +142,7 @@ const importQQPlaylist = async (
 // 直连：酷我歌单（nplserver pl.svc，单引号 dict 容错）
 // ==============================
 
-const fetchTolerantJson = async (rawUrl: string): Promise<any> => {
+const fetchTolerantJson = async (rawUrl: string): Promise<unknown> => {
   const resp = await proxyFetch(rawUrl);
   if (!resp) return null;
   const text = await resp.text();
@@ -142,7 +157,7 @@ const fetchTolerantJson = async (rawUrl: string): Promise<any> => {
     /* 继续尝试 */
   }
   const m = text.match(/^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s);
-  if (m) {
+  if (m?.[1]) {
     try {
       return JSON.parse(m[1]);
     } catch {
@@ -155,24 +170,25 @@ const fetchTolerantJson = async (rawUrl: string): Promise<any> => {
 const importKuwoPlaylist = async (
   id: string,
 ): Promise<ImportedPlaylistPayload | null> => {
-  const data = await fetchTolerantJson(
+  const data = asRecord(await fetchTolerantJson(
     `http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=${id}&pn=0&rn=500&encode=utf-8&keyset=pl2012&identity=kuwo`,
-  );
+  ));
   if (!data) return null;
 
-  const list =
+  const nested = asRecord(data.data);
+  const list = asRecordArray(
     data.musiclist ||
-    data.musicList ||
-    data.list ||
-    data.data?.musiclist ||
-    data.data?.musicList ||
-    data.data?.list ||
-    [];
+      data.musicList ||
+      data.list ||
+      nested?.musiclist ||
+      nested?.musicList ||
+      nested?.list,
+  );
   const songs = await batchFetchKuwoCovers(normalizeSongs(list, "kuwo"));
   if (songs.length === 0) return null;
 
   const name =
-    data.title || data.name || data.playlist?.name || data.data?.name || id;
+    data.title || data.name || asRecord(data.playlist)?.name || nested?.name || id;
   return { name: String(name), songs };
 };
 
@@ -184,7 +200,7 @@ const importKuwoPlaylist = async (
 const evaluateTemplateExpression = (
   expression: string,
   variables: Record<string, string>,
-): any => {
+): string | number => {
   const trimmed = expression.trim();
 
   if (trimmed.startsWith("parseInt(") && trimmed.endsWith(")")) {
@@ -223,15 +239,14 @@ const replaceTemplates = (
   template: string,
   variables: Record<string, string>,
 ): string =>
-  template.replace(/\{\{(.*?)\}\}/g, (_, expr) => {
-    const value = evaluateTemplateExpression(expr, variables);
-    return value === null || value === undefined ? "" : String(value);
-  });
+  template.replace(/\{\{(.*?)\}\}/g, (_, expr: string) =>
+    String(evaluateTemplateExpression(expr, variables)),
+  );
 
 const resolveTemplateValue = (
-  value: any,
+  value: unknown,
   variables: Record<string, string>,
-): any => {
+): unknown => {
   if (typeof value === "string") {
     if (value.startsWith("{{") && value.endsWith("}}")) {
       return evaluateTemplateExpression(value.slice(2, -2), variables);
@@ -252,43 +267,49 @@ const resolveTemplateValue = (
   return value;
 };
 
-const extractImportSongList = (payload: any): any[] => {
-  if (Array.isArray(payload)) return payload;
-  if (!payload || typeof payload !== "object") return [];
+const extractImportSongList = (payload: unknown): Record<string, unknown>[] => {
+  if (Array.isArray(payload)) return payload as Record<string, unknown>[];
+  const record = asRecord(payload);
+  if (!record) return [];
 
+  const result = asRecord(record.result);
+  const data = asRecord(record.data);
   const candidates = [
-    payload.tracks,
-    payload.songs,
-    payload.list,
-    payload.songlist,
-    payload.playlist?.tracks,
-    payload.result?.tracks,
-    payload.result?.songs,
-    payload.data?.songlist,
-    payload.data?.songList,
-    payload.data?.song?.list,
-    payload.toplist?.data?.songInfoList,
-    payload.musiclist,
-    payload.musicList,
-    payload.abslist,
+    record.tracks,
+    record.songs,
+    record.list,
+    record.songlist,
+    asRecord(record.playlist)?.tracks,
+    result?.tracks,
+    result?.songs,
+    data?.songlist,
+    data?.songList,
+    asRecord(data?.song)?.list,
+    asRecord(asRecord(record.toplist)?.data)?.songInfoList,
+    record.musiclist,
+    record.musicList,
+    record.abslist,
   ];
   for (const candidate of candidates) {
-    if (Array.isArray(candidate) && candidate.length > 0) return candidate;
+    if (Array.isArray(candidate) && candidate.length > 0) {
+      return candidate as Record<string, unknown>[];
+    }
   }
-  if (Array.isArray(payload.data)) return payload.data;
+  if (Array.isArray(record.data)) return record.data as Record<string, unknown>[];
   return [];
 };
 
-const extractImportPlaylistName = (payload: any): string | null => {
-  if (!payload || typeof payload !== "object") return null;
-  return (
-    payload.name ||
-    payload.info?.name ||
-    payload.playlist?.name ||
-    payload.data?.name ||
-    payload.result?.name ||
-    null
-  );
+const extractImportPlaylistName = (payload: unknown): string | null => {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const candidate =
+    record.name ||
+    asRecord(record.info)?.name ||
+    asRecord(record.playlist)?.name ||
+    asRecord(record.data)?.name ||
+    asRecord(record.result)?.name ||
+    null;
+  return candidate ? String(candidate) : null;
 };
 
 const importViaTuneHub = async (
@@ -298,10 +319,10 @@ const importViaTuneHub = async (
   const descriptorResp = await proxyFetchJsonWithValidator(
     `${TUNEHUB_API_BASE}/v1/methods/${source}/playlist`,
     {},
-    (data) => !!data && typeof data === "object",
+    (data): data is Record<string, unknown> => !!data && typeof data === "object",
   );
-  const descriptor = descriptorResp?.data;
-  if (!descriptor || typeof descriptor !== "object") return null;
+  const descriptor = asRecord(descriptorResp?.data);
+  if (!descriptor) return null;
 
   const variables: Record<string, string> = { id };
   const method = String(descriptor.method || "GET").toUpperCase();
@@ -327,7 +348,7 @@ const importViaTuneHub = async (
   }
 
   const body = resolveTemplateValue(descriptor.body, variables);
-  const options: RequestInit = { method, headers };
+  const options: Omit<RequestInit, "credentials" | "mode"> = { method, headers };
   if (method !== "GET" && body !== null && body !== undefined) {
     const hasContentType = Object.keys(headers).some(
       (k) => k.toLowerCase() === "content-type",
@@ -340,15 +361,15 @@ const importViaTuneHub = async (
     }
   }
 
-  const resp = await proxyFetch(url, options as any);
+  const resp = await proxyFetch(url, options);
   if (!resp) return null;
   const text = await resp.text();
-  let payload: any = null;
+  let payload: unknown = null;
   try {
     payload = JSON.parse(text);
   } catch {
     const m = text.match(/^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s);
-    if (m) {
+    if (m?.[1]) {
       try {
         payload = JSON.parse(m[1]);
       } catch {

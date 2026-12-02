@@ -5,9 +5,11 @@ import {
   getSongQualityKey,
   isAbortError,
   isUnsupportedSourcePlayError,
+  restoreAudioPosition,
   shouldUseCors,
 } from "./playerUtils";
 import { applyParsedMetadata } from "./songMetadata";
+import { readReportedQuality } from '../services/playbackQuality';
 import { normalizeProxyPlayableUrl, canAnalyseMediaUrl } from '../services/playbackMediaUrl';
 import type { AudioLifecycle } from "./useAudioLifecycle";
 import type { PlaybackControls } from "./usePlaybackControls";
@@ -15,7 +17,7 @@ import type { PlaybackRecovery } from "./usePlaybackRecovery";
 import type { PlayerRuntime } from "./usePlayerRuntime";
 import type { RecommendationPlayback } from "./useRecommendationPlayback";
 import type { SongResolver } from "./useSongResolver";
-import type { ParsedSongResolution } from './types';
+import type { ParsedSongResolution, PlaybackOrigin } from './types';
 
 export interface SongPlaybackDependencies {
   runtime: PlayerRuntime;
@@ -42,8 +44,8 @@ const reuseCurrentPlayback = async (
 ): Promise<boolean> => {
   const { runtime, audio, controls, resolver } = dependencies;
   const isCurrent = isSameSong(runtime.refs.currentSong.current, song);
-  const targetQuality = forceQuality || runtime.refs.audioQuality.current;
-  if (!isCurrent || targetQuality !== runtime.refs.activeQuality.current || forceQuality) return false;
+  if (!isCurrent || runtime.refs.pendingQualityChange.current || forceQuality) return false;
+  const targetQuality = runtime.refs.activeRequestQuality.current;
   const previousKey = runtime.refs.activeParsedCacheKey.current;
   if (previousKey && previousKey !== resolver.getParsedSongCacheKey(song, targetQuality)) return false;
   const activeAudio = runtime.refs.audio.current;
@@ -67,10 +69,8 @@ const beginPlaybackRequest = (
   const { runtime, audio, recommendation } = dependencies;
   const { refs } = runtime;
   const targetQuality = forceQuality || refs.audioQuality.current;
-  if (!forceQuality || targetQuality === refs.audioQuality.current) {
-    refs.pendingQualityChange.current = false;
-  }
   const isCurrentSong = isSameSong(refs.currentSong.current, song);
+  if (!isCurrentSong) refs.pendingQualityChange.current = false;
   if (!forceQuality) {
     recommendation.startPlaybackSession();
     refs.refreshedResolutions.current.clear();
@@ -88,7 +88,10 @@ const beginPlaybackRequest = (
   // 同曲换音质/恢复仍需旧绑定，才能识别解析回原ID时录音已变并清掉前一来源歌词。
   if (!isCurrentSong) refs.lyricBindings.current.clear();
   runtime.setIsLoading(true);
-  runtime.setPlaybackOrigin(null);
+  if (!isCurrentSong) {
+    refs.mediaOrigin.current = null;
+    runtime.setPlaybackOrigin(null);
+  }
   if (!forceQuality) refs.recoveryStage.current = "initial";
   if (!isCurrentSong && refs.audio.current) {
     refs.forceNoCorsPlayback.current = false;
@@ -113,11 +116,12 @@ const configureAudioSource = (
   request: PlaybackRequest,
   url: string,
   cacheKey: string | null,
+  origin: PlaybackOrigin & { quality: AudioQuality },
 ): HTMLAudioElement | null => {
   const { runtime, audio } = dependencies;
   const { refs } = runtime;
-  const resumeTime = request.isCurrentSong && request.isDifferentQuality
-    ? refs.audio.current?.currentTime || 0 : 0;
+  const resumeTime = request.isCurrentSong && !refs.audio.current?.ended
+    ? refs.audio.current?.currentTime ?? 0 : 0;
   const mediaUrl = refs.forceNoCorsPlayback.current ? url : normalizeProxyPlayableUrl(url);
   const needsCors = !refs.forceNoCorsPlayback.current &&
     (canAnalyseMediaUrl(mediaUrl) || shouldUseCors(mediaUrl));
@@ -131,11 +135,16 @@ const configureAudioSource = (
   }
   const activeAudio = refs.audio.current;
   if (!activeAudio) return null;
-  refs.activeQuality.current = request.targetQuality;
+  refs.activeRequestQuality.current = request.targetQuality;
+  refs.activeQuality.current = origin.quality;
+  refs.pendingQualityChange.current = false;
   refs.activeParsedCacheKey.current = cacheKey;
+  refs.mediaOrigin.current = origin;
+  runtime.setPlaybackOrigin(null);
   activeAudio.src = mediaUrl;
   activeAudio.load();
-  if (resumeTime > 0) activeAudio.currentTime = resumeTime;
+  restoreAudioPosition(activeAudio, resumeTime, () =>
+    refs.audio.current === activeAudio && refs.mediaOrigin.current === origin);
   return activeAudio;
 };
 
@@ -176,16 +185,19 @@ const startResolvedAudio = async (
   const { refs } = runtime;
   const url = request.fullSong.url;
   if (!url) return;
-  if (!configureAudioSource(dependencies, request, url, resolution.cacheKey)) return;
+  const parsed = resolution.parsed!;
+  const origin = {
+    source: parsed.playbackAccount || parsed.resolvedSource,
+    kind: parsed.playbackAccount ? 'account' : resolution.cacheKey === null ? 'offline' : 'source',
+    quality: readReportedQuality({ quality: parsed.playbackQuality }) ?? request.targetQuality,
+  } satisfies PlaybackOrigin;
+  if (!configureAudioSource(dependencies, request, url, resolution.cacheKey, origin)) return;
   try {
     const activeAudio = await audio.resumeAudioContext();
     if (!activeAudio || request.requestId !== refs.playRequestId.current) return;
     await activeAudio.play();
     if (request.requestId !== refs.playRequestId.current) return;
-    const parsed = resolution.parsed!;
-    runtime.setPlaybackOrigin({ source: parsed.playbackAccount || parsed.resolvedSource,
-      kind: parsed.playbackAccount ? 'account' : resolution.cacheKey === null ? 'offline' : 'source',
-      quality: parsed.playbackQuality || request.targetQuality });
+    runtime.setPlaybackOrigin(origin);
     recommendation.resetPlaybackState(request.fullSong);
     audio.syncPlaybackTime(true);
     runtime.setIsPlaying(true);
@@ -194,7 +206,7 @@ const startResolvedAudio = async (
     resolver.preloadNextSong(request.fullSong);
     recommendation.logPlaybackEvent(
       "play_start", request.fullSong, 0,
-      getFiniteAudioDuration(activeAudio), request.targetQuality,
+      getFiniteAudioDuration(activeAudio), refs.activeQuality.current,
     );
   } catch (error: unknown) {
     if (request.requestId === refs.playRequestId.current) {
@@ -238,6 +250,8 @@ export const executeSongPlayback = async (
     const resolution = await dependencies.resolver.resolveParsedSong(
       song, request.targetQuality, {
         signal: request.signal,
+        ...(forceQuality === dependencies.runtime.refs.audioQuality.current && request.isDifferentQuality
+          ? { forceRefresh: true } : {}),
         ...(failedUrls === undefined ? {} : {
           forceRefresh: true, rejectedUrls: failedUrls.filter(Boolean),
         }),

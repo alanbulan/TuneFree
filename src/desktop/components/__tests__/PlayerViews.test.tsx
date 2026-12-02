@@ -19,11 +19,12 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(), similar: vi.fn(), feedback: vi.fn(), download: vi.fn(), cancel: vi.fn(),
   downloading: false, cancelling: false, quality: null as null | 'flac', progress: null as number | null,
   actions: { playPrev: vi.fn(), playNext: vi.fn(), togglePlay: vi.fn(), togglePlayMode: vi.fn(),
-    setAudioQuality: vi.fn(), playQueue: vi.fn(), playSong: vi.fn(), clearQueue: vi.fn(), removeFromQueue: vi.fn() },
+    setAudioQuality: vi.fn(), playQueue: vi.fn(), playSong: vi.fn(), clearQueue: vi.fn(), removeFromQueue: vi.fn(), reorderQueue: vi.fn() },
 }));
 vi.mock('../../../core/contexts/PlayerContext', () => ({
   usePlayerNowPlaying: () => ({ currentSong: mocks.song, isPlaying: mocks.playing, isLoading: mocks.loading }),
   usePlayerQueueState: () => ({ queue: mocks.queue, playMode: mocks.mode }),
+  usePlayerPlayMode: () => ({ playMode: mocks.mode }),
   usePlayerSettings: () => ({ audioQuality: 'flac' }),
   usePlayerProgress: () => ({ currentTime: mocks.time, lyricOffsetSeconds: 0 }),
   usePlayerActions: () => mocks.actions,
@@ -135,15 +136,33 @@ describe('播放器操作', () => {
     mocks.cancelling = false; view.rerender(<DesktopTransport onExpand={expand} />); expect(screen.getByText('12%')).toBeTruthy();
     mocks.song = null; mocks.downloading = false; mocks.playing = false; view.rerender(<DesktopTransport onExpand={expand} />);
     expect(screen.getByRole('button', { name: '播放或暂停' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: '上一首' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: '下一首' }).hasAttribute('disabled')).toBe(true);
   });
 
-  it('全屏播放器支持键盘退出、焦点恢复和底部控制', () => {
+  it('全屏播放器支持键盘退出、焦点恢复、窄屏队列抽屉和底部控制', () => {
+    let mediaChange: (() => void) | null = null;
+    const media = {
+      matches: true,
+      addEventListener: (_event: string, listener: () => void) => { mediaChange = listener; },
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal('matchMedia', vi.fn((query: string) =>
+      query.includes('1000px')
+        ? media
+        : { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    ));
     const focus = document.createElement('button'); document.body.append(focus); focus.focus();
     const close = vi.fn(); const view = render(<DesktopFullPlayer isOpen onClose={close} onSearch={vi.fn()} />, { wrapper: Providers });
     click('上一首'); click('下一首'); click('播放或暂停'); click('切换播放模式');
     fireEvent.click(within(screen.getByRole('group', { name: '播放音质' })).getByRole('button', { name: '320K' }));
     expect(mocks.actions.setAudioQuality).toHaveBeenCalledWith('320k');
     click('喜欢当前歌曲'); act(() => mocks.toast.mock.lastCall![2].onClick()); click('喜欢当前歌曲'); click('取消喜欢');
+    click('查看播放队列'); expect(view.container.querySelector('.full-player-panel.is-queue-open')).toBeTruthy();
+    click('收起播放队列'); expect(view.container.querySelector('.full-player-panel.is-queue-open')).toBeNull();
+    click('查看播放队列'); media.matches = false; act(() => mediaChange?.());
+    expect(view.container.querySelector('.full-player-panel.is-queue-open')).toBeNull();
+    expect(screen.queryByRole('button', { name: '查看播放队列' })).toBeNull();
     fireEvent.keyDown(window, { key: 'Enter' }); fireEvent.keyDown(window, { key: 'Escape' }); click('收起播放器');
     fireEvent.click(view.container.querySelector('.full-player-backdrop')!); expect(close).toHaveBeenCalledTimes(3);
     mocks.song = null; mocks.queue = []; mocks.mode = 'shuffle'; view.rerender(<DesktopFullPlayer isOpen={false} onClose={close} onSearch={vi.fn()} />);
@@ -172,6 +191,36 @@ describe('播放器操作', () => {
     click('列表循环'); expect(mocks.actions.togglePlayMode).toHaveBeenCalled();
     fireEvent.click(screen.getAllByRole('button', { name: '从队列移除' })[1]); expect(mocks.actions.removeFromQueue).toHaveBeenCalledWith('2', 'qq');
     act(() => mocks.toast.mock.lastCall![2].onClick()); expect(mocks.actions.playQueue).toHaveBeenLastCalledWith([song, other], song);
+    const items = Array.from(view.container.querySelectorAll<HTMLDivElement>('.queue-item'));
+    items.forEach((el, idx) => {
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+        top: idx * 60, bottom: (idx + 1) * 60, height: 60, left: 0, right: 240, width: 240, x: 0, y: idx * 60, toJSON: () => ({}),
+      });
+    });
+    const dataTransfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+    const dispatchDrag = (type: string, target: HTMLElement, clientY = 0) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      fireEvent(target, event);
+    };
+    dispatchDrag('dragover', items[1], 100);
+    dispatchDrag('drop', items[1], 100);
+    expect(mocks.actions.reorderQueue).not.toHaveBeenCalled();
+    dispatchDrag('dragstart', items[0], 10);
+    dispatchDrag('dragover', items[0], 10);
+    dispatchDrag('dragover', items[1], 100);
+    dispatchDrag('dragover', items[1], 105);
+    expect(items[1].classList.contains('is-drop-after')).toBe(true);
+    dispatchDrag('drop', items[1], 100);
+    expect(mocks.actions.reorderQueue).toHaveBeenCalledWith(0, 1);
+    dispatchDrag('dragstart', items[1], 80);
+    dispatchDrag('dragover', items[0], 10);
+    expect(items[0].classList.contains('is-drop-before')).toBe(true);
+    dispatchDrag('drop', items[0], 10);
+    expect(mocks.actions.reorderQueue).toHaveBeenLastCalledWith(1, 0);
+    dispatchDrag('dragstart', items[0], 10);
+    dispatchDrag('dragend', items[0], 10);
+    expect(items[0].classList.contains('is-dragging')).toBe(false);
     click('清空待播队列'); expect(mocks.actions.clearQueue).toHaveBeenCalled(); act(() => mocks.toast.mock.lastCall![2].onClick());
     view.unmount(); mocks.queue = []; mocks.song = null; render(<FullPlayerQueue />); click('清空待播队列');
     expect(mocks.toast).toHaveBeenLastCalledWith('没有待播歌曲需要清空', 'info');

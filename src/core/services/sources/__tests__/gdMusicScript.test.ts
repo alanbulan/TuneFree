@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GD_MUSIC_SCRIPT } from '../builtin/gdMusicScript';
 import { BUILTIN_SCRIPTS } from '../builtin/builtinScripts';
 import { buildRuntimeSource } from '../runtime/runtimeSource';
+import { readSourceUrl } from '../diagnostics';
 import { createLxProvider } from '../lxProvider';
+import { getSourcePlaybackIssue } from '../playbackVerification';
 import { toAppPlatform } from '../platformMap';
 import { parseScriptMeta } from '../scriptMeta';
 import type { HostToSandboxMessage, LxSourceDeclaration, SandboxToHostMessage, SourceProxyEnvelope, SourceProxyPayload } from '../protocol';
@@ -28,6 +30,9 @@ const createHarness = (upstream: (payload: SourceProxyPayload) => SourceProxyEnv
   const context = createContext({
     console: { log() {}, info() {}, warn() {}, error() {} },
     TextEncoder, TextDecoder, atob, btoa, crypto: globalThis.crypto, Date,
+    fetch: () => { throw new Error('禁止直接 fetch'); },
+    XMLHttpRequest: function XMLHttpRequest() { throw new Error('禁止直接 XHR'); },
+    importScripts: () => { throw new Error('禁止 importScripts'); },
     addEventListener: (type: string, listener: typeof receive) => { if (type === 'message') receive = listener; },
     postMessage: (message: SandboxToHostMessage) => {
       if (message.kind === 'send' && message.event === 'inited') {
@@ -46,8 +51,11 @@ const createHarness = (upstream: (payload: SourceProxyPayload) => SourceProxyEnv
       }
     },
   });
-  runInContext(buildRuntimeSource({ appVersion: '1.1.31' }), context);
-  runInContext(GD_MUSIC_SCRIPT, context);
+  runInContext(buildRuntimeSource({
+    appVersion: '1.1.31',
+    code: GD_MUSIC_SCRIPT,
+    meta: parseScriptMeta(GD_MUSIC_SCRIPT, 'gd.js'),
+  }), context);
   const invoke = (source: string, action: string, info: Record<string, unknown> = {}): Promise<unknown> => {
     const callId = `test-${++seq}`;
     return new Promise((resolve, reject) => {
@@ -83,6 +91,7 @@ describe('GD 内置脚本与真实 LX 运行时', () => {
     expect(sources.wy.qualitys).toEqual(['128k', '320k', 'flac', 'flac24bit']);
     expect(sources.kw.qualitys).toEqual([]);
     expect(sources.joox.qualitys).toEqual([]);
+    expect(sources).toEqual(BUILTIN_SCRIPTS[0].declaredSources);
     expect(parseScriptMeta(GD_MUSIC_SCRIPT, 'gd.js')).toMatchObject({
       author: 'GD Studio', homepage: 'https://music.gdstudio.xyz/',
     });
@@ -109,6 +118,13 @@ describe('GD 内置脚本与真实 LX 运行时', () => {
         types: 'url', source: apiSource, id: '123', br: bitrate,
       });
     }
+  });
+
+  it.each([[128, '128k'], ['740', 'flac'], [999, 'flac24bit']])('透传 GD 回报的音质 %s', async (br, tier) => {
+    const harness = createHarness(timedUpstream({ url: 'https://cdn.test/audio', br }));
+    const onResolvedQuality = vi.fn();
+    await harness.provider('wy').getUrl!({ platform: 'netease', id: '123', quality: 'flac24bit', onResolvedQuality });
+    expect(onResolvedQuality).toHaveBeenCalledWith(tier);
   });
 
   it.each(['kw', 'joox'])('%s 不再声明播放地址，getUrl 直接返回空且不发请求', async (source) => {
@@ -211,7 +227,7 @@ describe('GD 内置脚本与真实 LX 运行时', () => {
       { ...track, id: null },
     ]));
     const songs = await harness.provider('joox').search!('歌曲', 'joox', 1, 20);
-    expect(songs.map(({ id, urlId, lyricId }) => ({ id, urlId, lyricId }))).toEqual([
+    expect(songs?.map(({ id, urlId, lyricId }) => ({ id, urlId, lyricId }))).toEqual([
       { id: 'track-id', urlId: 'track-id', lyricId: 'track-id' },
       { id: 'second-id', urlId: 'second-id', lyricId: 'second-id' },
     ]);
@@ -228,5 +244,31 @@ describe('GD 内置脚本与真实 LX 运行时', () => {
       ? envelope('1789380000') : envelope({ detail: 'Value of `source` is not supported.' }, 400));
     await expect(unsupported.invoke('wy', 'musicUrl', { musicInfo: { id: '123' } }))
       .rejects.toThrow('GD 公开接口目前不支持该平台（netease）');
+  });
+
+  it('上游响应包含试听标记时完整透传给播放校验层，避免放行试听音频', async () => {
+    const camel = createHarness(timedUpstream({
+      url: 'https://cdn.test/trial.mp3',
+      freeTrialInfo: { start: 0, end: 60 },
+    }));
+    const camelResult = await camel.invoke('wy', 'musicUrl', { type: '320k', musicInfo: { id: '123' } });
+    expect(camelResult).toEqual({
+      url: 'https://cdn.test/trial.mp3',
+      freeTrialInfo: { start: 0, end: 60 },
+    });
+    expect(getSourcePlaybackIssue(readSourceUrl(camelResult)!, camelResult)).toContain('试听');
+
+    const snake = createHarness(timedUpstream({
+      url: 'https://cdn.test/preview.mp3',
+      is_trial: 1,
+      trial_duration: 45,
+    }));
+    const snakeResult = await snake.invoke('wy', 'musicUrl', { type: '320k', musicInfo: { id: '123' } });
+    expect(snakeResult).toEqual({
+      url: 'https://cdn.test/preview.mp3',
+      isTrial: 1,
+      trialDuration: 45,
+    });
+    expect(getSourcePlaybackIssue(readSourceUrl(snakeResult)!, snakeResult)).toContain('试听');
   });
 });

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-platform-playlist"
+description = "Enables the preview_platform_playlist command without any pre-configured scope."
+commands.allow = ["preview_platform_playlist"]
+
+[[permission]]
+identifier = "deny-preview-platform-playlist"
+description = "Denies the preview_platform_playlist command without any pre-configured scope."
+commands.deny = ["preview_platform_playlist"]

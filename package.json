@@ -1,6 +1,6 @@
 {
   "name": "tunefree-desktop",
-  "version": "1.1.49",
+  "version": "1.1.50",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,8 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "start": "vite preview --host 127.0.0.1 --port 3101 --strictPort",
     "lint": "oxlint --config .oxlintrc.json src app scripts bump-version.js --deny-warnings",
-    "typecheck": "tsc --noEmit",
-    "architecture:check": "node scripts/check-architecture.mjs && node scripts/check-ipc-contract.mjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.strict-index.json",
+    "architecture:check": "node scripts/check-architecture.mjs && node scripts/check-ipc-contract.mjs && node scripts/check-vendor.mjs",
     "smoke": "node scripts/smoke-test.mjs",
     "api:verify:gd": "node scripts/verify-gd-studio-api.mjs",
     "audit": "npm audit --audit-level=high",
@@ -30,9 +30,7 @@
     "pako": "^3.0.3",
     "qrc-decoder": "^1.0.2",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "react-is": "^19.3.1",
-    "recharts": "^3.11.3"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",

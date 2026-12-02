@@ -11,7 +11,8 @@ fn long_song_names_keep_unique_numeric_suffixes_without_overwriting_downloads() 
             unique_download_path(&directory.0, &name, None, AUDIO_FILE_EXTENSIONS).unwrap();
         assert!(filename.ends_with(&format!(" ({number}).mp3")));
         assert_eq!(filename.chars().count(), 164);
-        assert!(!path.exists());
+        assert!(path.exists());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         std::fs::write(path, b"next").unwrap();
     }
     assert_eq!(std::fs::read(directory.0.join(name)).unwrap(), b"original");
@@ -47,6 +48,8 @@ fn exhausted_numeric_suffixes_return_an_error_and_preserve_every_existing_file()
     assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 10_000);
 }
 
+// 依赖 Windows 独占 share_mode 文件锁语义；POSIX 允许删除仍被打开的配置文件。
+#[cfg(windows)]
 #[test]
 fn a_directory_config_cannot_be_removed_while_another_process_holds_it_open() {
     use std::os::windows::fs::OpenOptionsExt;

@@ -26,7 +26,7 @@ beforeEach(() => {
   mocks.sync.mockResolvedValue(true);
   mocks.listen.mockImplementation((_event, handler) => { ready = handler; return Promise.resolve(vi.fn()); });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 const changed = () => act(() => { window.dispatchEvent(new Event('tunefree:recommendation-changed')); });
 
 describe('推荐曲库同步', () => {
@@ -125,5 +125,99 @@ describe('推荐曲库同步', () => {
     await waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(2));
     expect(mocks.sync.mock.calls[1][0].favorites).toHaveLength(2);
     expect(mocks.sync.mock.calls[1][0].delta).toBeUndefined();
+  });
+
+  it('首次同步遇到 BUSY/DATABASE/IO 会按指数退避重试，成功后停止并在上限后放弃', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.sync
+      .mockRejectedValueOnce(new IpcError('BUSY', '数据正忙'))
+      .mockRejectedValueOnce(new IpcError('DATABASE', '读写失败'))
+      .mockRejectedValueOnce(new IpcError('IO', '磁盘忙'))
+      .mockResolvedValueOnce(true);
+    render(<RecommendationSyncBridge />);
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(mocks.sync).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(mocks.sync).toHaveBeenCalledTimes(3);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(mocks.sync).toHaveBeenCalledTimes(4);
+
+    // 成功后不再继续退避重试
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(mocks.sync).toHaveBeenCalledTimes(4);
+  });
+
+  it('连续可重试错误达到最大重试次数后停止，卸载和依赖变化会取消挂起重试', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.sync.mockRejectedValue(new IpcError('DATABASE', '持续失败'));
+    const view = render(<RecommendationSyncBridge />);
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+
+    // 6 次退避延迟: 2s, 4s, 8s, 16s, 32s, 60s
+    for (const delay of [2000, 4000, 8000, 16_000, 32_000, 60_000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+    }
+    expect(mocks.sync).toHaveBeenCalledTimes(7);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(mocks.sync).toHaveBeenCalledTimes(7);
+
+    // 依赖变化会取消上一轮定时器并重新开始计数，卸载也会取消定时器
+    mocks.library = { favorites: [song, { ...song, id: '2' }], playlists: [] };
+    view.rerender(<RecommendationSyncBridge />);
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.sync).toHaveBeenCalledTimes(8);
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(mocks.sync).toHaveBeenCalledTimes(8);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('读取配置返回 BUSY 时按退避自动重试，非 BUSY 错误仅记告警不重试', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.getConfig
+      .mockRejectedValueOnce(new IpcError('BUSY', '正忙'))
+      .mockResolvedValueOnce({ localRecommendationEnabled: true });
+    const view = render(<RecommendationSyncBridge />);
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.getConfig).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(mocks.getConfig).toHaveBeenCalledTimes(2);
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    mocks.getConfig.mockReset().mockRejectedValueOnce(new IpcError('INTERNAL', '读取配置失败'));
+    render(<RecommendationSyncBridge />);
+    await act(async () => { await Promise.resolve(); });
+    expect(warn).toHaveBeenCalledWith('读取推荐同步状态失败', expect.any(IpcError));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(mocks.getConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('读取配置持续 BUSY 达到重试上限后停止，不会无限轮询', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.getConfig.mockRejectedValue(new IpcError('BUSY', '正忙'));
+    render(<RecommendationSyncBridge />);
+    await act(async () => { await Promise.resolve(); });
+    for (const delay of [2000, 4000, 8000, 16_000, 32_000, 60_000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+    }
+    expect(mocks.getConfig).toHaveBeenCalledTimes(7);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(mocks.getConfig).toHaveBeenCalledTimes(7);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

@@ -55,7 +55,8 @@ export const firstSuccessfulWithConcurrency = async <T, R>(
         activeCount < concurrency &&
         nextIndex < items.length
       ) {
-        const item = items[nextIndex++];
+        // while 条件 nextIndex < items.length 保证该元素存在。
+        const item = items[nextIndex++]!;
         activeCount += 1;
 
         void worker(item, controller.signal)

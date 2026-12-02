@@ -17,6 +17,7 @@ pub(crate) const HOSTS: [&str; 8] = [
 pub(crate) struct HttpsServer {
     process: Child,
     directory: TempDir,
+    address: std::net::SocketAddr,
     pub(crate) client: reqwest::Client,
 }
 
@@ -42,9 +43,31 @@ impl HttpsServer {
             .read_line(&mut port)
             .unwrap();
         let address = format!("127.0.0.1:{}", port.trim()).parse().unwrap();
+        let client = Self::build_client(address, reqwest::redirect::Policy::none(), &[]);
+        Self {
+            process,
+            directory,
+            address,
+            client,
+        }
+    }
+
+    pub(crate) fn client_with_redirect(
+        &self,
+        policy: reqwest::redirect::Policy,
+        extra_hosts: &[(&str, std::net::SocketAddr)],
+    ) -> reqwest::Client {
+        Self::build_client(self.address, policy, extra_hosts)
+    }
+
+    fn build_client(
+        address: std::net::SocketAddr,
+        policy: reqwest::redirect::Policy,
+        extra_hosts: &[(&str, std::net::SocketAddr)],
+    ) -> reqwest::Client {
         let mut client = reqwest::Client::builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(policy)
             // Use only the fixture certificate. macOS system trust applies
             // public-certificate lifetime rules to this long-lived test cert.
             .tls_certs_only([
@@ -54,11 +77,10 @@ impl HttpsServer {
         for host in HOSTS {
             client = client.resolve(host, address);
         }
-        Self {
-            process,
-            directory,
-            client: client.build().unwrap(),
+        for (host, target) in extra_hosts {
+            client = client.resolve(host, *target);
         }
+        client.build().unwrap()
     }
 
     pub(crate) fn calls(&self) -> Vec<Value> {

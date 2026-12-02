@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::model::{invalid_response, Platform};
 use crate::app::error::{CommandError, CommandResult};
 
-const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = crate::api::MAX_API_RESPONSE_BYTES;
 const QQ_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 pub(super) fn client() -> Client {
@@ -22,20 +22,17 @@ pub(super) async fn read_response(response: reqwest::Response) -> CommandResult<
             "平台请求被重定向，请重新登录或稍后重试",
         ));
     }
-    let mut response = response
+    let response = response
         .error_for_status()
         .map_err(|_| CommandError::network("平台请求失败，请稍后重试"))?;
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
+    let body = crate::api::read_bounded_bytes(response, MAX_RESPONSE_BYTES)
         .await
-        .map_err(|_| CommandError::network("平台响应读取失败，请稍后重试"))?
-    {
-        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err(invalid_response());
-        }
-        body.extend_from_slice(&chunk);
-    }
+        .map_err(|error| match error {
+            crate::api::BoundedReadError::Network(_) => {
+                CommandError::network("平台响应读取失败，请稍后重试")
+            }
+            crate::api::BoundedReadError::TooLarge => invalid_response(),
+        })?;
     serde_json::from_slice(&body).map_err(|_| invalid_response())
 }
 

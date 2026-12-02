@@ -8,13 +8,12 @@
   container-type: size;
   justify-items: center;
   overflow: hidden;
-  border: 1px solid var(--border-glass);
-  border-radius: 32px;
+  border: 0;
+  border-radius: var(--radius-2xl);
   padding: 28px 38px;
   background: var(--lyric-stage-bg);
-  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 18px 54px var(--shadow-lg);
 }
-.full-lyrics-content { position: relative; z-index: 1; width: 100%; max-width: 900px; height: 100%; color: var(--muted); text-align: center; }
+.full-lyrics-content { position: relative; z-index: var(--z-base); width: 100%; max-width: 900px; height: 100%; color: var(--muted); text-align: center; }
 .lyric-scroll {
   width: 100%;
   min-height: 100%;
@@ -34,7 +33,7 @@
 }
 .lyric-scrollable::-webkit-scrollbar,
 .full-more-playlist-list::-webkit-scrollbar { width: 0; height: 0; }
-.lyric-empty { display: grid; justify-items: center; align-content: center; gap: 16px; color: var(--accent); }
+.lyric-empty { display: grid; justify-items: center; align-content: center; gap: 16px; color: var(--text-soft); }
 .lyric-line {
   display: flex;
   flex-direction: column;
@@ -42,26 +41,27 @@
   width: min(100%, 860px);
   margin: 0 auto 14px;
   border: 0;
-  border-radius: 18px;
+  border-radius: var(--radius-xl);
   padding: 8px 18px;
-  /* 非高亮行用专用的高对比色（对舞台背景约 7:1），层次交给缩放与主题色高亮，而不是降低透明度 */
-  color: var(--lyric-line-color);
+  /* 当前行用 --text 保证最佳可读性，非当前行通过不透明度退居背景，强调色仅用于逐字进度。 */
+  color: var(--text);
+  opacity: 0.48;
   background: transparent;
   font-family: var(--lyric-font-family, inherit);
   font-size: clamp(26px, calc(var(--lyric-font-size, 32px) * 1.55), 48px);
-  font-weight: 750;
+  font-weight: 700;
   line-height: 1.32;
-  letter-spacing: -.025em;
   text-align: center;
   transform-origin: 50% 50%;
-  transform: scale(.72);
-  transition: color .22s ease, opacity .22s ease, transform .22s ease;
+  transform: scale(0.72);
+  transition: color var(--dur-base) ease, opacity var(--dur-base) ease, transform var(--dur-base) ease;
 }
-.lyric-line:hover { background: var(--glass-bg-faint); color: var(--text-dim); }
+.lyric-line:hover { background: var(--glass-bg-faint); opacity: 0.85; }
 .lyric-line > span,
 .lyric-line > em {
   display: block;
   overflow-wrap: anywhere;
+  text-wrap: balance;
   font-family: var(--lyric-font-family, inherit);
 }
 .karaoke-line {
@@ -76,27 +76,27 @@
   display: inline-block;
   color: var(--muted);
   transform-origin: 50% 72%;
-  transition: transform .14s ease;
+  transition: transform var(--dur-fast) ease;
 }
 .karaoke-word::after {
   content: attr(data-text);
   position: absolute;
   inset: 0;
-  color: var(--accent);
+  color: var(--accent-text);
   clip-path: inset(0 calc(100% - var(--word-progress, 0%)) 0 0);
-  transition: clip-path .1s linear;
+  transition: clip-path var(--dur-fast) linear;
   pointer-events: none;
 }
-.karaoke-word.active { transform: translateY(-.035em); }
+.karaoke-word.active { transform: translateY(-0.035em); }
 .lyric-line:not(.active) .karaoke-word { color: inherit; }
 .lyric-line:not(.active) .karaoke-word::after { visibility: hidden; }
-.lyric-line em { margin-top: 6px; color: var(--lyric-line-sub-color); font-size: .45em; font-style: normal; font-weight: 600; letter-spacing: 0; }
+.lyric-line em { margin-top: 6px; color: var(--lyric-line-sub-color); font-size: 0.45em; font-style: normal; font-weight: 600; }
 /* 所有行采用相同排版尺寸，高亮仅改变合成层，不会挤动邻行或中断滚动。 */
-.lyric-line.active { color: var(--accent); opacity: 1; transform: scale(1); }
+.lyric-line.active { color: var(--text); opacity: 1; transform: scale(1); }
 .lyric-line.active em { color: var(--text-soft); }
-/* 远离当前行的歌词只轻微淡出，淡出后对比度仍保持在 4.5:1 左右 */
-.lyric-line.dim { opacity: .82; }
-.lyric-loading-dot { width: 24px; height: 24px; border: 2px solid rgba(var(--accent-rgb),.20); border-top-color: var(--accent); border-radius: 50%; animation: coverSpin .9s linear infinite; }
+/* 远离当前行的歌词进一步柔和退场 */
+.lyric-line.dim { opacity: 0.28; }
+.lyric-loading-dot { width: 24px; height: 24px; border: 2px solid rgba(var(--accent-rgb), 0.20); border-top-color: var(--accent-text); border-radius: 50%; animation: coverSpin 0.9s linear infinite; }
 
 /* 同步翻译的逐字着色：沿用逐字状态色，但不叠加主歌词的高亮特效 */
 .karaoke-translation-line {
@@ -104,7 +104,7 @@
   justify-content: center;
 }
 .karaoke-translation-character {
-  transition: color .12s ease, opacity .12s ease;
+  transition: color var(--dur-fast) ease, opacity var(--dur-fast) ease;
 }
 .karaoke-translation-character.active {
   filter: none;

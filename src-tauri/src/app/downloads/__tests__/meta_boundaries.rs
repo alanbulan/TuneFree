@@ -2,7 +2,6 @@ use super::*;
 use crate::app::error::ErrorCode;
 use crate::test_support::TempDir;
 use serde_json::json;
-use std::os::windows::fs::OpenOptionsExt;
 
 fn entry(song: serde_json::Value) -> DownloadMetaEntry {
     DownloadMetaEntry {
@@ -16,7 +15,7 @@ fn entry(song: serde_json::Value) -> DownloadMetaEntry {
 
 #[test]
 fn shared_fallback_store_reloads_valid_entries_and_skips_incomplete_legacy_identities() {
-    let app = crate::test_support::app();
+    let app = tauri::test::mock_app();
     let directory = TempDir::new();
     let first = DownloadMetaStore::resolve(app.handle());
     let second = DownloadMetaStore::resolve(app.handle());
@@ -60,8 +59,11 @@ fn shared_fallback_store_reloads_valid_entries_and_skips_incomplete_legacy_ident
     );
 }
 
+// 依赖 Windows 独占 share_mode 文件锁语义；macOS/Unix 不阻止同进程读取或原子替换已打开文件。
+#[cfg(windows)]
 #[test]
 fn locked_metadata_cannot_be_read_as_an_empty_library_or_overwritten_by_a_partial_file() {
+    use std::os::windows::fs::OpenOptionsExt;
     let directory = TempDir::new();
     write_downloads_json(&directory.0, &[entry(json!({"source":"qq","id":1}))]).unwrap();
     let path = directory.0.join("downloads.json");

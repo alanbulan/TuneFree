@@ -30,7 +30,7 @@ npm run version:check
 工作流会先复用同一个 `Validate` 工作流，未通过则不会进入构建与签名步骤，所以本地跑通只是提前发现问题。
 
 ```powershell
-npm ci
+npm ci --ignore-scripts
 npm run version:check
 npm run lint
 npm run typecheck
@@ -42,13 +42,15 @@ npm run audit
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets --all-features -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked --test app_tests -- --include-ignored
+cargo deny --config deny.toml --manifest-path src-tauri/Cargo.toml --locked check advisories licenses
 npx tauri build --no-bundle
 npm run smoke
 git diff --exit-code
 ```
 
 Clippy 的严格规则固化在 `src-tauri/Cargo.toml` 的 `[lints]` 段（`too_many_lines`、`dbg_macro`、
-`todo`、`unsafe_code`），命令行不再重复列举；`npx tauri build --no-bundle` 已经通过
+`todo`、`unsafe_code`），命令行不再重复列举；`npm run architecture:check` 同时校验内联第三方源码
+`vendor/bloub/source.json` 的逐文件 SHA-256；`npx tauri build --no-bundle` 已经通过
 `beforeBuildCommand` 执行过 `npm run build`，不需要另外单独构建前端。
 
 ## 提交与标签
@@ -63,13 +65,15 @@ git push origin tauri
 git push origin v1.1.46
 ```
 
-推送 `v*` 标签后，GitHub Actions 的 `Release signed desktop app` 工作流按顺序执行：
+推送 `v*` 标签后，GitHub Actions 的 `Release signed desktop app` 工作流按阶段隔离执行：
 
-1. `Validate` 可复用工作流（lint / typecheck / architecture / vitest / audit / fmt / clippy / cargo test / tauri build / smoke）。
-2. 校验标签与 `src-tauri/tauri.conf.json` 的版本号一致。
-3. Windows 构建、签名并上传到草稿 Release（`releaseDraft: true`）。
-4. macOS runner 构建通用二进制，验证 `arm64` / `x86_64` 架构，执行真实启动、Clippy 与 Rust 测试，然后打包并上传。
-5. 两个平台串行上传，避免并发改写 `latest.json`。独立 `publish` job 确认资产与清单完整后自动公开，附带：
+1. `validate` 可复用工作流（lint / typecheck / architecture（含 vendor SHA-256）/ vitest / e2e / audit / fmt / clippy / cargo test / cargo deny / tauri build / smoke）。
+2. `prepare-release`（`ubuntu-latest`，无项目依赖安装）：校验标签与 `src-tauri/tauri.conf.json` 的版本号一致，使用 `RELEASE_TOKEN` 创建或复用草稿 Release（已公开则拒绝覆盖）。
+3. `build-windows-x64` 与 `build-macos-universal`（纯构建 job，无签名私钥、无 `RELEASE_TOKEN`、无外部缓存，使用 `npm ci --ignore-scripts` 与 `createUpdaterArtifacts: false`）：
+   - Windows 构建 NSIS 安装包并上传为工作流产物；
+   - macOS 构建通用二进制，验证 `arm64` / `x86_64` 架构，执行真实启动、Clippy 与 Rust 测试，打包 `.dmg` 与符合 Tauri 更新器布局的 `.app.tar.gz` 并上传为工作流产物。
+4. `sign-and-manifest`（`ubuntu-latest`，不安装项目依赖，仅从 `package-lock.json` 切片安装锁定的 `@tauri-apps/cli`）：仅在签名步骤注入 `TAURI_SIGNING_PRIVATE_KEY` 执行 `tauri signer sign --app-version`，随后由 `scripts/build-updater-manifest.mjs` 用 `tauri.conf.json` 公钥校验 minisign 签名并生成/合并 `latest.json`。
+5. `upload-and-publish`（`ubuntu-latest`，不接触签名私钥，无项目依赖安装）：单一串行点上传资产并执行 `scripts/publish-release.mjs --publish` 确认资产与清单完整后自动公开，附带：
 
 - `TuneFree_{version}_x64-setup.exe`
 - `TuneFree_{version}_x64-setup.exe.sig`
@@ -87,7 +91,7 @@ git push origin v1.1.46
 
 自动构建工作流在最后一步执行 `node scripts/publish-release.mjs --publish`，检查资产后立即公开，并按版本顺序决定是否更新 `latest`。本地排查时可不传 `--publish`，仅检查草稿资产。
 
-共享闸门由 `validate` job 承担：Rust 矩阵在 Windows 与 macOS 分别执行格式、Clippy、测试、原生构建、启动验收及工作区差异检查。两个发布构建均依赖整个矩阵成功；macOS 发布时还检查通用二进制的双架构并实际启动。新版本的 `publish` job 依赖两个平台的发布构建均成功。
+共享闸门由 `validate` job 承担：Rust 矩阵在 Windows 与 macOS 分别执行格式、Clippy、测试、原生构建、启动验收及工作区差异检查，另由独立 `rust-deny` job 执行 RustSec 漏洞与许可证检查。发布构建、离线签名与上传公开拆分为独立 job，彼此不共享敏感凭据；`upload-and-publish` 依赖前置签名校验全部成功。
 
 ## 为当前版本补发 Mac 包
 
@@ -97,17 +101,20 @@ git push origin v1.1.46
 gh workflow run release.yml --ref tauri -f tag=v1.1.31
 ```
 
-构建源码来自指定的 `--ref`，其应用版本必须与 `tag` 一致。补包所需的平台适配提交可以晚于原标签，具体源码由 Actions 的 `head_sha` 追溯。目标 Release 必须已存在且不是预发布版本，已有 Mac 资产时默认拒绝覆盖。补发仍执行共享门禁和 Mac 验证，保留原 Windows 安装包；Tauri Action 合并更新清单中的 Mac 平台条目。
+构建源码来自指定的 `--ref`，其应用版本必须与 `tag` 一致。补包所需的平台适配提交可以晚于原标签，具体源码由 Actions 的 `head_sha` 追溯。目标 Release 必须已存在、不是预发布版本且已有 `latest.json`，已有 Mac 资产时默认拒绝覆盖。补发仍执行共享门禁和 Mac 验证，保留原 Windows 安装包；`scripts/build-updater-manifest.mjs` 会在保留已有 Windows 条目的前提下合并新的 Mac 平台条目。
 
-恢复草稿发布时，先确认原发布 run 的共享门禁和 Windows job、补发 run 的共享门禁和 Mac job 全部成功，再设置 `GITHUB_REPOSITORY`、`RELEASE_TAG` 并执行 `node scripts/publish-release.mjs --publish`。脚本会校验两平台资产和更新清单后公开，不能提前公开只有 Windows 资产的草稿。
+恢复草稿发布时，先确认原发布 run 的共享门禁和 Windows 资产、补发 run 的共享门禁和 Mac 资产全部成功，再设置 `GITHUB_REPOSITORY`、`RELEASE_TAG` 并执行 `node scripts/publish-release.mjs --publish`。脚本会校验两平台资产和更新清单后公开，不能提前公开只有 Windows 资产的草稿。
 
-修复同版本 Mac 包时，先备份现有 Mac 资产和更新清单，再显式添加 `-f replace_macos=true`。只有共享门禁、Mac 启动和真实系统凭据测试全部通过后，才重新构建并替换 Mac 资产，随后合并和检查更新清单；Windows 安装包不重建。同版本修订不会触发客户端自动升级，已安装该版本的 Mac 用户需要重新下载 DMG 安装。
+修复同版本 Mac 包时，先备份现有 Mac 资产和更新清单，再显式添加 `-f replace_macos=true`。只有共享门禁、Mac 启动、真实系统凭据测试和签名校验全部通过后，才替换 Mac 资产并更新清单；Windows 安装包不重建。同版本修订不会触发客户端自动升级，已安装该版本的 Mac 用户需要重新下载 DMG 安装。
 
 若任务上传中途失败，先检查已存在资产和失败日志，不要直接反复重跑；入口会阻止覆盖已有 Mac 资产。`node scripts/publish-release.mjs --allow-published` 可只读验收已公开版本（需设置 `GITHUB_REPOSITORY`、`RELEASE_TAG`）。脚本优先使用 `RELEASE_TAG`，普通标签发布回落到 `GITHUB_REF_NAME`；手动补包不能覆盖 GitHub 的内置变量。
 
-`src-tauri/tauri.conf.json` 的 updater endpoint 指向
-`https://github.com/alanbulan/TuneFree_Mobile/releases/latest/download/latest.json`，
-GitHub 将旧仓库名重定向至 `alanbulan/TuneFree`。新版本 Release 公开并设为 `latest` 后，已安装客户端下一次检查更新会获取该版本。
+`src-tauri/tauri.conf.json` 的 updater endpoints 按顺序配置两个地址：
+
+1. 主地址：`https://github.com/alanbulan/TuneFree/releases/latest/download/latest.json`
+2. 兼容回退地址：`https://github.com/alanbulan/TuneFree_Mobile/releases/latest/download/latest.json`（GitHub 将旧仓库名重定向至 `alanbulan/TuneFree`，保留用于平滑兼容旧客户端）
+
+新版本 Release 公开并设为 `latest` 后，已安装客户端下一次检查更新会获取该版本。
 
 打标签前完成本地发布前验证；推送标签后，工作流通过全部检查即自动公开。
 
@@ -132,13 +139,13 @@ $password = [System.Net.NetworkCredential]::new('', (ConvertTo-SecureString $enc
 
 首个签名版本发布后不能替换 updater 公钥，否则已安装客户端无法验证后续更新。
 
-macOS 的 `tauri.macos.conf.json` 设置 `signingIdentity: "-"`，使用 ad-hoc 本地签名。它与 Tauri 更新签名是两种不同机制：当前未配置 Apple Developer ID 证书与公证凭据，首次安装可能被 Gatekeeper 拦截，处理方式见 [INSTALL_GUIDE.md](./INSTALL_GUIDE.md)。
+macOS 的 `tauri.macos.conf.json` 设置 `signingIdentity: "-"`，使用 ad-hoc 本地签名。它与 Tauri 更新签名是两种不同机制：是否接入 Apple Developer ID 证书与公证凭据由仓库维护者按需决定，当前未配置，首次安装可能被 Gatekeeper 拦截，处理方式见 [INSTALL_GUIDE.md](./INSTALL_GUIDE.md)。
 
 ## 发布后核验
 
 工作流成功后 Release 应已公开。构建或资产检查失败时流程停止，不公开不完整的更新包。
 
-1. 新版本的 `validate`、`release-windows-x64`、`release-macos-universal` 和 `publish` 均成功；补发时 Windows / publish 按设计跳过。
+1. 新版本的 `validate`、`prepare-release`、`build-windows-x64`、`build-macos-universal`、`sign-and-manifest` 和 `upload-and-publish` 均成功；补发时 `build-windows-x64` 按设计跳过。
 2. Release 标签和目标提交与本次发布一致。
 3. 六个发布资产均存在且非空。
 4. `latest.json.version` 与标签一致。

@@ -58,3 +58,10 @@ it('试播账号地址会让位给同一首歌可核验的来源', async () => {
     'https://m701.music.126.net/account.mp3', 'https://script.test/full.mp3',
   ]);
 });
+
+it('SEC-6：账号返回被拦截的本地回环地址时不会回退为原地址播放', async () => {
+  account.mockResolvedValue({ url: 'http://127.0.0.1:3002/api/secret', quality: '320k', state: 'connected' });
+  script.resolveFull.mockResolvedValue(null);
+  script.getUrl.mockResolvedValue(null);
+  expect(await getSongUrl(1, 'netease', '320k')).toBeNull();
+});

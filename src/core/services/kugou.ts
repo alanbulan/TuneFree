@@ -17,6 +17,9 @@ const KUGOU_SIGNATURE_SECRET = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
 const KUGOU_SEARCH_URL = 'https://complexsearch.kugou.com/v2/search/song';
 const KUGOU_SEARCH_TIMEOUT_MS = 8_000;
 
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+
 const cleanText = (value: unknown): string =>
   String(value ?? '')
     .replace(/&nbsp;/g, ' ')
@@ -41,12 +44,13 @@ export const buildKugouSignature = async (params: Record<string, string>): Promi
  * 洛雪 kg 音源会读 `musicInfo._types[音质].hash`；只保留非空项，
  * 避免脚本拿到空 hash 去请求。
  */
-export const buildKugouQualityHashes = (item: any): Record<string, { hash: string }> => {
+export const buildKugouQualityHashes = (item: unknown): Record<string, { hash: string }> => {
+  const record = asRecord(item);
   const mapping: Array<[string, unknown]> = [
-    ['128k', item?.FileHash],
-    ['320k', item?.HQFileHash],
-    ['flac', item?.SQFileHash],
-    ['flac24bit', item?.ResFileHash],
+    ['128k', record?.FileHash],
+    ['320k', record?.HQFileHash],
+    ['flac', record?.SQFileHash],
+    ['flac24bit', record?.ResFileHash],
   ];
   const result: Record<string, { hash: string }> = {};
   for (const [quality, hash] of mapping) {
@@ -56,24 +60,26 @@ export const buildKugouQualityHashes = (item: any): Record<string, { hash: strin
   return result;
 };
 
-const normalizeKugouSong = (item: any): Song | null => {
-  const hash = String(item?.FileHash ?? '').trim();
+const normalizeKugouSong = (item: unknown): Song | null => {
+  const record = asRecord(item);
+  const hash = String(record?.FileHash ?? '').trim();
   if (!hash) return null;
-  const singers = Array.isArray(item?.Singers) && item.Singers.length > 0
-    ? item.Singers.map((singer: any) => cleanText(singer?.name)).filter(Boolean).join(' / ')
-    : cleanText(item?.SingerName);
+  const rawSingers = record?.Singers;
+  const singers = Array.isArray(rawSingers) && rawSingers.length > 0
+    ? rawSingers.map((singer) => cleanText(asRecord(singer)?.name)).filter(Boolean).join(' / ')
+    : cleanText(record?.SingerName);
   // 封面模板形如 http://imge.kugou.com/stdmusic/{size}/xxx.jpg，统一升级为 https 大图。
-  const image = String(item?.Image ?? '').replace('{size}', '480').replace(/^http:/, 'https:');
+  const image = String(record?.Image ?? '').replace('{size}', '480').replace(/^http:/, 'https:');
   return {
     id: hash,
-    name: cleanText(item?.SongName),
+    name: cleanText(record?.SongName),
     artist: singers,
-    album: cleanText(item?.AlbumName),
+    album: cleanText(record?.AlbumName),
     pic: image.startsWith('https://') ? image : '',
     source: 'kugou',
     hash,
-    albumId: item?.AlbumID ? String(item.AlbumID) : undefined,
-    qualityHashes: buildKugouQualityHashes(item),
+    albumId: record?.AlbumID ? String(record.AlbumID) : undefined,
+    qualityHashes: buildKugouQualityHashes(record),
   };
 };
 
@@ -113,7 +119,7 @@ export const searchKugou = async (
 
   const data = await proxyFetchJson(url, KUGOU_SEARCH_TIMEOUT_MS, signal);
   throwIfAborted(signal);
-  const lists = data?.data?.lists;
+  const lists = asRecord(asRecord(data)?.data)?.lists;
   if (!Array.isArray(lists)) throw new TypeError('酷狗搜索响应不可用');
   return lists
     .map(normalizeKugouSong)

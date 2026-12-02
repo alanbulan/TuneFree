@@ -2,5 +2,21 @@
   "version": "0.1.1",
   "repository": "https://github.com/jeremy-prt/bloub",
   "commit": "b4bb3c1b5f93c7b87a2e8d620f667c4093d97749",
-  "license": "MIT"
+  "license": "MIT",
+  "files": {
+    "LICENSE": "d43fe2742faaf4a86210ec33bb155f101f64883e3994be9193099367940736b4",
+    "README.md": "8f4d1a27d1f9247d12f320f68049332dd2a0df6eac285e370a01462057505a5e",
+    "src/bot/decor.ts": "6c300f8aaa7d2f95c13b35993753b0542779528d16bd8e1d01507e467fe52d04",
+    "src/bot/engine.ts": "d824c715b6ec38b241fc61ae2ac516d7c1623f9603f88942b4585cdd9307e638",
+    "src/bot/expressions.ts": "66c5562afcf376c7fde0c83b6c9cc953f1313d9e2f910e2b94fd24098aa52ae5",
+    "src/bot/eyefit.ts": "8da411d7643c24f383d2d994a4668e43292c9810a6f63c257dbfd13f61284e9b",
+    "src/bot/face.ts": "f9ddf7f750b101dbf6fa29acc95fe5fbdeec41c96b2873b1a844df2b5c1bd8c8",
+    "src/bot/math.ts": "736be559b961109c3ca2a4c88d7992e99ceaff46450a522d47e596c1def99c0f",
+    "src/bot/profiles.ts": "62dc55bc860b9e2b1f7a43168cee8738b68b42bf4d07f668d32984ee886f02d3",
+    "src/bot/repere.ts": "2f74419387868a13c2f887a714c7442b130753d938732d91f39905f39ab2030e",
+    "src/bot/shape.ts": "72020197e3ff117487ed670d915dfb3297b8034f7e9a803f573f15b3dd41d44e",
+    "src/bot/skins.ts": "2fa0f296e8a49b7b81458eebb98b6ecb44d1073bdc815a46e7846819b743b3c3",
+    "src/bot/states.ts": "7b67bfc4ee95011225a2cef542866dacde0a1c044a56f174bee4173b82cec207",
+    "src/ui/gaze.ts": "ac24cf3ee2ea3a50d5759f746e2d0a48d8743841b7c86b20b0d2f9833841118d"
+  }
 }

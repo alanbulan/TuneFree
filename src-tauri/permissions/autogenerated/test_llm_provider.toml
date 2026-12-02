@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-llm-provider"
+description = "Enables the test_llm_provider command without any pre-configured scope."
+commands.allow = ["test_llm_provider"]
+
+[[permission]]
+identifier = "deny-test-llm-provider"
+description = "Denies the test_llm_provider command without any pre-configured scope."
+commands.deny = ["test_llm_provider"]

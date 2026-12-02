@@ -13,7 +13,7 @@ export default function DesktopLyricPage() {
 
   return (
     <div
-      className={`desktop-lyric-root${showToolbar ? ' is-interacting' : ''}${styleState.lock ? ' is-locked' : ''}`}
+      className={`desktop-lyric-root${showToolbar ? ' is-interacting' : ''}${styleState.lock ? ' is-locked' : ''}${styleState.stroke ? ' has-stroke' : ''}`}
       data-tauri-drag-region
       tabIndex={styleState.lock ? -1 : 0}
       role="region"

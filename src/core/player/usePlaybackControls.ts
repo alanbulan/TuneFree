@@ -12,9 +12,10 @@ export const usePlaybackControls = (
   recommendation: RecommendationPlayback,
   recovery: PlaybackRecovery,
 ) => {
-  const { refs, setIsLoading, setIsPlaying } = runtime;
+  const { refs, setIsLoading, setIsPlaying, setPlaybackOrigin } = runtime;
   const {
     audio: audioRef, currentSong: currentSongRef, playRequestId: playRequestIdRef,
+    playAbort: playAbortRef,
     pendingQualityChange: pendingQualityChangeRef, activeQuality: activeQualityRef, audioQuality: audioQualityRef,
     playSong: playSongRef,
   } = refs;
@@ -23,18 +24,21 @@ export const usePlaybackControls = (
     const song = currentSongRef.current;
     if (!audio || !song) return;
     playRequestIdRef.current += 1;
+    // 暂停时同步中止在途解析，避免解析完成后又自动起播。
+    playAbortRef.current?.abort();
+    playAbortRef.current = null;
     audio.pause();
     setIsPlaying(false);
     setIsLoading(false);
     audioLifecycle.updateMediaSession(song, "paused");
-  }, [audioLifecycle, setIsLoading, setIsPlaying, audioRef, currentSongRef, playRequestIdRef]);
+  }, [audioLifecycle, setIsLoading, setIsPlaying, audioRef, currentSongRef, playAbortRef, playRequestIdRef]);
 
   const resumePlayback = useCallback(async () => {
     const audio = audioRef.current;
     const song = currentSongRef.current;
     if (!song) return;
     const previousKey = refs.activeParsedCacheKey.current;
-    if (previousKey && previousKey !== resolver.getParsedSongCacheKey(song, audioQualityRef.current)) {
+    if (previousKey && previousKey !== resolver.getParsedSongCacheKey(song, refs.activeRequestQuality.current)) {
       await playSongRef.current(song);
       return;
     }
@@ -54,6 +58,7 @@ export const usePlaybackControls = (
       if (!playable || requestId !== playRequestIdRef.current) return;
       await playable.play();
       if (requestId !== playRequestIdRef.current) return;
+      setPlaybackOrigin(refs.mediaOrigin.current);
       audioLifecycle.syncPlaybackTime(true);
       setIsPlaying(true);
       setIsLoading(false);
@@ -73,7 +78,7 @@ export const usePlaybackControls = (
       audioLifecycle.clearActiveAudioSource();
       await playSongRef.current(song);
     }
-  }, [audioLifecycle, recommendation, recovery, resolver, refs, setIsLoading, setIsPlaying, audioRef, currentSongRef, playRequestIdRef, pendingQualityChangeRef, activeQualityRef, audioQualityRef, playSongRef]);
+  }, [audioLifecycle, recommendation, recovery, resolver, refs, setIsLoading, setIsPlaying, setPlaybackOrigin, audioRef, currentSongRef, playRequestIdRef, pendingQualityChangeRef, activeQualityRef, audioQualityRef, playSongRef]);
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;

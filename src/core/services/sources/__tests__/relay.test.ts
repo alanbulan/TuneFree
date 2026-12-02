@@ -36,6 +36,13 @@ describe('relay', () => {
     expect(url).toContain('/api/source-proxy');
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body as string)).toMatchObject({ url: 'https://a.test/x', method: 'GET' });
+    expect(JSON.parse(init.body as string)).not.toHaveProperty('requireHttps');
+
+    await relaySourceRequest({
+      url: 'https://a.test/script.js', method: 'GET', headers: {}, bodyBase64: '', requireHttps: true,
+    });
+    const [, httpsInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(JSON.parse(httpsInit.body as string)).toMatchObject({ requireHttps: true });
   });
 
   it('非 2xx 时返回后端错误文案', async () => {

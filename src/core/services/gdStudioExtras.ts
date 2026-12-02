@@ -3,6 +3,8 @@ import { fixUrl } from './utils';
 import { mergeLyricTracks } from '../utils/lyrics';
 import { fetchGDStudioData, GDStudioApiError } from './gdStudioClient';
 import { normalizeBitrate, normalizeGDStudioSource } from './gdStudioModel';
+import { getSourcePlaybackIssue, SourceMediaError } from './sources/playbackVerification';
+import { readReportedQuality } from './playbackQuality';
 
 /**
  * GD 音乐台的「非平台解析」能力。
@@ -16,6 +18,9 @@ import { normalizeBitrate, normalizeGDStudioSource } from './gdStudioModel';
  * `services/contextSearch.ts`，产出的是带真实平台 id 的歌曲，不再经过这里。
  */
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export const resolveAutosource = async (
   song: Pick<Song, "name" | "artist" | "album" | "source">,
   quality: string = "320k",
@@ -27,68 +32,57 @@ export const resolveAutosource = async (
   resolvedSource?: string;
   resolvedId?: string | number;
   resolvedLyricId?: string | number;
+  playbackQuality?: string;
 }> => {
   const nameParts = [song.name || ""];
   if (song.artist) nameParts.push(song.artist);
   if (song.album) nameParts.push(song.album);
   const nameStr = nameParts.join(" | ");
 
-  const data = await fetchGDStudioData<{
-    url?: string;
-    br?: number;
-    size?: number;
-    pic?: string;
-    lyric?: string;
-    tlyric?: string;
-    trans?: string;
-    translation?: string;
-    qrc?: string;
-    yrc?: string;
-    krc?: string;
-    klyric?: string;
-    mrc?: string;
-    karaoke?: string;
-    source?: string;
-    id?: string | number;
-  }>({
+  const data = await fetchGDStudioData({
     types: "autosource",
     source: song.source || "embeat",
     name: nameStr,
     br: normalizeBitrate(quality),
   }, signal);
 
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+  if (!isRecord(data)) {
     throw new GDStudioApiError('BAD_RESPONSE', 200, 'autosource response must be an object');
   }
 
-  const url = fixUrl(typeof data?.url === "string" ? data.url : "");
-  const pic = fixUrl(typeof data?.pic === "string" ? data.pic : "");
-  const main = typeof data?.lyric === "string" ? data.lyric : "";
-  const translation = [data?.tlyric, data?.trans, data?.translation]
+  const url = fixUrl(typeof data.url === "string" ? data.url : "");
+  const pic = fixUrl(typeof data.pic === "string" ? data.pic : "");
+  const main = typeof data.lyric === "string" ? data.lyric : "";
+  const translation = [data.tlyric, data.trans, data.translation]
     .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
     .map((value) => value.trim())
     .join("\n");
-  const karaoke = [data?.qrc, data?.yrc, data?.krc, data?.klyric, data?.mrc, data?.karaoke]
+  const karaoke = [data.qrc, data.yrc, data.krc, data.klyric, data.mrc, data.karaoke]
     .find((value): value is string => typeof value === "string" && value.trim().length > 0)
     ?.trim() || "";
+  const rawSource = typeof data.source === "string" ? data.source : undefined;
   const lrc = mergeLyricTracks({
     main,
     translation,
     karaoke,
-    source: data?.source || song.source,
+    source: rawSource || song.source,
   });
 
   if (!url) {
     throw new GDStudioApiError('BAD_RESPONSE', 200, 'autosource response is missing url');
   }
+  const playbackIssue = getSourcePlaybackIssue(url, data);
+  if (playbackIssue) {
+    throw new SourceMediaError(playbackIssue);
+  }
 
-  const resolvedSource = data?.source === undefined
+  const resolvedSource = data.source === undefined
     ? undefined
-    : normalizeGDStudioSource(data.source);
-  if (data?.source !== undefined && !resolvedSource) {
+    : normalizeGDStudioSource(rawSource ?? "");
+  if (data.source !== undefined && !resolvedSource) {
     throw new GDStudioApiError('BAD_RESPONSE', 200, 'autosource response has invalid source');
   }
-  const resolvedId = data?.id !== undefined && data?.id !== null && String(data.id).trim()
+  const resolvedId = (typeof data.id === "string" || typeof data.id === "number") && String(data.id).trim()
     ? data.id
     : undefined;
 
@@ -99,5 +93,6 @@ export const resolveAutosource = async (
     resolvedSource: resolvedSource || undefined,
     resolvedId,
     resolvedLyricId: resolvedId,
+    playbackQuality: readReportedQuality(data, true),
   };
 };

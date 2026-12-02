@@ -2,8 +2,9 @@ use super::*;
 
 #[test]
 fn service_defers_database_access_and_runs_local_jobs_after_initialization() {
-    let app = crate::test_support::app();
-    let service = RecommendationService::new_deferred(app.handle().clone(), reqwest::Client::new());
+    let app = mock_app();
+    let service =
+        RecommendationService::new_deferred_mock(app.handle().clone(), reqwest::Client::new());
     assert_eq!(
         service.get_llm_config().unwrap_err().code,
         crate::app::error::ErrorCode::Busy
@@ -53,7 +54,7 @@ fn service_defers_database_access_and_runs_local_jobs_after_initialization() {
 
 #[test]
 fn service_applies_feedback_and_events_atomically_and_dismisses_across_sources() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     let item = song("qq", "1", "歌曲", "歌手");
     let alternate = song("netease", "2", "歌曲", "歌手");
@@ -123,7 +124,7 @@ fn service_applies_feedback_and_events_atomically_and_dismisses_across_sources()
 
 #[test]
 fn library_deltas_and_disabled_recommendations_preserve_saved_preferences() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     let item = song("qq", "1", "歌曲", "歌手");
     let snapshot = LibrarySnapshot {

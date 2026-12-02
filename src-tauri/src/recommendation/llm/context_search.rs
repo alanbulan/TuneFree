@@ -15,6 +15,33 @@ use crate::recommendation::{privacy, prompt, provider::OpenAiCompatibleProvider}
 /// 这也是过去 AI 搜歌封面出不来的根因（拿到的是模型臆造的 pic_id）。
 const CONTEXT_SYSTEM_PROMPT: &str = "你是 TuneFree Desktop 的场景选曲助手。用户会给出一种心情、场景或意境，你要推荐真实存在的歌曲。只推荐你确信真实存在且歌手准确的歌曲，不要编造。输出必须是合法 JSON，不要输出 Markdown，不要解释你的推理过程。";
 
+pub const MAX_CONTEXT_KEYWORD_CHARS: usize = 200;
+pub const MAX_CONTEXT_KEYWORD_TERMS: usize = 24;
+pub const MAX_CONTEXT_RESULTS: usize = 30;
+
+/// 规范化并限制语境搜歌关键词的词数与字符长度，防止超长输入浪费模型 token。
+pub fn normalize_context_keyword(raw: &str) -> Result<String, String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let bounded_terms = cleaned
+        .split_whitespace()
+        .take(MAX_CONTEXT_KEYWORD_TERMS)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let keyword: String = bounded_terms
+        .chars()
+        .take(MAX_CONTEXT_KEYWORD_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if keyword.is_empty() {
+        return Err("请先描述想听的场景或心情".to_string());
+    }
+    Ok(keyword)
+}
+
 #[derive(Debug, Deserialize)]
 struct ContextResponse {
     #[serde(default)]
@@ -49,35 +76,26 @@ pub async fn build_context_songs(
     limit: usize,
     request_id: &str,
 ) -> ContextSearchResult {
-    let keyword = keyword.trim().to_string();
-    if keyword.is_empty() {
-        return ContextSearchResult {
-            songs: Vec::new(),
-            error: Some("请先描述想听的场景或心情".to_string()),
-        };
-    }
-    let worker_id = request_id.to_string();
-    let context = match run_llm_blocking(Arc::clone(&conn), move |connection| {
-        // 记日志但保留原错误：调用方要据此区分「没配模型」和「服务不可用」。
-        load_request_context(connection).inspect_err(|error| {
-            log_llm_call(
-                connection,
-                LlmCallLog {
-                    request_id: &worker_id,
-                    model: "",
-                    status: "context_search_config_error",
-                    latency_ms: None,
-                    candidate_count: 0,
-                    result_count: 0,
-                    error_code: Some(error),
-                },
-            );
-        })
-    })
+    let keyword = match normalize_context_keyword(keyword) {
+        Ok(keyword) => keyword,
+        Err(error) => {
+            return ContextSearchResult {
+                songs: Vec::new(),
+                error: Some(error),
+            };
+        }
+    };
+    let limit = limit.clamp(1, MAX_CONTEXT_RESULTS);
+    let context = match load_request_context_unlocked(
+        Arc::clone(&conn),
+        request_id.to_string(),
+        0,
+        "context_search_config_error",
+    )
     .await
     {
-        Ok(Ok(context)) => context,
-        Ok(Err(error)) | Err(error) => {
+        Ok(context) => context,
+        Err(error) => {
             return ContextSearchResult {
                 songs: Vec::new(),
                 error: Some(error),
@@ -235,7 +253,29 @@ fn parse_context_response(content: &str, limit: usize) -> Option<Vec<ContextSong
 
 #[cfg(test)]
 mod tests {
-    use super::parse_context_response;
+    use super::{
+        normalize_context_keyword, parse_context_response, MAX_CONTEXT_KEYWORD_CHARS,
+        MAX_CONTEXT_KEYWORD_TERMS,
+    };
+
+    #[test]
+    fn normalizes_and_caps_context_keyword_length_and_term_count() {
+        assert!(normalize_context_keyword("   \n\t  ").is_err());
+
+        let many_terms = (0..40)
+            .map(|index| format!("t{index}"))
+            .collect::<Vec<_>>()
+            .join("   ");
+        let normalized_terms = normalize_context_keyword(&many_terms).unwrap();
+        assert_eq!(
+            normalized_terms.split_whitespace().count(),
+            MAX_CONTEXT_KEYWORD_TERMS
+        );
+
+        let long_text = "雨".repeat(MAX_CONTEXT_KEYWORD_CHARS + 80);
+        let capped = normalize_context_keyword(&long_text).unwrap();
+        assert_eq!(capped.chars().count(), MAX_CONTEXT_KEYWORD_CHARS);
+    }
 
     #[test]
     fn parses_fenced_song_list_and_deduplicates() {

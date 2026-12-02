@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-relay-player-control"
+description = "Enables the relay_player_control command without any pre-configured scope."
+commands.allow = ["relay_player_control"]
+
+[[permission]]
+identifier = "deny-relay-player-control"
+description = "Denies the relay_player_control command without any pre-configured scope."
+commands.deny = ["relay_player_control"]

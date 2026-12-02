@@ -46,7 +46,10 @@ describe('队列播放与媒体控制', () => {
     act(() => result.current.playNext(false)); await act(async () => {}); expect(console.error).toHaveBeenCalled();
     h.refs.playMode.current = 'sequence'; act(() => result.current.playNext());
     expect(h.refs.playSong.current).toHaveBeenLastCalledWith(song('2')); expect(h.recommendation.logEarlySkipIfNeeded).toHaveBeenCalledOnce();
-    h.refs.queue.current = [song('1')]; h.refs.refreshedResolutions.current.set('stale', []); act(() => result.current.playNext());
+    h.refs.queue.current = [song('1')]; h.refs.refreshedResolutions.current.set('stale', []);
+    h.refs.activeQuality.current = '128k'; h.audio.currentTime = 180;
+    act(() => result.current.playNext());
+    expect(h.audio.currentTime).toBe(0);
     expect(h.refs.playSong.current).toHaveBeenLastCalledWith(song('1'), '320k');
     expect(h.recommendation.startPlaybackSession).toHaveBeenCalledOnce(); expect(h.refs.refreshedResolutions.current.size).toBe(0);
     h.refs.queue.current = []; act(() => { result.current.playNext(); result.current.playPrev(); });
@@ -82,5 +85,23 @@ describe('队列播放与媒体控制', () => {
     }); await act(async () => {});
     expect(h.playback.resumePlayback).toHaveBeenCalledOnce(); expect(h.playback.pausePlayback).toHaveBeenCalledOnce(); expect(h.playback.seek).toHaveBeenCalledWith(42);
     unmount(); expect([...handlers.values()].every((handler) => handler === null)).toBe(true);
+  });
+
+  it('拖拽重排队列忽略越界或同位移动，生效时持久化并在播放中预加载新下一首', () => {
+    const h = harness(); const { result } = h.mount();
+    act(() => {
+      result.current.reorderQueue(1, 1);
+      result.current.reorderQueue(-1, 2);
+      result.current.reorderQueue(0, 9);
+    });
+    expect(h.queueWrites()).toBe(0);
+    h.audio.paused = true;
+    act(() => result.current.reorderQueue(2, 0));
+    expect(h.refs.queue.current.map((item) => item.id)).toEqual(['3', '1', '2']);
+    expect(h.resolver.preloadNextSong).not.toHaveBeenCalled();
+    h.audio.paused = false;
+    act(() => result.current.reorderQueue(0, 2));
+    expect(h.refs.queue.current.map((item) => item.id)).toEqual(['1', '2', '3']);
+    expect(h.resolver.preloadNextSong).toHaveBeenCalledWith(song('1'));
   });
 });

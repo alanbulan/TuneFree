@@ -24,6 +24,8 @@ interface TooltipProps {
   /** 优先展示方向，空间不足时自动翻转。 */
   side?: 'top' | 'bottom';
   className?: string;
+  /** 为 true 时保持包裹结构不变但禁用提示气泡（例如侧栏展开时已有可见文案）。 */
+  disabled?: boolean;
 }
 
 /** 气泡与锚点之间的间距。 */
@@ -38,13 +40,13 @@ interface Placement {
   side: 'top' | 'bottom';
 }
 
-export default function Tooltip({ label, children, side = 'top', className }: TooltipProps) {
+export default function Tooltip({ label, children, side = 'top', className, disabled = false }: TooltipProps) {
   const [placement, setPlacement] = useState<Placement | null>(null);
   const timerRef = useRef<number | null>(null);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const tooltipId = useId();
-  const visible = placement !== null;
+  const visible = !disabled && placement !== null;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current === null) return;
@@ -72,13 +74,14 @@ export default function Tooltip({ label, children, side = 'top', className }: To
   }, [side]);
 
   const show = useCallback(() => {
+    if (disabled) return;
     clearTimer();
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       const next = measure();
       if (next) setPlacement(next);
     }, SHOW_DELAY_MS);
-  }, [clearTimer, measure]);
+  }, [clearTimer, disabled, measure]);
 
   // 气泡渲染后再量一次宽度，把它收拢进视口（长文案 + 贴边按钮会溢出）。
   useLayoutEffect(() => {
@@ -114,11 +117,15 @@ export default function Tooltip({ label, children, side = 'top', className }: To
     };
   }, [visible, hide]);
 
+  useEffect(() => {
+    if (disabled) clearTimer();
+  }, [disabled, clearTimer]);
+
   useEffect(() => clearTimer, [clearTimer]);
 
   const anchor = isValidElement(children)
     ? cloneElement(children as ReactElement<{ 'aria-describedby'?: string }>, {
-        'aria-describedby': placement ? tooltipId : undefined,
+        'aria-describedby': visible ? tooltipId : undefined,
       })
     : children;
 
@@ -138,7 +145,7 @@ export default function Tooltip({ label, children, side = 'top', className }: To
       >
         {anchor}
       </span>
-      {placement && createPortal(
+      {visible && placement && createPortal(
         <div
           ref={bubbleRef}
           id={tooltipId}

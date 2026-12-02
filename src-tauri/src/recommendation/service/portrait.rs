@@ -11,8 +11,7 @@ use crate::{
 impl RecommendationService {
     pub fn get_listening_portrait(&self) -> CommandResult<ListeningPortraitState> {
         let conn = self.conn_handle()?;
-        let conn = conn.lock();
-        let mut state = portrait_state(&conn)?;
+        let mut state = portrait_state_unlocked(&conn)?;
         if state.status == "ready" && self.portrait_request.try_lock().is_err() {
             state.status = "generating".to_string();
         }
@@ -27,11 +26,46 @@ impl RecommendationService {
             .portrait_request
             .try_lock()
             .map_err(|_| CommandError::busy("听歌画像正在生成，请稍候"))?;
+        let mut cancel_rx = {
+            let (sender, receiver) = watch::channel(false);
+            *self.portrait_cancel.lock() = sender;
+            receiver
+        };
+        let (config, api_key, evidence, generation) = self.prepare_portrait_request().await?;
+        let messages = portrait::build_messages(&evidence);
+        let request = llm::request_json_with_fallback(&self.provider, &config, &api_key, messages);
+        let response = jobs::cloud::with_cancellation(&mut cancel_rx, request)
+            .await
+            .ok_or_else(|| CommandError::cancelled("设置或数据已变化，请重新生成画像"))?
+            .map_err(|error| CommandError::new(ErrorCode::LlmRequestFailed, error))?;
+        let result =
+            portrait::parse_portrait(&response, &evidence, &config.model, catalog::now_ms())
+                .map_err(|error| CommandError::new(ErrorCode::LlmRequestFailed, error))?;
         let service = self.clone();
-        let (config, api_key, evidence, generation) = run_recommendation_blocking(move || {
+        run_recommendation_blocking(move || {
             let conn = service.conn_handle()?;
             let conn = conn.lock();
-            let state = portrait_state(&conn)?;
+            if service.portrait_generation.load(Ordering::SeqCst) != generation {
+                return Err(CommandError::cancelled("设置或数据已变化，请重新生成画像"));
+            }
+            portrait::save_portrait(&conn, &config, &result).map_err(CommandError::database)?;
+            Ok(result)
+        })
+        .await
+    }
+
+    async fn prepare_portrait_request(
+        &self,
+    ) -> CommandResult<(
+        crate::recommendation::model::LlmConfig,
+        String,
+        portrait::evidence::PortraitEvidence,
+        u64,
+    )> {
+        let service = self.clone();
+        run_recommendation_blocking(move || {
+            let conn = service.conn_handle()?;
+            let state = portrait_state_unlocked(&conn)?;
             match state.status.as_str() {
                 "disabled" => {
                     return Err(CommandError::new(
@@ -52,58 +86,51 @@ impl RecommendationService {
                 }
                 _ => {}
             }
-            let config = llm_config::load_config(&conn)?;
-            let api_key = llm_config::get_api_key(&conn).map_err(CommandError::internal)?;
-            if api_key.is_empty() {
+            // 读取配置与画像样本后立即释放数据库锁，再访问系统钥匙串读取 API Key。
+            let (config, evidence, generation) = {
+                let guard = conn.lock();
+                let config = llm_config::load_config(&guard)?;
+                let evidence = portrait::evidence::load_evidence(
+                    &guard,
+                    config.upload_recent_events,
+                    catalog::now_ms(),
+                )?;
+                (
+                    config,
+                    evidence,
+                    service.portrait_generation.load(Ordering::SeqCst),
+                )
+            };
+            let api_key = llm_config::read_bound_api_key_unlocked(&conn, &config.base_url)?;
+            if api_key.trim().is_empty() {
                 return Err(CommandError::new(
                     ErrorCode::LlmConfigInvalid,
                     "请先保存模型 API Key",
                 ));
             }
-            let evidence = portrait::evidence::load_evidence(
-                &conn,
-                config.upload_recent_events,
-                catalog::now_ms(),
-            )?;
-            Ok((
-                config,
-                api_key,
-                evidence,
-                service.portrait_generation.load(Ordering::SeqCst),
-            ))
-        })
-        .await?;
-        let messages = portrait::build_messages(&evidence);
-        let response = llm::request_json_with_fallback(&self.provider, &config, &api_key, messages)
-            .await
-            .map_err(|error| CommandError::new(ErrorCode::LlmRequestFailed, error))?;
-        let result =
-            portrait::parse_portrait(&response, &evidence, &config.model, catalog::now_ms())
-                .map_err(|error| CommandError::new(ErrorCode::LlmRequestFailed, error))?;
-        let service = self.clone();
-        run_recommendation_blocking(move || {
-            let conn = service.conn_handle()?;
-            let conn = conn.lock();
-            if service.portrait_generation.load(Ordering::SeqCst) != generation {
-                return Err(CommandError::cancelled("设置或数据已变化，请重新生成画像"));
-            }
-            portrait::save_portrait(&conn, &config, &result).map_err(CommandError::database)?;
-            Ok(result)
+            Ok((config, api_key, evidence, generation))
         })
         .await
     }
 }
 
-fn portrait_state(conn: &Connection) -> CommandResult<ListeningPortraitState> {
-    let enabled = llm_config::load_recommendation_enabled(conn)?;
-    let config = llm_config::load_config(conn)?;
+/// 释放数据库锁后再检查系统凭据存在状态，避免 macOS 钥匙串阻塞整个推荐模块。
+fn portrait_state_unlocked(conn: &Mutex<Connection>) -> CommandResult<ListeningPortraitState> {
+    let (enabled, config, credential_state) = {
+        let guard = conn.lock();
+        let enabled = llm_config::load_recommendation_enabled(&guard)?;
+        let config = llm_config::load_config(&guard)?;
+        let credential_state =
+            credential_store::load_db_credential_state(&guard).map_err(CommandError::database)?;
+        (enabled, config, credential_state)
+    };
     let configured = enabled
         && config.enabled
         && !config.base_url.is_empty()
         && !config.model.is_empty()
-        && credential_store::has_api_key(conn).map_err(|error| {
-            CommandError::new(ErrorCode::CredentialUnavailable, error.to_string())
-        })?;
-    portrait::load_state(conn, &config, configured, enabled, catalog::now_ms())
+        && credential_store::has_api_key_from_state(&credential_state)
+            .map_err(|error| CommandError::new(ErrorCode::CredentialUnavailable, error))?;
+    let guard = conn.lock();
+    portrait::load_state(&guard, &config, configured, enabled, catalog::now_ms())
         .map_err(CommandError::from)
 }

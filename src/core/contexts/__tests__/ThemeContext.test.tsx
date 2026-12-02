@@ -6,7 +6,7 @@ import {
   DEFAULT_THEME_PREFERENCES,
   LYRIC_FONT_OPTIONS,
   hexToRgbStr,
-  lightenForDark,
+  resolveThemeTokens,
   THEME_STORAGE_KEYS,
 } from '../../utils/theme';
 import { ThemeProvider, useTheme } from '../ThemeContext';
@@ -136,27 +136,56 @@ describe('ThemeContext 主题下发', () => {
     expect(localStorage.getItem(THEME_STORAGE_KEYS.showDesktopLyric)).toBe('true');
   });
 
-  it('system 模式下 OS 主题切换会实时改写 CSS 变量', () => {
+  it('system 模式下 OS 主题切换会实时改写 CSS 变量并写入首帧快照', () => {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.appendChild(meta);
     localStorage.setItem(THEME_STORAGE_KEYS.mode, 'system');
     localStorage.setItem(THEME_STORAGE_KEYS.color, '#007aff');
     mount();
 
+    const lightTokens = resolveThemeTokens('system', '#007aff', false);
     expect(document.documentElement.classList.contains('light-theme')).toBe(true);
     expect(readVar('--accent')).toBe('#007aff');
     expect(readVar('--accent-rgb')).toBe(hexToRgbStr('#007aff'));
+    expect(readVar('--accent-text')).toBe(lightTokens.accentText);
+    expect(readVar('--on-accent')).toBe(lightTokens.onAccent);
+    expect(meta.getAttribute('content')).toBe('#f6f6f8');
 
     flipSystemTheme(true);
 
-    const brightened = lightenForDark('#007aff');
+    const darkTokens = resolveThemeTokens('system', '#007aff', true);
     expect(document.documentElement.classList.contains('dark-theme')).toBe(true);
     expect(document.documentElement.classList.contains('light-theme')).toBe(false);
-    // 回归点：此前变量由陈旧闭包二次写入，深色下 accent 仍停在浅色值。
-    expect(readVar('--accent')).toBe(brightened);
-    expect(readVar('--accent-rgb')).toBe(hexToRgbStr(brightened));
+    expect(readVar('--accent')).toBe('#007aff');
+    expect(readVar('--accent-text')).toBe(darkTokens.accentText);
+    expect(readVar('--on-accent')).toBe(darkTokens.onAccent);
+    expect(meta.getAttribute('content')).toBe('#09090b');
+
+    const snapshot = JSON.parse(localStorage.getItem(THEME_STORAGE_KEYS.snapshot) ?? '{}');
+    expect(snapshot.mode).toBe('system');
+    expect(snapshot.dark['--accent-text']).toBe(darkTokens.accentText);
 
     flipSystemTheme(false);
-    expect(readVar('--accent')).toBe('#007aff');
+    expect(readVar('--accent-text')).toBe(lightTokens.accentText);
     expect(document.documentElement.classList.contains('light-theme')).toBe(true);
+    meta.remove();
+  });
+
+  it('切换桌面歌词描边会持久化并同步通知歌词窗口', async () => {
+    ipc.native = true;
+    mount();
+    await act(async () => {});
+    ipc.emitEventTo.mockClear();
+
+    act(() => api?.setDesktopLyricStroke(true));
+    expect(api?.desktopLyricStroke).toBe(true);
+    expect(localStorage.getItem(THEME_STORAGE_KEYS.desktopLyricStroke)).toBe('true');
+    expect(ipc.emitEventTo).toHaveBeenCalledWith('desktop-lyric', 'theme-changed', expect.any(Object));
+
+    act(() => api?.setDesktopLyricStroke(false));
+    expect(api?.desktopLyricStroke).toBe(false);
+    expect(localStorage.getItem(THEME_STORAGE_KEYS.desktopLyricStroke)).toBe('false');
   });
 
   it('固定模式不跟随 OS 变化', () => {

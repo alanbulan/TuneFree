@@ -42,7 +42,8 @@ const gdLikeProvider: MusicProvider = {
   fallback: true,
   search: vi.fn().mockResolvedValue([]),
 };
-const renderSearch = (commandQuery = '') => render(<DesktopSearch commandQuery={commandQuery} />, { wrapper: LibraryProvider });
+const renderSearch = (commandQuery = '', onClearQuery?: () => void) =>
+  render(<DesktopSearch commandQuery={commandQuery} onClearQuery={onClearQuery} />, { wrapper: LibraryProvider });
 const input = () => screen.getByRole('textbox');
 const searchNow = async () => { fireEvent.keyDown(input(), { key: 'Enter' }); await act(async () => {}); };
 const debounce = async () => { await act(() => vi.advanceTimersByTimeAsync(300)); };
@@ -117,14 +118,20 @@ describe('搜索请求生命周期', () => {
     expect((input() as HTMLInputElement).value).toBe('命令');
   });
 
-  it('Enter 立即搜索清掉防抖，无关键词不发请求，空历史清除是无操作', async () => {
-    renderSearch(); fireEvent.click(screen.getByRole('button', { name: '清空历史' })); expect(mocks.toast).not.toHaveBeenCalled();
+  it('Enter 立即搜索清掉防抖，无关键词不发请求，清空关键词回到历史且通知外层清除查询', async () => {
+    const onClearQuery = vi.fn();
+    renderSearch('', onClearQuery); expect(screen.getByRole('button', { name: '清空历史' }).hasAttribute('disabled')).toBe(true);
     await searchNow(); expect(mocks.toast).toHaveBeenCalledWith('请输入关键词后再搜索', 'warning');
     fireEvent.change(input(), { target: { value: ' 首歌 ' } }); await searchNow();
     await debounce(); expect(searchAggregate).toHaveBeenCalledTimes(1);
+    localStorage.setItem('tunefree_desktop_pending_query', '首歌');
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索词' }));
+    expect((input() as HTMLInputElement).value).toBe('');
+    expect(onClearQuery).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('tunefree_desktop_pending_query')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '清空历史' })); expect(screen.getByText('暂无历史记录')).toBeTruthy();
     act(() => mocks.toast.mock.lastCall![2].onClick()); expect(screen.getByRole('button', { name: '首歌' })).toBeTruthy();
-    fireEvent.change(input(), { target: { value: '' } }); fireEvent.click(screen.getByRole('button', { name: '首歌' })); await searchNow();
+    fireEvent.click(screen.getByRole('button', { name: '首歌' })); await searchNow();
     expect(JSON.parse(localStorage.getItem('tunefree_search_history')!)).toEqual(['首歌']);
   });
 

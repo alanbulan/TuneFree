@@ -14,6 +14,7 @@ export interface DesktopLyricStyleState {
   size: number;
   font: string;
   lock: boolean;
+  stroke: boolean;
 }
 
 export interface DesktopLyricPlayerState {

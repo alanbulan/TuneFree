@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::Manager;
+use tauri::{Manager, Runtime};
 
 use crate::app::error::{CommandError, CommandResult, ErrorCode};
 
@@ -58,8 +59,8 @@ pub(crate) fn choose_default_download_dir(
 }
 
 /// Resolves the default download directory for this installation.
-pub(crate) fn resolve_default_download_dir(
-    app_handle: &tauri::AppHandle,
+pub(crate) fn resolve_default_download_dir<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
 ) -> CommandResult<PathBuf> {
     if let Some(dir) = crate::app::smoke_data_dir() {
         return Ok(dir.join("downloads"));
@@ -107,7 +108,9 @@ pub(crate) fn checked_downloaded_size(
     Ok(next)
 }
 
-pub(crate) fn download_dir_config_path(app_handle: &tauri::AppHandle) -> CommandResult<PathBuf> {
+pub(crate) fn download_dir_config_path<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> CommandResult<PathBuf> {
     let app_dir = match crate::app::smoke_data_dir() {
         Some(dir) => dir.join("config"),
         None => app_handle
@@ -148,19 +151,23 @@ pub(crate) fn read_download_dir_config(config_path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-pub(crate) fn save_approved_download_dir(
-    app_handle: &tauri::AppHandle,
+pub(crate) fn save_approved_download_dir<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     dir: &Path,
 ) -> CommandResult<()> {
     write_download_dir_config(&download_dir_config_path(app_handle)?, dir)
 }
 
 /// Clears the recorded approval so the default directory takes over again.
-pub(crate) fn clear_approved_download_dir(app_handle: &tauri::AppHandle) -> CommandResult<()> {
+pub(crate) fn clear_approved_download_dir<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> CommandResult<()> {
     remove_download_dir_config(&download_dir_config_path(app_handle)?)
 }
 
-pub(crate) fn read_approved_download_dir(app_handle: &tauri::AppHandle) -> Option<PathBuf> {
+pub(crate) fn read_approved_download_dir<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> Option<PathBuf> {
     read_download_dir_config(&download_dir_config_path(app_handle).ok()?)
 }
 
@@ -180,7 +187,9 @@ pub(crate) fn canonicalize_dir(path: PathBuf) -> CommandResult<PathBuf> {
 /// The backend is the single owner of this decision: the user-approved
 /// directory when one is recorded, otherwise the default directory. The
 /// renderer never passes a directory in.
-pub(crate) fn resolve_safe_download_dir(app_handle: &tauri::AppHandle) -> CommandResult<PathBuf> {
+pub(crate) fn resolve_safe_download_dir<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> CommandResult<PathBuf> {
     if let Some(approved) = read_approved_download_dir(app_handle) {
         match canonicalize_dir(approved.clone()) {
             Ok(dir) => return Ok(dir),
@@ -199,8 +208,10 @@ pub(crate) fn has_windows_drive_prefix(value: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// Windows 保留设备名按首个点号之前的主干匹配（例如 `CON.txt`、`nul.tar.gz`、`NUL.x.mp3`）。
 pub(crate) fn is_windows_reserved_basename(stem: &str) -> bool {
-    let upper = stem.trim_matches('_').to_ascii_uppercase();
+    let first_segment = stem.split('.').next().unwrap_or(stem);
+    let upper = first_segment.trim().trim_matches('_').to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || upper
             .strip_prefix("COM")
@@ -302,6 +313,19 @@ pub(crate) fn safe_join_download_dir(
     Ok((path, safe_filename))
 }
 
+/// 用 `create_new(true)` 原子占位，避免先判存在再创建导致的并发覆盖或符号链接竞争。
+fn try_reserve_new_file(path: &Path) -> CommandResult<bool> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(_file) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(CommandError::io(format!("创建下载文件失败: {}", error))),
+    }
+}
+
 pub(crate) fn unique_download_path(
     dir: &Path,
     filename: &str,
@@ -310,7 +334,7 @@ pub(crate) fn unique_download_path(
 ) -> CommandResult<(PathBuf, String)> {
     let (initial_path, safe_filename) =
         safe_join_download_dir(dir, filename, fallback_ext, allowed_exts)?;
-    if !initial_path.exists() {
+    if try_reserve_new_file(&initial_path)? {
         return Ok((initial_path, safe_filename));
     }
 
@@ -325,7 +349,7 @@ pub(crate) fn unique_download_path(
         let candidate_filename = format!("{numbered_stem}{suffix}.{ext}");
         let (candidate, candidate_filename) =
             safe_join_download_dir(dir, &candidate_filename, fallback_ext, allowed_exts)?;
-        if !candidate.exists() {
+        if try_reserve_new_file(&candidate)? {
             return Ok((candidate, candidate_filename));
         }
     }
@@ -364,11 +388,13 @@ pub(crate) fn now_millis() -> u128 {
 }
 
 pub(crate) fn partial_path_for(file_path: &Path) -> CommandResult<PathBuf> {
+    static NEXT_PARTIAL_SEQ: AtomicU64 = AtomicU64::new(0);
     let filename = file_path
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| CommandError::internal("无法生成临时下载文件名"))?;
-    Ok(file_path.with_file_name(format!("{}.partial-{}", filename, now_millis())))
+    let seq = NEXT_PARTIAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    Ok(file_path.with_file_name(format!("{}.partial-{}-{}", filename, now_millis(), seq)))
 }
 
 /// Returns true when a partial file's mtime proves it is older than
@@ -415,6 +441,6 @@ pub(crate) fn cleanup_stale_partials_at(
 #[path = "path_tests.rs"]
 mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/path_boundaries.rs"]
 mod boundary_tests;

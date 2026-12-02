@@ -1,15 +1,18 @@
 import { useId, useMemo, useRef, useSyncExternalStore } from 'react';
 import { ArrowRight, BrainCircuit, ListStart, LoaderCircle, MessageCircleHeart, ScanSearch } from 'lucide-react';
+import { MusicIcon } from '../../../core/components/Icons';
+import { getImgReferrerPolicy } from '../../../core/services/api';
 import { subscribeMusicSources } from '../../../core/services/sources/manager';
 import { getSourceGeneration, topListPlatforms } from '../../../core/services/sources/registry';
-import type { Song } from '../../../core/types';
+import type { Song, TopList } from '../../../core/types';
 import { getMusicSourceLabel } from '../../../core/utils/musicSource';
 import MotionChoice from '../../components/MotionChoice';
 import Tooltip from '../../components/Tooltip';
+import VirtualRail from '../../components/VirtualRail';
 import ListeningPortraitCard from './ListeningPortraitCard';
 
 export function HomeHero({
-  greeting, favoritesCount, playlistsCount, firstSong, selectionName, onPlay, onOpenSettings,
+  greeting, favoritesCount, playlistsCount, firstSong, selectionName, onPlay, onOpenSettings, onOpenFavorites, onOpenPlaylists,
 }: {
   greeting: string;
   favoritesCount: number;
@@ -18,6 +21,8 @@ export function HomeHero({
   selectionName: string;
   onPlay: (song: Song) => void;
   onOpenSettings: () => void;
+  onOpenFavorites: () => void;
+  onOpenPlaylists: () => void;
 }) {
   return (
     <section className="hero-grid">
@@ -35,10 +40,14 @@ export function HomeHero({
         )}
       </div>
       <ListeningPortraitCard onOpenSettings={onOpenSettings} />
-      <dl className="stat-card home-library-stats" aria-label="我的音乐库">
-        <div><dt>收藏歌曲</dt><dd>{favoritesCount}</dd></div>
-        <div><dt>我的歌单</dt><dd>{playlistsCount}</dd></div>
-      </dl>
+      <div className="stat-card home-library-stats" aria-label="我的音乐库">
+        <button type="button" className="home-library-stat-button" onClick={onOpenFavorites}>
+          <span>收藏歌曲</span><strong>{favoritesCount}</strong>
+        </button>
+        <button type="button" className="home-library-stat-button" onClick={onOpenPlaylists}>
+          <span>我的歌单</span><strong>{playlistsCount}</strong>
+        </button>
+      </div>
     </section>
   );
 }
@@ -53,14 +62,16 @@ export function HomeHero({
  * 订阅源代数：注册表是可变的（内置脚本异步就绪、用户导入 / 停用音源），
  * 不订阅的话标签会一直停在首次渲染的那份清单上。
  */
+const buildHomeSources = (_generation: number) => [
+  ...topListPlatforms().map((key) => ({ key, label: getMusicSourceLabel(key) })),
+  { key: 'recommendation', label: '为你推荐' },
+  { key: 'embeat', label: 'AI 搜歌' },
+];
+
 export function HomeSourceTabs({ activeSource, onChange }: { activeSource: string; onChange: (source: string) => void }) {
   const indicatorId = useId();
-  useSyncExternalStore(subscribeMusicSources, getSourceGeneration, getSourceGeneration);
-  const sources = useMemo(() => [
-    ...topListPlatforms().map((key) => ({ key, label: getMusicSourceLabel(key) })),
-    { key: 'recommendation', label: '为你推荐' },
-    { key: 'embeat', label: 'AI 搜歌' },
-  ], []);
+  const sourceGeneration = useSyncExternalStore(subscribeMusicSources, getSourceGeneration, getSourceGeneration);
+  const sources = useMemo(() => buildHomeSources(sourceGeneration), [sourceGeneration]);
   return (
     <div className="section-header home-source-header">
       <h2 className="section-title">发现音乐</h2>
@@ -137,5 +148,57 @@ export function ContextSearchPanel({
           : '选择一个灵感，或用自己的话描述。准备好后，按 Enter 生成。'}
       </p>
     </section>
+  );
+}
+
+export function HomeTopListRail({
+  activeSource, topLists, loadingLists, browseError, selectedTopListId, onSelect, onRetry,
+}: {
+  activeSource: string;
+  topLists: TopList[];
+  loadingLists: boolean;
+  browseError: string;
+  selectedTopListId: string | null;
+  onSelect: (list: TopList) => void;
+  onRetry: () => void;
+}) {
+  if (loadingLists && topLists.length === 0) {
+    return (
+      <div className="toplist-grid skeleton-rail" aria-busy="true" aria-label="榜单加载中">
+        {Array.from({ length: 9 }).map((_, index) => (
+          <div className="toplist-card skeleton-toplist-card" key={index}>
+            <div className="cover-tile skeleton-block" /><span className="skeleton-line skeleton-card-title" /><span className="skeleton-line skeleton-card-subtitle" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (topLists.length === 0) {
+    return (
+      <div className="empty-state toplist-empty">
+        <div className="toplist-empty-body">
+          <p>{browseError ? '当前音源榜单加载失败，可稍后重试或切换其他音源。' : '当前音源暂无可用榜单，请稍后重试或切换其他音源。'}</p>
+          <button type="button" className="soft-button" onClick={onRetry}>重新加载</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <VirtualRail
+      items={topLists}
+      itemWidth={164}
+      itemHeight={236}
+      className="toplist-grid"
+      getKey={(list) => String(list.id)}
+      renderItem={(list, _index, style) => {
+        const cover = list.coverImgUrl || list.picUrl;
+        return (
+          <button type="button" className={`toplist-card ${selectedTopListId === `${activeSource}:${list.id}` ? 'active' : ''}`} style={style} aria-pressed={selectedTopListId === `${activeSource}:${list.id}`} onClick={() => onSelect(list)}>
+            <div className="cover-tile">{cover ? <img src={cover} alt={list.name} referrerPolicy={getImgReferrerPolicy(cover)} loading="lazy" /> : <MusicIcon size={28} />}</div>
+            <h3>{list.name}</h3><p>{list.updateFrequency || '每日更新'}</p>
+          </button>
+        );
+      }}
+    />
   );
 }

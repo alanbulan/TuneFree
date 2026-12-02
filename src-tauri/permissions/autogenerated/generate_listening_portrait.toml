@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-generate-listening-portrait"
+description = "Enables the generate_listening_portrait command without any pre-configured scope."
+commands.allow = ["generate_listening_portrait"]
+
+[[permission]]
+identifier = "deny-generate-listening-portrait"
+description = "Denies the generate_listening_portrait command without any pre-configured scope."
+commands.deny = ["generate_listening_portrait"]

@@ -4,10 +4,13 @@ import { normalizeMusicUrl, stableMusicUrl } from '../musicUrl';
 import { hasRealTimedWords, isLyricImprovement } from '../../utils/lyrics/quality';
 import { parseLyrics } from '../../utils/lyrics';
 import {
+  providerCanResolveUrl,
   providerHandles,
   providerLists,
   providerSearches,
+  getProviderPlaybackUrl,
   type MusicProvider,
+  type ResolvedPlaybackUrl,
   type SourceResolveRequest,
 } from './types';
 import type { ParsedSongFull } from '../resolver';
@@ -20,9 +23,18 @@ import {
   recordFailure,
   releaseCircuitProbe,
   recordSuccess,
-  resetCircuits,
+  resetProviderCircuits,
   type SourceCapability,
 } from './circuitBreaker';
+import {
+  createDirectUrlBudget,
+  diffChangedProviderIds,
+  DIRECT_URL_PER_SOURCE_TIMEOUT_MS,
+  DIRECT_URL_TOTAL_TIMEOUT_MS,
+  raceWithSignal,
+} from './registryBudget';
+
+export { DIRECT_URL_PER_SOURCE_TIMEOUT_MS, DIRECT_URL_TOTAL_TIMEOUT_MS };
 
 /**
  * 通用解析器：**平台能力的唯一来源**。
@@ -30,11 +42,6 @@ import {
  * 这里不再出现任何写死的平台清单——每个 provider 自己声明它负责哪些平台、
  * 提供哪些能力（解析 / 歌词 / 封面 / 搜索 / 榜单）、以什么优先级参与，
  * resolver、搜索接口、界面选项、跨源兜底都从注册表派生。
- *
- * 优先级规则：
- * - 播放按用户排列的脚本顺序尝试，失败后继续内置解析；
- * - 内置 provider 之间按 `priority`（解析）与 `lyricsPriority`（歌词）排序，
- *   GD 音乐台解析优先、原生歌词优先，与既有行为一致。
  */
 
 export interface RegisteredProvider {
@@ -64,19 +71,20 @@ export const registerBuiltinProviders = (providers: MusicProvider[]): void => {
   invalidatePlayback();
 };
 
-/** 由音源管理器在导入 / 启停 / 删除 / 重载后调用。 */
+/** 由音源管理器在导入 / 启停 / 删除 / 重载后调用；只重置发生能力变化的 provider 熔断。 */
 export const setCustomProviders = (entries: RegisteredProvider[]): void => {
+  const changed = diffChangedProviderIds(customProviders, entries);
   customProviders = entries;
   invalidatePlayback();
-  // 音源集变了，旧的熔断计数不再代表当前配置，清空让用户的操作立刻生效。
-  resetCircuits();
+  resetProviderCircuits(changed);
 };
 
-/** 注册内置脚本产出的 provider（启动时一次、脚本重载时更新）。 */
+/** 注册内置脚本产出的 provider；只重置发生能力变化的 provider 熔断。 */
 export const setBuiltinScriptProviders = (entries: RegisteredProvider[]): void => {
+  const changed = diffChangedProviderIds(builtinScriptProviders, entries);
   builtinScriptProviders = entries;
   invalidatePlayback();
-  resetCircuits();
+  resetProviderCircuits(changed);
 };
 
 /** 内置 provider 全集（含内置脚本），按注册来源排序，优先级由调用方按需比较。 */
@@ -85,12 +93,7 @@ const allBuiltinProviders = (): MusicProvider[] => [
   ...builtinProviders,
 ];
 
-/**
- * 音源配置代数。
- *
- * 播放链路的缓存（parsed-song cache）会把代数编进键，保证导入或停用音源后
- * 立即失效，而不是等 TTL 到期。
- */
+/** 音源配置代数：导入或停用音源后立即让 parsed-song cache 失效。 */
 export const getSourceGeneration = getPlaybackGeneration;
 
 const customFor = (platform: string): MusicProvider[] =>
@@ -107,13 +110,7 @@ export const getNameMatchCandidates = (): RegisteredProvider[] =>
   customProviders.filter((entry) => entry.provider.nameMatch === true)
     .sort((left, right) => orderOf(left.provider) - orderOf(right.provider));
 
-/**
- * 某平台可用的 provider，按能力与优先级排好序。
- *
- * - `capability: 'url'`（解析）：脚本按用户顺序，原生解析兜底；
- * - `capability: 'metadata'`（歌词 / 封面）：自定义源优先，但**不独占**——
- *   自定义源没有的内容仍然可以回落到内置链路（原生歌词带翻译与逐字）。
- */
+/** 某平台可用的 provider，按能力与优先级排好序。 */
 export const providersFor = (
   platform: string,
   capability: 'url' | 'metadata' = 'url',
@@ -130,7 +127,12 @@ export const providersFor = (
   return [...custom, ...builtins].sort((left, right) => orderOf(left) - orderOf(right));
 };
 
-const finalize = (url: string): string => normalizeMusicUrl(url) || url;
+const requireValidUrl = (candidate: string | null | undefined): string | null => {
+  if (!candidate) return null;
+  const normalized = normalizeMusicUrl(candidate);
+  if (!normalized) throw new Error('返回的播放地址无效');
+  return normalized;
+};
 
 const comparableUrl = (url: string): string => {
   const stable = stableMusicUrl(url) || url;
@@ -147,8 +149,8 @@ export const isRejectedUrl = (
   url: string,
 ): boolean => {
   if (!request.rejectedUrls?.length) return false;
-  const target = comparableUrl(finalize(url));
-  return request.rejectedUrls.some((rejected) => comparableUrl(finalize(rejected)) === target);
+  const target = comparableUrl(normalizeMusicUrl(url) || url);
+  return request.rejectedUrls.some((rejected) => comparableUrl(normalizeMusicUrl(rejected) || rejected) === target);
 };
 
 /** 返回了刚刚播放失败的地址按解析失败处理：计入熔断，并让链路继续尝试下一个音源。 */
@@ -168,6 +170,7 @@ const runProvider = async <T>(
   capability: SourceCapability,
   request: Pick<SourceResolveRequest, 'signal'>,
   operation: () => Promise<T>,
+  skipFailure?: () => boolean,
 ): Promise<T | null> => {
   if (request.signal?.aborted) throw abortReasonError(request.signal);
   if (isCircuitOpen(provider.id, platform, capability)) return null;
@@ -180,7 +183,7 @@ const runProvider = async <T>(
       releaseCircuitProbe(provider.id, platform, capability);
       throw abortReasonError(request.signal);
     }
-    if (error instanceof SourceMediaError) {
+    if (error instanceof SourceMediaError || skipFailure?.()) {
       releaseCircuitProbe(provider.id, platform, capability);
       return null;
     }
@@ -190,22 +193,64 @@ const runProvider = async <T>(
   }
 };
 
-/** 解析播放地址：按用户顺序依次尝试，失败回落原生解析。 */
-export const resolveDirectUrl = async (
-  request: SourceResolveRequest,
-): Promise<string | null> => {
-  for (const provider of providersFor(request.platform, 'url')) {
-    if (!provider.getUrl) continue;
-    const url = await runProvider(provider, request.platform, 'url', request, async () => {
-      const candidate = await provider.getUrl!(request);
-      rejectFailedUrl(request, candidate);
-      if (candidate && provider.kind !== 'lx') await request.verifyMedia?.(candidate, request.durationSeconds, request.signal);
-      return candidate;
-    });
-    if (url) return finalize(url);
-  }
-  return null;
+const verifiedProviderUrl = async (
+  provider: MusicProvider, request: SourceResolveRequest,
+): Promise<ResolvedPlaybackUrl | null> => {
+  const stream = await getProviderPlaybackUrl(provider, request);
+  if (!stream) return null;
+  const url = requireValidUrl(stream.url);
+  if (!url) return null;
+  rejectFailedUrl(request, url);
+  if (provider.kind !== 'lx') await request.verifyMedia?.(url, request.durationSeconds, request.signal);
+  return { ...stream, url };
 };
+
+/** Keep the URL and quality from the same successful attempt, including preload. */
+export const resolveDirectPlayback = async (
+  request: SourceResolveRequest,
+): Promise<ResolvedPlaybackUrl | null> => {
+  if (request.signal?.aborted) throw abortReasonError(request.signal);
+  const providers = providersFor(request.platform, 'url').filter((provider) => provider.getUrl);
+  if (providers.length === 0) return null;
+
+  if (request.isPreload) {
+    for (const provider of providers) {
+      const url = await runProvider(provider, request.platform, 'url', request,
+        () => verifiedProviderUrl(provider, request));
+      if (url) return url;
+    }
+    return null;
+  }
+
+  const budget = createDirectUrlBudget(request);
+  try {
+    for (const provider of providers) {
+      if (request.signal?.aborted) throw abortReasonError(request.signal);
+      const attempt = budget.nextAttempt();
+      if (!attempt) break;
+      const attemptRequest: SourceResolveRequest = { ...request, signal: attempt.signal };
+      try {
+        const url = await runProvider(
+          provider,
+          request.platform,
+          'url',
+          request,
+          () => raceWithSignal(() => verifiedProviderUrl(provider, attemptRequest), attempt.signal),
+          attempt.isTotalExpired,
+        );
+        if (url) return url;
+      } finally {
+        attempt.cleanup();
+      }
+    }
+    return null;
+  } finally {
+    budget.dispose();
+  }
+};
+
+export const resolveDirectUrl = async (request: SourceResolveRequest): Promise<string | null> =>
+  (await resolveDirectPlayback(request))?.url ?? null;
 
 /** 同身份歌词按自定义优先接力；普通 LRC 不阻断后续真实逐字或翻译补全。 */
 export const resolveLyrics = async (request: SourceResolveRequest): Promise<string> => {
@@ -226,15 +271,15 @@ export const resolvePic = async (request: SourceResolveRequest): Promise<string>
     if (!provider.getPic) continue;
     const pic = await runProvider(provider, request.platform, 'pic', request,
       () => provider.getPic!(request));
-    if (pic) return finalize(pic);
+    if (pic) {
+      const normalized = normalizeMusicUrl(pic);
+      if (normalized) return normalized;
+    }
   }
   return '';
 };
 
-/**
- * 整曲解析：交给第一个声明了 `resolveFull` 的 provider（GD 的 joox / bilibili
- * 就是这种「一次性拿 url + 歌词 + 封面」的模式），否则返回 null 由调用方走通用链路。
- */
+/** 整曲解析：交给第一个声明了 `resolveFull` 的 provider，否则返回 null 走通用链路。 */
 export const resolveFull = async (
   request: SourceResolveRequest,
 ): Promise<ParsedSongFull | null> => {
@@ -242,9 +287,11 @@ export const resolveFull = async (
     if (!provider.resolveFull) continue;
     const parsed = await runProvider(provider, request.platform, 'full', request, async () => {
       const full = await provider.resolveFull!(request);
-      rejectFailedUrl(request, full?.url);
-      if (full?.url) await request.verifyMedia?.(full.url, request.durationSeconds, request.signal);
-      return full;
+      if (!full?.url) return full;
+      const valid = requireValidUrl(full.url)!;
+      rejectFailedUrl(request, valid);
+      await request.verifyMedia?.(valid, request.durationSeconds, request.signal);
+      return { ...full, url: valid };
     });
     if (parsed) return parsed;
   }
@@ -253,15 +300,14 @@ export const resolveFull = async (
 
 // ---------------------------------------------------------------- 搜索 / 榜单
 
-const searchProviderFor = (platform: string): MusicProvider | null => {
-  // providerSearches 已经按 searchPlatforms 判定归属，这里不要求 platforms 命中
-  // （酷狗 / 咪咕只有一个「搜索 provider」，没有解析能力）。
-  // 静态内置 provider 排在前面，保证搜索页平台顺序稳定。
-  const candidates = [...customFor(platform), ...builtinProviders, ...builtinScriptProviders.map((entry) => entry.provider)];
-  return candidates.find((provider) => providerSearches(provider, platform)) ?? null;
-};
+const searchProvidersFor = (platform: string): MusicProvider[] =>
+  [...customFor(platform), ...builtinProviders, ...builtinScriptProviders.map((entry) => entry.provider)]
+    .filter((provider) => providerSearches(provider, platform));
 
-/** 搜索分发：按注册表找负责该平台的 provider。 */
+const searchProviderFor = (platform: string): MusicProvider | null =>
+  searchProvidersFor(platform)[0] ?? null;
+
+/** 搜索分发：按优先级接力负责该平台的搜索源，前一个撤销搜索或失败时回落到后续可用源。 */
 export const searchSongs = async (
   keyword: string,
   platform: string,
@@ -269,28 +315,35 @@ export const searchSongs = async (
   limit: number,
   signal?: AbortSignal,
 ): Promise<Song[]> => {
-  const provider = searchProviderFor(platform);
-  if (!provider?.search) return [];
-  // 熔断打开的平台直接拒绝：单源搜索要明确告诉用户为什么没结果，
-  // 而不是发一个注定失败的请求再报「搜索失败」。
+  const providers = searchProvidersFor(platform);
+  if (providers.length === 0) return [];
   if (signal?.aborted) throw abortReasonError(signal);
-  if (isCircuitOpen(provider.id, platform, 'search')) {
-    throw new CircuitOpenError(platform, 'search');
-  }
-  // 搜索失败会抛给调用方（聚合搜索要据此标记「部分音源不可用」），
-  // 所以这里手动登记熔断，不能走 runProvider 的吞错路径。
-  try {
-    const songs = await provider.search(keyword, platform, page, limit, signal);
-    recordSuccess(provider.id, platform, 'search');
-    return songs;
-  } catch (error) {
-    if (signal?.aborted) {
-      releaseCircuitProbe(provider.id, platform, 'search');
-      throw abortReasonError(signal);
+
+  let lastError: unknown = null;
+  let sawOpenCircuit = false;
+  for (const provider of providers) {
+    if (signal?.aborted) throw abortReasonError(signal);
+    if (isCircuitOpen(provider.id, platform, 'search')) {
+      sawOpenCircuit = true;
+      continue;
     }
-    recordFailure(provider.id, platform, 'search', error);
-    throw error;
+    try {
+      const songs = await provider.search!(keyword, platform, page, limit, signal);
+      if (songs === null) continue;
+      recordSuccess(provider.id, platform, 'search');
+      return songs;
+    } catch (error) {
+      if (signal?.aborted) {
+        releaseCircuitProbe(provider.id, platform, 'search');
+        throw abortReasonError(signal);
+      }
+      recordFailure(provider.id, platform, 'search', error);
+      lastError = error;
+    }
   }
+  if (lastError !== null) throw lastError;
+  if (sawOpenCircuit) throw new CircuitOpenError(platform, 'search');
+  return [];
 };
 
 /** 搜索页可选的平台列表（顺序即展示顺序，全部来自 provider 声明）。 */
@@ -308,25 +361,15 @@ export const searchablePlatforms = (): string[] => {
   return [...seen];
 };
 
-/**
- * 还没被熔断的搜索平台。
- *
- * 熔断打开的平台**不发请求**：既省掉必然失败的往返，也不再往日志里刷失败。
- * 聚合搜索若因此一个平台都不剩，会照常抛「所有搜索音源均暂不可用」，
- * 用户看到的是明确错误而不是无声的空结果。
- */
+/** 还没被熔断的搜索平台。 */
 export const liveSearchPlatforms = (): string[] =>
   searchablePlatforms().filter((platform) => {
-    const provider = searchProviderFor(platform);
-    return !provider || !isCircuitOpen(provider.id, platform, 'search', false);
+    const providers = searchProvidersFor(platform);
+    return providers.length === 0
+      || providers.some((provider) => !isCircuitOpen(provider.id, platform, 'search', false));
   });
 
-/**
- * 提供榜单的平台列表（首页「发现音乐」的音源标签由此派生）。
- *
- * 首页标签过去是写死的三个平台，和搜索页的来源清单各说各话；改成同样从
- * 注册表派生后，导入自定义音源或内置脚本能力变化时两边会一起变。
- */
+/** 提供榜单的平台列表（首页「发现音乐」的音源标签由此派生）。 */
 export const topListPlatforms = (): string[] => {
   const seen = new Set<string>();
   for (const provider of [...builtinProviders, ...builtinScriptProviders.map((entry) => entry.provider)]) {
@@ -339,7 +382,7 @@ export const topListPlatforms = (): string[] => {
   return [...seen];
 };
 
-/** 聚合搜索的平台分组：core 一直参与，extended 恒定参与（不再有开关）。 */
+/** 聚合搜索的平台分组：core 一直参与，extended 恒定参与。 */
 export const aggregatePlatforms = (includeExtended: boolean): string[] =>
   liveSearchPlatforms().filter((platform) => {
     const provider = searchProviderFor(platform);
@@ -373,21 +416,24 @@ export const getTopListDetail = async (
 
 // ---------------------------------------------------------------- 跨源兜底
 
-/**
- * 跨源兜底的候选平台（排除原平台）。
- *
- * provider 通过 `fallback` 声明参与方式：
- * - `true`：总是参与；
- * - `'with-custom'`：只有存在覆盖该平台的自定义音源时才参与。
- */
+/** 保留平台既有的跨源换源资格，不因高优先自定义搜索源缺少 fallback 字段而退出自动换源。 */
+const fallbackModeFor = (platform: string): MusicProvider['fallback'] => {
+  const providers = searchProvidersFor(platform);
+  if (providers.some((provider) => provider.fallback === true)) return true;
+  if (providers.some((provider) => provider.fallback === 'with-custom')) return 'with-custom';
+  return undefined;
+};
+
+/** 跨源兜底的候选平台（排除原平台）。 */
 export const fallbackPlatformsFor = (originalSource: string): string[] => {
   const candidates: string[] = [];
   for (const platform of searchablePlatforms()) {
     if (platform === originalSource) continue;
-    const provider = searchProviderFor(platform);
-    const mode = provider?.fallback;
+    const mode = fallbackModeFor(platform);
     if (mode === true) candidates.push(platform);
-    else if (mode === 'with-custom' && customFor(platform).length > 0) candidates.push(platform);
+    else if (mode === 'with-custom' && customFor(platform).some(providerCanResolveUrl)) {
+      candidates.push(platform);
+    }
   }
   return candidates;
 };

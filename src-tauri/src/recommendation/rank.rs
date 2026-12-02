@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use super::{
     catalog,
-    model::{Candidate, RecSong},
+    model::{Candidate, ProfileToken, RecSong},
     profile, recall,
 };
 
@@ -12,10 +12,20 @@ const MAX_LOCAL_SCORE: f64 = 1.20 + 1.00 + 0.70 + 0.35 + 0.20 + 0.15 * 0.30 + 0.
 
 pub fn rank_candidates(
     conn: &Connection,
-    mut candidates: Vec<Candidate>,
+    candidates: Vec<Candidate>,
     seed: Option<&RecSong>,
 ) -> rusqlite::Result<Vec<Candidate>> {
     let profile_tokens = profile::top_profile_tokens(conn, 30)?;
+    rank_candidates_with_profile(conn, candidates, seed, &profile_tokens)
+}
+
+pub fn rank_candidates_with_profile(
+    conn: &Connection,
+    mut candidates: Vec<Candidate>,
+    seed: Option<&RecSong>,
+    profile_tokens: &[ProfileToken],
+) -> rusqlite::Result<Vec<Candidate>> {
+    let profile_scorer = profile::ProfileScorer::new(profile_tokens);
     let dismissed = recall::dismissed_track_keys(conn)?;
     let recent_complete = recall::recent_complete_track_keys(conn)?;
     let max_itemcf = candidates
@@ -29,7 +39,7 @@ pub fn rank_candidates(
     let now = catalog::now_ms();
 
     for candidate in &mut candidates {
-        candidate.profile_score = profile::profile_score(&profile_tokens, &candidate.song);
+        candidate.profile_score = profile_scorer.score(&candidate.song);
         candidate.itemcf_score = (candidate.itemcf_score / max_itemcf).clamp(0.0, 1.0);
         candidate.quality_bonus = catalog::quality_bonus(&candidate.song);
         candidate.dismiss_penalty = if dismissed.contains(&candidate.track_key) {

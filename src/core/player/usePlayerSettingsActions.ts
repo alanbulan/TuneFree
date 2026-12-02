@@ -8,7 +8,7 @@ export const usePlayerSettingsActions = (
   runtime: PlayerRuntime,
   recommendation: RecommendationPlayback,
 ) => {
-  const { refs, setAudioQuality: setAudioQualityState,
+  const { refs, isLoading, setAudioQuality: setAudioQualityState, setPlaybackOrigin,
     setLyricOffsetSeconds: setLyricOffsetSecondsState } = runtime;
   const {
     pendingQualityChange: pendingQualityChangeRef, activeQuality: activeQualityRef, audioQuality: audioQualityRef,
@@ -31,14 +31,18 @@ export const usePlayerSettingsActions = (
     pendingQualityChangeRef.current = activeQualityRef.current !== quality;
     audioQualityRef.current = quality;
     setAudioQualityState(quality);
+    if (audioRef.current?.paused) {
+      setPlaybackOrigin(pendingQualityChangeRef.current ? null : refs.mediaOrigin.current);
+    }
     logPlaybackEvent(
       "quality_change", currentSongRef.current, audioRef.current?.currentTime,
       audioRef.current ? getFiniteAudioDuration(audioRef.current) : undefined, quality,
     );
-    if (currentSongRef.current && audioRef.current && !audioRef.current.paused) {
+    if (currentSongRef.current && audioRef.current && (isLoading ||
+      (!audioRef.current.paused && pendingQualityChangeRef.current))) {
       void playSongRef.current(currentSongRef.current, quality);
     }
-  }, [logPlaybackEvent, setAudioQualityState, pendingQualityChangeRef, activeQualityRef, audioQualityRef, currentSongRef, audioRef, playSongRef]);
+  }, [logPlaybackEvent, setAudioQualityState, setPlaybackOrigin, isLoading, refs, pendingQualityChangeRef, activeQualityRef, audioQualityRef, currentSongRef, audioRef, playSongRef]);
 
   return useMemo(() => ({ setLyricOffsetSeconds, adjustLyricOffsetSeconds, setAudioQuality }),
     [adjustLyricOffsetSeconds, setAudioQuality, setLyricOffsetSeconds]);

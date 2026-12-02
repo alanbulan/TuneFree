@@ -237,6 +237,23 @@ const searchTracks = async (lxSource, info) => {
 
 /* ---------------- 播放地址 / 歌词 / 封面 ---------------- */
 
+const TRIAL_FIELD_ALIASES = [
+  ['isTrial', 'isTrial'],
+  ['is_trial', 'isTrial'],
+  ['isPreview', 'isPreview'],
+  ['is_preview', 'isPreview'],
+  ['trial', 'trial'],
+  ['preview', 'preview'],
+  ['freeTrial', 'freeTrial'],
+  ['free_trial', 'freeTrial'],
+  ['freeTrialInfo', 'freeTrialInfo'],
+  ['free_trial_info', 'freeTrialInfo'],
+  ['trialDuration', 'trialDuration'],
+  ['trial_duration', 'trialDuration'],
+  ['previewUrl', 'previewUrl'],
+  ['preview_url', 'previewUrl'],
+];
+
 const pickUrl = async (lxSource, info, quality) => {
   const data = await callApi({
     types: 'url',
@@ -247,7 +264,17 @@ const pickUrl = async (lxSource, info, quality) => {
   });
   const url = data && typeof data.url === 'string' ? data.url.trim() : '';
   if (!url) throw new Error('GD 未返回可用音频');
-  return url;
+  const payload = { url };
+  if (data.br != null) payload.br = data.br;
+  if (data.quality != null) payload.quality = data.quality;
+  for (let index = 0; index < TRIAL_FIELD_ALIASES.length; index += 1) {
+    const pair = TRIAL_FIELD_ALIASES[index];
+    const value = data[pair[0]];
+    if (value !== undefined && value !== null && payload[pair[1]] === undefined) {
+      payload[pair[1]] = value;
+    }
+  }
+  return Object.keys(payload).length > 1 ? payload : url;
 };
 
 const fetchLyric = async (lxSource, info) => {

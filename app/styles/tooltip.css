@@ -4,7 +4,7 @@
 .tooltip-anchor { display: contents; }
 .tooltip-bubble {
   position: fixed;
-  z-index: 2000;
+  z-index: var(--z-tooltip, 2000);
   /* 固定元素的 auto 宽度会按锚点右侧余量收缩，贴边时挤成一字一行。 */
   width: max-content;
   max-width: min(280px, calc(100vw - 16px));
@@ -12,13 +12,13 @@
   overflow-wrap: anywhere;
   padding: 6px 10px;
   border: 1px solid rgba(var(--accent-rgb, 250, 35, 59), 0.14);
-  border-radius: 9px;
+  border-radius: var(--radius-sm, 8px);
   background: var(--glass-bg-strong, rgba(255, 255, 255, 0.94));
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 6px 20px var(--shadow-md, rgba(0, 0, 0, 0.14));
+  box-shadow: var(--elevation-2, 0 6px 20px rgba(0, 0, 0, 0.14));
   color: var(--text, #1c1c1e);
-  font-size: 11.5px;
+  font-size: var(--fs-sm, 12px);
   font-weight: 500;
   line-height: 1.5;
   text-align: center;
@@ -34,7 +34,7 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
-.tooltip-bubble { animation: tooltipIn .13s cubic-bezier(.16, 1, .3, 1) both; }
+.tooltip-bubble { animation: tooltipIn var(--dur-fast, 140ms) var(--ease-standard, ease-out) both; }
 @media (prefers-reduced-motion: reduce) {
   .tooltip-bubble { animation: none; }
 }

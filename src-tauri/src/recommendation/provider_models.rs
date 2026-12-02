@@ -35,10 +35,21 @@ impl OpenAiCompatibleProvider {
                 .await
                 .map_err(|error| format!("获取模型列表失败: {}", error.without_url()))?;
             let status = response.status();
-            let text = response
-                .text()
-                .await
-                .map_err(|_| "读取模型列表失败".to_string())?;
+            let text =
+                match super::body::read_bounded_text(response, super::body::MAX_RESPONSE_BYTES)
+                    .await
+                {
+                    Ok(text) => text,
+                    Err(super::body::BoundedBodyError::Timeout) => {
+                        return Err("获取模型列表超时".to_string());
+                    }
+                    Err(super::body::BoundedBodyError::TooLarge) => {
+                        return Err("模型列表响应体超过 8 MB 限制".to_string());
+                    }
+                    Err(super::body::BoundedBodyError::Transport(_)) => {
+                        return Err("读取模型列表失败".to_string());
+                    }
+                };
             let parsed = serde_json::from_str::<serde_json::Value>(&text);
             if !status.is_success() {
                 let message = parsed

@@ -13,13 +13,17 @@ use super::migration;
 /// WAL keeps readers unblocked; this only matters for concurrent writes
 /// (e.g. the maintenance connection rebuilding indexes).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Cap WAL file growth after checkpoints so long sessions don't leave huge `-wal` files.
+pub(crate) const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 
 pub struct RecommendationDatabase {
     pub conn: Connection,
     pub path: PathBuf,
 }
 
-pub fn open_database(app_handle: &tauri::AppHandle) -> Result<RecommendationDatabase, String> {
+pub fn open_database<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> Result<RecommendationDatabase, String> {
     let app_data_dir = match crate::app::smoke_data_dir() {
         Some(dir) => dir.join("data"),
         None => app_handle
@@ -57,5 +61,9 @@ fn open_connection(db_path: &Path) -> Result<Connection, String> {
         .map_err(|e| format!("设置推荐数据库 WAL 失败: {}", e))?;
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(|e| format!("设置推荐数据库 synchronous 失败: {}", e))?;
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)
+        .map_err(|e| format!("设置推荐数据库 journal_size_limit 失败: {}", e))?;
+    conn.pragma_update(None, "secure_delete", "ON")
+        .map_err(|e| format!("设置推荐数据库 secure_delete 失败: {}", e))?;
     Ok(conn)
 }

@@ -77,6 +77,38 @@ fn sanitize_filename_strips_dangerous_characters_and_caps_length() {
 }
 
 #[test]
+fn sanitize_filename_handles_reserved_names_before_first_dot() {
+    assert_eq!(
+        sanitize_filename("CON.txt", None, &["txt"]).unwrap(),
+        "_CON.txt"
+    );
+    assert_eq!(
+        sanitize_filename("nul.tar.gz", None, &["gz"]).unwrap(),
+        "_nul.tar.gz"
+    );
+    assert_eq!(
+        sanitize_filename("NUL.x.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap(),
+        "_NUL.x.mp3"
+    );
+    assert_eq!(
+        sanitize_filename("CON .x.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap(),
+        "_CON .x.mp3"
+    );
+    assert_eq!(
+        sanitize_filename("com1.live.flac", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap(),
+        "_com1.live.flac"
+    );
+    assert_eq!(
+        sanitize_filename("song.CON.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap(),
+        "song.CON.mp3"
+    );
+    assert_eq!(
+        sanitize_filename("console.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap(),
+        "console.mp3"
+    );
+}
+
+#[test]
 fn unique_download_path_never_overwrites_an_existing_file() {
     let dir = temp_test_dir("unique-path");
     std::fs::write(dir.join("track.mp3"), b"first").unwrap();
@@ -85,8 +117,36 @@ fn unique_download_path_never_overwrites_an_existing_file() {
         unique_download_path(&dir, "track.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap();
 
     assert_eq!(filename, "track (1).mp3");
-    assert!(!path.exists());
+    assert!(path.exists());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    // 占位后立即再次申请必须分配下一个编号，不依赖调用方提前写入内容。
+    let (second_path, second_name) =
+        unique_download_path(&dir, "track.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap();
+    assert_eq!(second_name, "track (2).mp3");
+    assert!(second_path.exists());
     assert_eq!(std::fs::read(dir.join("track.mp3")).unwrap(), b"first");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unique_download_path_reserves_distinct_files_concurrently_with_create_new() {
+    let dir = temp_test_dir("unique-concurrent");
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                unique_download_path(&dir, "same.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS)
+                    .unwrap()
+                    .1
+            })
+        })
+        .collect();
+    let names: HashSet<String> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    assert_eq!(names.len(), 8);
+    assert!(names.contains("same.mp3"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

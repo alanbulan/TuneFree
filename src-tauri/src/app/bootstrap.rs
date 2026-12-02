@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{recommendation::RecommendationService, server};
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/proxy_redirects.rs"]
 mod proxy_redirect_tests;
 
@@ -63,17 +63,26 @@ fn build_api_client() -> reqwest::Client {
         .expect("Failed to build HTTP client")
 }
 
-fn build_download_client() -> reqwest::Client {
+fn public_client_builder() -> reqwest::ClientBuilder {
+    // 禁用系统代理并用 PublicDnsResolver 复检目标地址，避免系统代理或 DNS 重绑定绕过公网约束。
     reqwest::Client::builder()
+        .no_proxy()
+        .dns_resolver(Arc::new(
+            crate::api::source_proxy::PublicDnsResolver::default(),
+        ))
         .connect_timeout(Duration::from_secs(10))
+}
+
+fn build_download_client() -> reqwest::Client {
+    public_client_builder()
+        .redirect(download_redirect_policy())
         .pool_max_idle_per_host(8)
         .build()
         .expect("Failed to build download HTTP client")
 }
 
 fn build_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
+    public_client_builder()
         .read_timeout(Duration::from_secs(30))
         .redirect(proxy_redirect_policy())
         .pool_max_idle_per_host(20)
@@ -81,41 +90,44 @@ fn build_proxy_client() -> reqwest::Client {
         .expect("Failed to build streaming proxy HTTP client")
 }
 
-/// 自定义音源专用客户端。
-///
-/// 目标主机不受 `/api/cors-proxy` 白名单限制（脚本要访问任意公网地址），
-/// 因此重定向必须由「仍属公网目标」这一条件把关，防止把用户引到内网服务。
+/// 自定义音源专用客户端：目标为任意公网地址，每跳重定向均复检公网性并禁止 HTTPS 降级。
 fn build_source_proxy_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        // 源代理自行解析并连接目标，避免系统代理绕过公网 DNS 校验。
-        .no_proxy()
-        .dns_resolver(Arc::new(
-            crate::api::source_proxy::PublicDnsResolver::default(),
-        ))
-        .connect_timeout(Duration::from_secs(10))
+    public_client_builder()
         .read_timeout(Duration::from_secs(30))
-        .redirect(source_proxy_redirect_policy())
+        .redirect(crate::api::source_proxy::source_proxy_redirect_policy())
         .pool_max_idle_per_host(20)
         .build()
         .expect("Failed to build source proxy HTTP client")
 }
 
-fn source_proxy_redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+fn public_redirect_policy(
+    max_hops: usize,
+    target_error: &'static str,
+    loop_error: &'static str,
+) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
         if !crate::api::source_proxy::is_public_target(attempt.url()) {
-            return attempt.error("source proxy redirect target is not public");
+            return attempt.error(target_error);
         }
-        if attempt.previous().len() >= 5 {
-            return attempt.error("too many source proxy redirects");
+        if attempt.previous().len() >= max_hops {
+            return attempt.error(loop_error);
         }
         attempt.follow()
     })
 }
 
+fn download_redirect_policy() -> reqwest::redirect::Policy {
+    public_redirect_policy(
+        5,
+        "download redirect target is not public",
+        "too many download redirects",
+    )
+}
+
 fn proxy_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         let url = attempt.url();
-        let allowed = matches!(url.scheme(), "http" | "https")
+        let allowed = crate::api::source_proxy::is_public_target(url)
             && url
                 .host_str()
                 .is_some_and(crate::api::proxy::is_allowed_host);
@@ -268,13 +280,15 @@ fn setup_application(
     app.manage(recommendation_service);
     configure_tray(app)?;
 
-    // LocalServerState is already managed by the builder; only the listener
-    // itself is handed over here.
-    let server_listener = match context.server_listener {
+    // LocalServerState is already managed by the builder; register the bound
+    // listener with Tokio here so any failure surfaces via the startup dialog.
+    let server_listener = match context.server_listener.and_then(|listener| {
+        tauri::async_runtime::block_on(async move { server::register_listener(listener) })
+    }) {
         Ok(listener) => listener,
         Err(error) => report_bind_failure_and_exit(app, &error),
     };
-    tauri::async_runtime::spawn(server::start_server(
+    tauri::async_runtime::spawn(server::serve_listener(
         server::ServerState {
             api_client: context.api_client,
             proxy_client: context.proxy_client,
@@ -314,12 +328,18 @@ fn handle_desktop_lyric_event(window: &tauri::Window, event: &WindowEvent) {
 
 fn application_context() -> tauri::Context<tauri::Wry> {
     let mut app_context = tauri::generate_context!();
-    // 透明的原生背景让主界面的圆角露出桌面；其余窗口与平台沿用原配置。
+    // macOS 主窗口改用原生 Overlay 标题栏，恢复系统红绿灯、圆角与阴影，主窗口不再需要透明。
     #[cfg(target_os = "macos")]
     for window in &mut app_context.config_mut().app.windows {
         if window.label == "main" {
-            window.transparent = true;
-            window.background_color = Some(tauri::utils::config::Color(0, 0, 0, 0));
+            window.decorations = true;
+            window.transparent = false;
+            window.background_color = None;
+            window.title_bar_style = tauri::TitleBarStyle::Overlay;
+            window.hidden_title = true;
+            // 44px 标题栏内居中对齐：实测 macOS 上 y=29 时红绿灯中心偏低约 6-7pt，收敛至 y=22.0 与搜索框及主题按钮水平对齐
+            window.traffic_light_position =
+                Some(tauri::utils::config::LogicalPosition { x: 16.0, y: 22.0 });
         }
     }
     super::smoke::configure(&mut app_context).expect("冒烟测试隔离环境无效");

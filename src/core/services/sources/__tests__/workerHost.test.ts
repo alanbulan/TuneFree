@@ -1,28 +1,21 @@
 import { createContext, runInContext } from 'node:vm';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { buildRuntimeSource } from '../runtime/runtimeSource';
+import { createLxProvider } from '../lxProvider';
 import { LxSandbox, type SandboxDependencies } from '../workerHost';
 import type { HostToSandboxMessage, SandboxToHostMessage } from '../protocol';
 
 // ============================================================ 运行时片段：端到端
 
-class FakeBlob {
-  constructor(public readonly parts: string[]) {}
-  text(): string {
-    return this.parts.join('');
-  }
-}
+const TEST_META = { name: '测试源', description: '说明', version: '9.9.9', author: 'me', homepage: '' };
 
 /**
- * 在 `node:vm` 里模拟 Worker 全局，跑真实的运行时片段：
- * `importScripts` 会把用户脚本求值到同一个上下文，等价于真实 Worker 的加载方式。
+ * 在 `node:vm` 里模拟 Worker 全局，跑真实的单 Blob 运行时 + 用户脚本（不再调用 `importScripts`）。
  */
-const createRuntimeHarness = () => {
+const createRuntimeHarness = (userCode?: string, extraGlobals: Record<string, unknown> = {}) => {
   const received: SandboxToHostMessage[] = [];
-  const blobs = new Map<string, string>();
   const messageListeners: Array<(event: { data: unknown }) => void> = [];
   const otherListeners: Record<string, (event: unknown) => void> = {};
-  let blobSeq = 0;
   const context = createContext({
     console: { log: () => {}, info: () => {}, warn: () => {}, error: () => {} },
     TextEncoder,
@@ -30,28 +23,27 @@ const createRuntimeHarness = () => {
     atob,
     btoa,
     crypto: globalThis.crypto,
-    Blob: FakeBlob,
-    URL: {
-      createObjectURL: (blob: FakeBlob) => {
-        blobSeq += 1;
-        const url = `blob:test/${blobSeq}`;
-        blobs.set(url, blob.text());
-        return url;
-      },
-      revokeObjectURL: (url: string) => blobs.delete(url),
-    },
+    fetch: () => Promise.resolve({}),
+    XMLHttpRequest: function FakeXhr() {},
+    WebSocket: function FakeWs() {},
+    EventSource: function FakeEs() {},
+    importScripts: () => { throw new Error('should never call importScripts'); },
+    indexedDB: { open: () => ({}) },
+    caches: { open: () => Promise.resolve({}) },
     postMessage: (message: SandboxToHostMessage) => received.push(message),
-    importScripts: (url: string) => {
-      const code = blobs.get(url);
-      if (code === undefined) throw new Error(`unknown script url: ${url}`);
-      runInContext(code, context);
-    },
     addEventListener: (type: string, listener: (event: { data: unknown }) => void) => {
       if (type === 'message') messageListeners.push(listener);
       else otherListeners[type] = listener as (event: unknown) => void;
     },
+    ...extraGlobals,
   });
-  runInContext(buildRuntimeSource({ appVersion: '1.2.3' }), context);
+  runInContext(
+    buildRuntimeSource({
+      appVersion: '1.2.3',
+      ...(userCode !== undefined ? { code: userCode, meta: TEST_META } : {}),
+    }),
+    context,
+  );
   const send = (message: HostToSandboxMessage): void => {
     for (const listener of messageListeners) listener({ data: message });
   };
@@ -77,12 +69,6 @@ const lastMatching = <T, U extends T>(
   return undefined;
 };
 
-const LOAD_MESSAGE = (code: string): HostToSandboxMessage => ({
-  kind: 'load',
-  code,
-  meta: { name: '测试源', description: '说明', version: '9.9.9', author: 'me', homepage: '' },
-});
-
 const envelopeOf = (payload: unknown): { status: number; statusText: string; headers: Record<string, string>; bodyBase64: string } => ({
   status: 200,
   statusText: 'OK',
@@ -93,18 +79,15 @@ const envelopeOf = (payload: unknown): { status: number; statusText: string; hea
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('沙箱运行时（真实片段 + vm）', () => {
-  it('启动后先握手，再按父窗口指令加载并执行用户脚本', () => {
-    const harness = createRuntimeHarness();
-    expect(harness.received[0]).toEqual({ kind: 'ready', version: '1.2.3' });
-
+  it('单 Blob 启动后先握手，再直接执行内嵌用户脚本并注入元数据', () => {
     const userScript = `
       globalThis.__sawMeta = globalThis.lx.currentScriptInfo;
       globalThis.lx.on(globalThis.lx.EVENT_NAMES.request, ({ source, action, info }) =>
         Promise.resolve('url://' + source + '/' + action + '/' + info.musicInfo.songmid));
       globalThis.lx.send(globalThis.lx.EVENT_NAMES.inited, { sources: { kw: { name: '酷我', qualitys: ['320k'], actions: ['musicUrl'] } } });
     `;
-    harness.send(LOAD_MESSAGE(userScript));
-
+    const harness = createRuntimeHarness(userScript);
+    expect(harness.received[0]).toEqual({ kind: 'ready', version: '1.2.3' });
     expect(harness.received.some((message) => message.kind === 'loaded')).toBe(true);
     expect(harness.received.find((message) => message.kind === 'send')).toEqual({
       kind: 'send',
@@ -126,23 +109,20 @@ describe('沙箱运行时（真实片段 + vm）', () => {
   });
 
   it('invoke 触发处理器，lx.request 经父窗口往返后 resolve（含 form 编码与超时字段）', async () => {
-    const harness = createRuntimeHarness();
-    harness.send(
-      LOAD_MESSAGE(`
-        lx.on(lx.EVENT_NAMES.request, ({ source }) =>
-          new Promise((resolve, reject) => {
-            lx.request('https://api.test/' + source, {
-              method: 'post',
-              headers: { 'x-a': 1 },
-              form: { q: '歌名', n: 2 },
-              timeout: 3000,
-            }, (error, response) => {
-              if (error) reject(error);
-              else resolve(response.statusCode + '|' + response.body.value + '|' + response.raw.length);
-            });
-          }));
-      `),
-    );
+    const harness = createRuntimeHarness(`
+      lx.on(lx.EVENT_NAMES.request, ({ source }) =>
+        new Promise((resolve, reject) => {
+          lx.request('https://api.test/' + source, {
+            method: 'post',
+            headers: { 'x-a': 1 },
+            form: { q: '歌名', n: 2 },
+            timeout: 3000,
+          }, (error, response) => {
+            if (error) reject(error);
+            else resolve(response.statusCode + '|' + response.body.value + '|' + response.raw.length);
+          });
+        }));
+    `);
     harness.send({
       kind: 'invoke',
       callId: 'invoke-1',
@@ -176,16 +156,13 @@ describe('沙箱运行时（真实片段 + vm）', () => {
   });
 
   it('json 选项与 Buffer body 都能正确编码', async () => {
-    const harness = createRuntimeHarness();
-    harness.send(
-      LOAD_MESSAGE(`
-        lx.on(lx.EVENT_NAMES.request, () => {
-          lx.request('https://api.test/j', { method: 'PUT', json: { a: 1 } }, () => {});
-          lx.request('https://api.test/b', { method: 'POST', body: Buffer.from('raw') }, () => {});
-          return 'done';
-        });
-      `),
-    );
+    const harness = createRuntimeHarness(`
+      lx.on(lx.EVENT_NAMES.request, () => {
+        lx.request('https://api.test/j', { method: 'PUT', json: { a: 1 } }, () => {});
+        lx.request('https://api.test/b', { method: 'POST', body: Buffer.from('raw') }, () => {});
+        return 'done';
+      });
+    `);
     harness.send({ kind: 'invoke', callId: 'c', event: 'request', payload: { source: 'kw', action: 'musicUrl', info: {} } });
     await flush();
     const requests = harness.received.filter(
@@ -198,17 +175,14 @@ describe('沙箱运行时（真实片段 + vm）', () => {
   });
 
   it('普通对象 body 与洛雪一致：默认序列化为 JSON，声明表单类型时按表单编码', async () => {
-    const harness = createRuntimeHarness();
-    harness.send(
-      LOAD_MESSAGE(`
-        lx.on(lx.EVENT_NAMES.request, () => {
-          lx.request('https://api.test/json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { source: 'tx', rid: '003aAYrm3GE0Ac' } }, () => {});
-          lx.request('https://api.test/bare', { method: 'POST', body: { a: 1 } }, () => {});
-          lx.request('https://api.test/form', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: { q: '歌名', n: 2 } }, () => {});
-          return 'done';
-        });
-      `),
-    );
+    const harness = createRuntimeHarness(`
+      lx.on(lx.EVENT_NAMES.request, () => {
+        lx.request('https://api.test/json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { source: 'tx', rid: '003aAYrm3GE0Ac' } }, () => {});
+        lx.request('https://api.test/bare', { method: 'POST', body: { a: 1 } }, () => {});
+        lx.request('https://api.test/form', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: { q: '歌名', n: 2 } }, () => {});
+        return 'done';
+      });
+    `);
     harness.send({ kind: 'invoke', callId: 'c', event: 'request', payload: { source: 'tx', action: 'musicUrl', info: {} } });
     await flush();
     const requests = harness.received.filter(
@@ -224,20 +198,17 @@ describe('沙箱运行时（真实片段 + vm）', () => {
   });
 
   it('请求失败、处理器抛错、缺少处理器都会回执 invoke-error', async () => {
-    const harness = createRuntimeHarness();
-    harness.send(
-      LOAD_MESSAGE(`
-        lx.on(lx.EVENT_NAMES.request, ({ action }) => {
-          if (action === 'boom') throw new Error('处理器炸了');
-          return new Promise((resolve, reject) => {
-            lx.request('https://api.test/x', {}, (error) => {
-              if (error) reject(error);
-              else resolve('ok');
-            });
+    const harness = createRuntimeHarness(`
+      lx.on(lx.EVENT_NAMES.request, ({ action }) => {
+        if (action === 'boom') throw new Error('处理器炸了');
+        return new Promise((resolve, reject) => {
+          lx.request('https://api.test/x', {}, (error) => {
+            if (error) reject(error);
+            else resolve('ok');
           });
         });
-      `),
-    );
+      });
+    `);
 
     harness.send({ kind: 'invoke', callId: 'invoke-boom', event: 'request', payload: { source: 'kw', action: 'boom', info: {} } });
     await flush();
@@ -264,18 +235,15 @@ describe('沙箱运行时（真实片段 + vm）', () => {
   });
 
   it('回包里的 set-cookie 会以数组形式暴露给脚本', async () => {
-    const harness = createRuntimeHarness();
-    harness.send(
-      LOAD_MESSAGE(`
-        lx.on(lx.EVENT_NAMES.request, () => new Promise((resolve, reject) => {
-          lx.request('https://api.test/login', {}, (error, response) => {
-            if (error) return reject(error);
-            const cookies = response.headers['set-cookie'];
-            resolve(Array.isArray(cookies) ? cookies.join('|') : 'not-array');
-          });
-        }));
-      `),
-    );
+    const harness = createRuntimeHarness(`
+      lx.on(lx.EVENT_NAMES.request, () => new Promise((resolve, reject) => {
+        lx.request('https://api.test/login', {}, (error, response) => {
+          if (error) return reject(error);
+          const cookies = response.headers['set-cookie'];
+          resolve(Array.isArray(cookies) ? cookies.join('|') : 'not-array');
+        });
+      }));
+    `);
     harness.send({ kind: 'invoke', callId: 'c-cookie', event: 'request', payload: { source: 'kw', action: 'musicUrl', info: {} } });
     await flush();
     const request = harness.received.find(
@@ -299,17 +267,14 @@ describe('沙箱运行时（真实片段 + vm）', () => {
   });
 
   it('响应体按内容类型解析：JSON 自动解析、普通文本保留原文', async () => {
-    const harness = createRuntimeHarness();
-    harness.send(
-      LOAD_MESSAGE(`
-        lx.on(lx.EVENT_NAMES.request, () => new Promise((resolve, reject) => {
-          lx.request('https://api.test/a', {}, (error, response) => {
-            if (error) return reject(error);
-            resolve(JSON.stringify({ body: response.body, rawLen: response.raw.length, status: response.statusCode }));
-          });
-        }));
-      `),
-    );
+    const harness = createRuntimeHarness(`
+      lx.on(lx.EVENT_NAMES.request, () => new Promise((resolve, reject) => {
+        lx.request('https://api.test/a', {}, (error, response) => {
+          if (error) return reject(error);
+          resolve(JSON.stringify({ body: response.body, rawLen: response.raw.length, status: response.statusCode }));
+        });
+      }));
+    `);
 
     harness.send({ kind: 'invoke', callId: 'c1', event: 'request', payload: { source: 'kw', action: 'musicUrl', info: {} } });
     await flush();
@@ -357,19 +322,16 @@ describe('沙箱运行时（真实片段 + vm）', () => {
   });
 
   it('utils.crypto / utils.buffer / Buffer 在沙箱里可用，错误与日志会回传', () => {
-    const harness = createRuntimeHarness();
-    harness.send(
-      LOAD_MESSAGE(`
-        console.log('加载日志', 1);
-        lx.send(lx.EVENT_NAMES.updateAlert, { log: '有新版本', updateUrl: 'https://example.test' });
-        globalThis.__cryptoOk = lx.utils.crypto.md5('abc') === '900150983cd24fb0d6963f7d28e17f72';
-        globalThis.__bufferOk = lx.utils.buffer.bufToString(lx.utils.buffer.from('hi'), 'base64') === 'aGk=';
-        globalThis.__globalBufferOk = Buffer.isBuffer(Buffer.from([1, 2]));
-        globalThis.__documentOk = document.getElementsByTagName('script')[0].innerText === lx.currentScriptInfo.rawScript;
-        globalThis.__windowOk = window === globalThis;
-        throw new Error('加载期错误');
-      `),
-    );
+    const harness = createRuntimeHarness(`
+      console.log('加载日志', 1);
+      lx.send(lx.EVENT_NAMES.updateAlert, { log: '有新版本', updateUrl: 'https://example.test' });
+      globalThis.__cryptoOk = lx.utils.crypto.md5('abc') === '900150983cd24fb0d6963f7d28e17f72';
+      globalThis.__bufferOk = lx.utils.buffer.bufToString(lx.utils.buffer.from('hi'), 'base64') === 'aGk=';
+      globalThis.__globalBufferOk = Buffer.isBuffer(Buffer.from([1, 2]));
+      globalThis.__documentOk = document.getElementsByTagName('script')[0].innerText === lx.currentScriptInfo.rawScript;
+      globalThis.__windowOk = window === globalThis;
+      throw new Error('加载期错误');
+    `);
     expect(harness.run('__cryptoOk')).toBe(true);
     expect(harness.run('__bufferOk')).toBe(true);
     expect(harness.run('__globalBufferOk')).toBe(true);
@@ -383,7 +345,6 @@ describe('沙箱运行时（真实片段 + vm）', () => {
     expect(
       harness.received.find((message) => message.kind === 'send' && message.event === 'updateAlert'),
     ).toEqual({ kind: 'send', event: 'updateAlert', data: { log: '有新版本', updateUrl: 'https://example.test' } });
-    // 用户脚本顶层抛错时 importScripts 会同步抛出，运行时把它转成 load-error。
     expect(harness.received.find((message) => message.kind === 'load-error')).toEqual({
       kind: 'load-error',
       message: '加载期错误',
@@ -398,6 +359,34 @@ describe('沙箱运行时（真实片段 + vm）', () => {
     expect(harness.received).toContainEqual({ kind: 'error', message: 'unhandledrejection: 未处理' });
     expect(harness.received).toContainEqual({ kind: 'error', message: '全局错误' });
     expect(harness.received).toContainEqual({ kind: 'pong' });
+  });
+
+  it.each([
+    ['fetch', 'fetch("https://evil.test")'],
+    ['XMLHttpRequest', 'new XMLHttpRequest()'],
+    ['importScripts', 'importScripts("blob:https://evil.test/1")'],
+    ['WebSocket', 'new WebSocket("wss://evil.test")'],
+    ['EventSource', 'new EventSource("https://evil.test")'],
+    ['indexedDB', 'indexedDB.open("db")'],
+    ['caches', 'caches.open("c")'],
+  ])('SEC-1：用户脚本直接调用 %s 会报错（含原型链收敛）', (_label, expression) => {
+    const workerProto = {
+      fetch: () => Promise.resolve({}),
+      XMLHttpRequest: function ProtoXhr() {},
+      importScripts: () => {},
+    };
+    function FakeWorkerGlobalScope() {}
+    FakeWorkerGlobalScope.prototype = workerProto;
+    const harness = createRuntimeHarness(expression, {
+      WorkerGlobalScope: FakeWorkerGlobalScope,
+      navigator: { sendBeacon: () => true },
+      URL: { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} },
+    });
+    const loadError = harness.received.find((message) => message.kind === 'load-error');
+    expect(loadError).toBeDefined();
+    expect(workerProto.fetch).toBeUndefined();
+    expect(workerProto.XMLHttpRequest).toBeUndefined();
+    expect(workerProto.importScripts).toBeUndefined();
   });
 });
 
@@ -512,14 +501,14 @@ describe('LxSandbox', () => {
     },
   );
 
-  it('初始化：握手后下发脚本，inited 到达即就绪', async () => {
+  it('初始化：单 Blob 启动握手后，inited 到达即就绪（不再发 load 消息）', async () => {
     const controls = createFakeWorker();
     const sandbox = new LxSandbox({ code: 'code', meta: META }, buildDeps(controls));
     const initialized = sandbox.initialize();
 
     expect(controls.posted).toEqual([]);
     controls.emit({ kind: 'ready', version: '1.0.0' });
-    expect(controls.posted[0]).toEqual({ kind: 'load', code: 'code', meta: META });
+    expect(controls.posted).toEqual([]);
 
     announceReady(controls);
     await initialized;
@@ -992,5 +981,143 @@ describe('LxSandbox', () => {
 
     sandbox.dispose();
     expect(revoked).toEqual(['blob:runtime']);
+  });
+
+  it('真实沙箱连续超时进入可恢复 failed 后，首次解析先重建再按新音质请求', async () => {
+    const workers: FakeWorkerControls[] = [];
+    const invokedTypes: string[] = [];
+    const sandbox = new LxSandbox(
+      { code: 'code', meta: META },
+      {
+        createWorker: () => {
+          const index = workers.length;
+          const controls = createFakeWorker((message, ctrl) => {
+            if (index === 1 && message.kind === 'invoke') {
+              invokedTypes.push(String((message.payload.info as { type?: string }).type ?? ''));
+              ctrl.emit({ kind: 'invoke-result', callId: message.callId, result: 'https://cdn.test/128.mp3' });
+            }
+          });
+          workers.push(controls);
+          return controls.worker;
+        },
+        createObjectUrl: () => 'blob:runtime',
+        revokeObjectUrl: () => {},
+        relay: async () => ({ envelope: { status: 200, statusText: 'OK', headers: {}, bodyBase64: '' } }),
+        appVersion: '1.0.0',
+      },
+    );
+
+    const init = sandbox.initialize();
+    announceReady(workers[0]);
+    await init;
+
+    // 触发超时且 ping 无响应 → 进入可恢复 failed（canRecover() === true）
+    const stalled = sandbox.call('wy', 'musicUrl', { type: '320k' }, { timeoutMs: 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    await stalled;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sandbox.getSnapshot().status).toBe('failed');
+    expect(sandbox.canRecover()).toBe(true);
+
+    const provider = createLxProvider({
+      scriptId: 's1',
+      scriptName: '超时源',
+      appPlatform: 'netease',
+      lxPlatform: 'wy',
+      declaration: { actions: ['musicUrl'], qualitys: ['320k'] },
+      sandbox,
+      nameMatchFallback: false,
+    });
+
+    // 首次下载/播放解析：重建后的新 Worker 只声明 128k，首次请求必须直接发 128k
+    const resolving = provider.getUrl!({ platform: 'netease', id: 1, quality: '320k' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workers).toHaveLength(2);
+    workers[1].emit({ kind: 'ready', version: '1.0.0' });
+    workers[1].emit({ kind: 'loaded' });
+    workers[1].emit({
+      kind: 'send',
+      event: 'inited',
+      data: { sources: { wy: { name: '网易', qualitys: ['128k'], actions: ['musicUrl'] } } },
+    });
+    await expect(resolving).resolves.toBe('https://cdn.test/128.mp3');
+    expect(invokedTypes).toEqual(['128k']);
+    sandbox.dispose();
+  });
+
+  it('真实沙箱待机唤醒后若撤销 search，首次搜索跳过脚本并立即回落内置搜索', async () => {
+    const { registerBuiltinProviders, searchSongs, setCustomProviders } = await import('../registry');
+    const { BUILTIN_PROVIDERS } = await import('../builtin');
+    const workers: FakeWorkerControls[] = [];
+    const invokeActions: string[] = [];
+    const sandbox = new LxSandbox(
+      {
+        code: 'code',
+        meta: META,
+        initialSources: { wy: { name: '网易', actions: ['search', 'musicUrl'], qualitys: ['320k'] } },
+      },
+      {
+        createWorker: () => {
+          const controls = createFakeWorker((message) => {
+            if (message.kind === 'invoke') invokeActions.push(String(message.payload.action));
+          });
+          workers.push(controls);
+          return controls.worker;
+        },
+        createObjectUrl: () => 'blob:runtime',
+        revokeObjectUrl: () => {},
+        relay: async () => ({ envelope: { status: 200, statusText: 'OK', headers: {}, bodyBase64: '' } }),
+        appVersion: '1.0.0',
+      },
+    );
+
+    const builtinSearch = vi.fn(async () => [
+      { id: 'builtin-1', source: 'netease', name: '晴天', artist: '周杰伦', album: '叶惠美' },
+    ]);
+    try {
+      registerBuiltinProviders([{
+        kind: 'native',
+        id: 'native-test',
+        label: '内置',
+        platforms: ['netease'],
+        searchPlatforms: ['netease'],
+        fallback: true,
+        search: builtinSearch,
+      }]);
+      setCustomProviders([{
+        platform: 'netease',
+        provider: createLxProvider({
+          scriptId: 'revoked-search',
+          scriptName: '撤销搜索源',
+          appPlatform: 'netease',
+          lxPlatform: 'wy',
+          declaration: { actions: ['search', 'musicUrl'], qualitys: ['320k'] },
+          sandbox,
+          nameMatchFallback: false,
+        }),
+      }]);
+
+      const pending = searchSongs('晴天', 'netease', 1, 5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(workers).toHaveLength(1);
+      workers[0].emit({ kind: 'ready', version: '1.0.0' });
+      workers[0].emit({ kind: 'loaded' });
+      // 本次启动仅声明 musicUrl，撤销了 search
+      workers[0].emit({
+        kind: 'send',
+        event: 'inited',
+        data: { sources: { wy: { name: '网易', actions: ['musicUrl'], qualitys: ['128k'] } } },
+      });
+
+      await expect(pending).resolves.toEqual([
+        { id: 'builtin-1', source: 'netease', name: '晴天', artist: '周杰伦', album: '叶惠美' },
+      ]);
+      expect(invokeActions).toEqual([]);
+      expect(builtinSearch).toHaveBeenCalledTimes(1);
+    } finally {
+      setCustomProviders([]);
+      registerBuiltinProviders(BUILTIN_PROVIDERS);
+      sandbox.dispose();
+    }
   });
 });

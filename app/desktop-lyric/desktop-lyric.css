@@ -35,8 +35,8 @@ button {
   max-width: 100%;
   padding: 16px;
   border-radius: 14px;
-  color: #f8fafc;
-  background: rgba(15, 23, 42, 0.88);
+  color: #f4f4f5;
+  background: rgba(24, 24, 27, 0.90);
   font-size: 12px;
 }
 
@@ -68,8 +68,8 @@ button {
 }
 
 .error-boundary-button-primary {
-  color: #0f172a;
-  background: #f8fafc;
+  color: #18181b;
+  background: #f4f4f5;
 }
 
 .error-boundary-button-danger {
@@ -103,9 +103,9 @@ button {
 .desktop-lyric-root::before {
   inset: 2px;
   z-index: 90;
-  border: 1px solid rgba(248, 250, 252, 0.65);
+  border: 1px solid rgba(244, 244, 245, 0.65);
   border-radius: 14px;
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.3), 0 0 0 1px rgba(15, 23, 42, 0.24);
+  box-shadow: inset 0 0 0 1px rgba(24, 24, 27, 0.34), 0 0 0 1px rgba(24, 24, 27, 0.26);
 }
 
 .desktop-lyric-root::after {
@@ -115,8 +115,8 @@ button {
   height: 3px;
   z-index: 90;
   border-radius: 99px;
-  background: rgba(248, 250, 252, 0.8);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.6);
+  background: rgba(244, 244, 245, 0.8);
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.6);
 }
 
 .desktop-lyric-root:not(.is-locked):is(.is-interacting, :active, :has([data-resizing="true"]))::before,
@@ -134,8 +134,8 @@ button {
   gap: 6px;
   padding: 4px 10px;
   border-radius: 20px;
-  color: #f8fafc;
-  background: rgba(15, 23, 42, 0.72);
+  color: #f4f4f5;
+  background: rgba(24, 24, 27, 0.76);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
   backdrop-filter: blur(12px);
   z-index: 100;
@@ -217,7 +217,7 @@ button {
   flex-direction: column;
   justify-content: center;
   gap: 5px;
-  color: #f8fafc;
+  color: #f4f4f5;
   opacity: 1;
 }
 
@@ -236,7 +236,7 @@ button {
   max-width: 100%;
   min-height: 0;
   max-height: 100%;
-  color: var(--accent, #fa233b);
+  color: var(--desktop-lyric-accent, var(--accent, #fa233b));
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -292,14 +292,28 @@ button {
 }
 
 .desktop-lyric-root .karaoke-word.pending {
-  color: rgba(248, 250, 252, 0.38);
+  color: rgba(244, 244, 245, 0.38);
   opacity: 1;
 }
 
 .desktop-lyric-root .karaoke-word.done,
 .desktop-lyric-root .karaoke-word.active {
-  color: var(--accent, #fa233b);
+  color: var(--desktop-lyric-accent, var(--accent, #fa233b));
   opacity: 1;
+}
+
+/* 可选描边（默认关闭）：使用 paint-order: stroke fill 保留字形笔画粗细。 */
+.desktop-lyric-root.has-stroke .desktop-lyric-current-line > span,
+.desktop-lyric-root.has-stroke .desktop-lyric-current-line > em,
+.desktop-lyric-root.has-stroke .desktop-lyric-context-line > span,
+.desktop-lyric-root.has-stroke .desktop-lyric-context-line > em,
+.desktop-lyric-root.has-stroke .karaoke-word {
+  -webkit-text-stroke: 1.5px rgba(9, 9, 11, 0.82);
+  paint-order: stroke fill;
+}
+
+.desktop-lyric-root.has-stroke .desktop-lyric-current-line {
+  filter: drop-shadow(0 1px 2px rgba(9, 9, 11, 0.6));
 }
 
 .desktop-lyric-root .karaoke-word.active {

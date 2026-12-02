@@ -17,6 +17,7 @@ vi.mock('../components/ToastHost', () => ({ ToastProvider: ({ children }: PropsW
 vi.mock('../hooks/useSongDownload', () => ({ DownloadProvider: ({ children }: PropsWithChildren) => children }));
 vi.mock('../components/RecommendationSyncBridge', () => ({ RecommendationSyncBridge: () => null }));
 vi.mock('../components/LibrarySaveNotice', () => ({ LibrarySaveNotice: () => null }));
+vi.mock('../components/DesktopShortcuts', () => ({ DesktopShortcuts: () => null }));
 vi.mock('../components/DesktopShell', () => ({ default: ({ view, onViewChange }: { view: string; onViewChange: (v: string) => void }) =>
   <div className="desktop-shell"><span>页面：{view}</span><button onClick={() => onViewChange('settings')}>设置</button></div> }));
 const ready = async () => { await act(async () => {}); };

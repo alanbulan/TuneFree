@@ -84,8 +84,7 @@ export const decideRecovery = (
   context: RecoveryContext,
 ): RecoveryDecision => {
   const startIndex = STAGE_SEQUENCE.indexOf(stage);
-  for (let index = Math.max(startIndex, 0) + 1; index < STAGE_SEQUENCE.length; index += 1) {
-    const candidate = STAGE_SEQUENCE[index];
+  for (const candidate of STAGE_SEQUENCE.slice(Math.max(startIndex, 0) + 1)) {
     if (candidate !== "initial" && isStageAvailable(candidate, trigger, context)) {
       return { nextStage: candidate, action: STAGE_ACTIONS[candidate] };
     }

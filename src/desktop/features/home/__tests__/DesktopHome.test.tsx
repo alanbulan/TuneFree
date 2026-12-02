@@ -42,10 +42,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('首页榜单与操作', () => {
-  it('未配置画像的入口导航到 AI 设置', async () => {
+  it('未配置画像的入口导航到 AI 设置，统计数字可点击直达收藏与歌单', async () => {
     renderHome();
     fireEvent.click(await screen.findByRole('button', { name: '配置 AI' }));
     expect(mocks.navigate).toHaveBeenCalledWith('settings');
+    fireEvent.click(screen.getByRole('button', { name: /收藏歌曲/ }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('favorites');
+    fireEvent.click(screen.getByRole('button', { name: /我的歌单/ }));
+    expect(mocks.navigate).toHaveBeenLastCalledWith('playlists');
   });
 
   it('榜单缓存复用，播放使用当前列表，收藏及撤销保留真实曲库状态', async () => {
@@ -86,6 +90,24 @@ describe('首页榜单与操作', () => {
     vi.mocked(getTopLists).mockRejectedValueOnce(new Error('offline'));
     selectSource('网易云'); await ready();
     expect(screen.getByText('该音源暂不可用，请切换其他音源。')).toBeTruthy();
+  });
+
+  it('榜单返回空数组时不缓存并展示重试入口，点击后重新加载成功', async () => {
+    vi.mocked(getTopLists).mockResolvedValueOnce([]).mockResolvedValueOnce([chart]);
+    renderHome(); await ready();
+    expect(screen.getByText(/暂无可用榜单/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' })); await ready();
+    expect(getTopLists).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /热歌榜/ })).toBeTruthy();
+  });
+
+  it('榜单返回空数组时不缓存并展示重试入口，点击后重新加载成功', async () => {
+    vi.mocked(getTopLists).mockResolvedValueOnce([]).mockResolvedValueOnce([chart]);
+    renderHome(); await ready();
+    expect(screen.getByText(/暂无可用榜单/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' })); await ready();
+    expect(getTopLists).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /热歌榜/ })).toBeTruthy();
   });
 
   it('浏览大量榜单时淘汰旧缓存，命中不会续期，三分钟后重新请求', async () => {

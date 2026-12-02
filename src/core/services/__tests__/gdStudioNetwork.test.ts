@@ -38,4 +38,17 @@ describe('GD 签名请求和服务端校时', () => {
     const expected = new client.GDStudioApiError('RATE_LIMIT', 429, 'busy'); mocks.proxy.mockRejectedValueOnce(expected);
     await expect(client.fetchGDStudioData({ types: 'search' })).rejects.toBe(expected);
   });
+  it('校验响应结构：拒绝原始值载荷并支持自定义类型守卫', async () => {
+    const client = await import('../gdStudioClient'); await client.syncServerTime();
+    mocks.proxy.mockResolvedValueOnce(new Response('123'));
+    await expect(client.fetchGDStudioData({ types: 'search' })).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+    const isUrlPayload = (value: unknown): value is { url: string } =>
+      typeof value === 'object' && value !== null && typeof (value as { url?: unknown }).url === 'string';
+    mocks.proxy.mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://a.test/1.mp3' })));
+    await expect(client.fetchGDStudioData({ types: 'url' }, undefined, isUrlPayload)).resolves.toEqual({ url: 'https://a.test/1.mp3' });
+    mocks.proxy.mockResolvedValueOnce(new Response(JSON.stringify({ wrong: 1 })));
+    await expect(client.fetchGDStudioData({ types: 'url' }, undefined, isUrlPayload)).rejects.toMatchObject({
+      code: 'BAD_RESPONSE', detail: 'invalid response shape',
+    });
+  });
 });

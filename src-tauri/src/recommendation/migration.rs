@@ -1,10 +1,12 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use super::{catalog, events, model::DEFAULT_LLM_TIMEOUT_MS, profile};
+use super::{catalog, events, model::DEFAULT_LLM_TIMEOUT_MS, privacy, profile};
 
 const DERIVED_DATA_MIGRATION_VERSION: i64 = 2;
 const EVENT_WEIGHT_MIGRATION_VERSION: i64 = 3;
 const RECOMMENDATION_CLICK_MIGRATION_VERSION: i64 = 4;
+#[path = "migration_api_key_origin.rs"]
+mod api_key_origin;
 #[path = "migration_timeout.rs"]
 mod llm_timeout;
 #[path = "migration_refresh.rs"]
@@ -30,6 +32,7 @@ pub const PENDING_REBUILD_COOCCURRENCE: &str = "cooccurrence";
 const SCHEMA_SQL: &str = include_str!("migrations/2026-11-15_001_schema.sql");
 
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "secure_delete", "ON")?;
     conn.execute_batch(SCHEMA_SQL)?;
 
     conn.execute(
@@ -66,6 +69,7 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     run_recommendation_click_migration_v4(conn)?;
     llm_timeout::run_llm_timeout_migration_v5(conn)?;
     refresh_state::run_refresh_state_migration_v6(conn)?;
+    api_key_origin::run_api_key_origin_migration_v7(conn)?;
 
     Ok(())
 }
@@ -80,7 +84,7 @@ fn run_event_weight_migration_v3(conn: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     tx.execute_batch(include_str!("migrations/2026-11-15_003_event_weights.sql"))?;
     mark_rebuild_pending(&tx, PENDING_REBUILD_PROFILE)?;
     mark_rebuild_pending(&tx, PENDING_REBUILD_COOCCURRENCE)?;
@@ -101,7 +105,7 @@ fn run_recommendation_click_migration_v4(conn: &Connection) -> rusqlite::Result<
         return Ok(());
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     tx.execute(
         include_str!("migrations/2026-11-15_004_recommendation_clicks.sql"),
         [],
@@ -124,7 +128,7 @@ fn run_derived_data_migration_v2(conn: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     mark_rebuild_pending(&tx, PENDING_REBUILD_PROFILE)?;
     tx.execute_batch(include_str!(
         "migrations/2026-11-15_002_reset_derived_data.sql"
@@ -160,16 +164,28 @@ pub fn run_pending_rebuilds(conn: &Connection) -> rusqlite::Result<bool> {
         return Ok(false);
     }
 
-    let tx = conn.unchecked_transaction()?;
-    if pending.iter().any(|task| task == PENDING_REBUILD_PROFILE) {
-        profile::rebuild_profile_from_events(&tx)?;
-    }
-    if pending
+    let rebuild_profile = pending.iter().any(|task| task == PENDING_REBUILD_PROFILE);
+    let rebuild_cooccurrence = pending
         .iter()
-        .any(|task| task == PENDING_REBUILD_COOCCURRENCE)
-    {
-        tx.execute("DELETE FROM item_cooccurrence", [])?;
-        events::rebuild_session_cooccurrence(&tx)?;
+        .any(|task| task == PENDING_REBUILD_COOCCURRENCE);
+    // 先在只读阶段把聚合计算放进内存，写事务只做快速替换，缩短 SQLite 写锁时间。
+    let computed_profile = if rebuild_profile {
+        Some(profile::compute_profile_from_events(conn, None, (0, None))?)
+    } else {
+        None
+    };
+    let computed_cooccurrence = if rebuild_cooccurrence {
+        Some(events::compute_session_cooccurrence(conn, None, None)?)
+    } else {
+        None
+    };
+
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if let Some(map) = computed_profile.as_ref() {
+        profile::replace_user_profile(&tx, map)?;
+    }
+    if let Some(pairs) = computed_cooccurrence.as_ref() {
+        events::replace_session_cooccurrence(&tx, pairs, catalog::now_ms())?;
     }
     tx.execute("DELETE FROM recommendation_pending_rebuilds", [])?;
     tx.commit()?;

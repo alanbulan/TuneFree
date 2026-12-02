@@ -1,3 +1,5 @@
+use rusqlite::TransactionBehavior;
+
 use super::*;
 
 impl RecommendationService {
@@ -6,12 +8,11 @@ impl RecommendationService {
         {
             let mut conn = conn.lock();
             let tx = conn
-                .transaction()
-                .map_err(|e| CommandError::database(format!("开启不感兴趣事务失败: {}", e)))?;
-            record_dismissal(&tx, &song, reason.as_deref(), "recommendation")
-                .map_err(CommandError::database)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| CommandError::from_sqlite("开启不感兴趣事务失败", error))?;
+            record_dismissal(&tx, &song, reason.as_deref(), "recommendation")?;
             tx.commit()
-                .map_err(|e| CommandError::database(format!("提交不感兴趣事务失败: {}", e)))?;
+                .map_err(|error| CommandError::from_sqlite("提交不感兴趣事务失败", error))?;
         }
         self.invalidate_dismissal_and_schedule_refresh(&song);
         Ok(())
@@ -21,7 +22,7 @@ impl RecommendationService {
         let conn = self.conn_handle()?;
         let inserted = {
             let mut conn = conn.lock();
-            record_recommendation_feedback(&mut conn, &feedback).map_err(CommandError::database)?
+            record_recommendation_feedback(&mut conn, &feedback)?
         };
         if !inserted {
             return Ok(());
@@ -59,9 +60,9 @@ fn record_dismissal(
     song: &RecSong,
     reason: Option<&str>,
     context: &str,
-) -> Result<(), String> {
-    let key =
-        catalog::upsert_track(conn, song).map_err(|e| format!("保存不感兴趣歌曲失败: {}", e))?;
+) -> CommandResult<()> {
+    let key = catalog::upsert_track(conn, song)
+        .map_err(|error| CommandError::from_sqlite("保存不感兴趣歌曲失败", error))?;
     let now = catalog::now_ms();
     let expires_at = now + 14 * 24 * 60 * 60 * 1000;
     conn.execute(
@@ -75,7 +76,7 @@ fn record_dismissal(
         "#,
         params![key, reason, now, expires_at],
     )
-    .map_err(|e| format!("保存不感兴趣失败: {}", e))?;
+    .map_err(|error| CommandError::from_sqlite("保存不感兴趣失败", error))?;
 
     let event = RecommendationEvent {
         event_type: "dismiss".to_string(),
@@ -86,26 +87,32 @@ fn record_dismissal(
         quality: None,
         context: Some(context.to_string()),
     };
-    events::insert_event(conn, &event).map_err(|e| format!("写入不感兴趣事件失败: {}", e))?;
+    events::insert_event(conn, &event)
+        .map_err(|error| CommandError::from_sqlite("写入不感兴趣事件失败", error))?;
     profile::update_profile_for_song(conn, song, events::event_weight("dismiss"), None)
-        .map_err(|e| format!("更新不感兴趣画像失败: {}", e))?;
+        .map_err(|error| CommandError::from_sqlite("更新不感兴趣画像失败", error))?;
     Ok(())
 }
 
 pub(super) fn record_recommendation_feedback(
     conn: &mut Connection,
     feedback: &RecommendationFeedback,
-) -> Result<bool, String> {
-    let event_type = feedback_event_type(feedback).map_err(|error| error.message)?;
+) -> CommandResult<bool> {
+    let event_type = feedback_event_type(feedback)?;
     let tx = conn
-        .transaction()
-        .map_err(|e| format!("开启推荐反馈事务失败: {}", e))?;
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| CommandError::from_sqlite("开启推荐反馈事务失败", error))?;
     let track_key = catalog::upsert_track(&tx, &feedback.song)
-        .map_err(|e| format!("保存推荐反馈歌曲失败: {}", e))?;
-    if feedback.action == "dismiss" && tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM recommendation_feedback WHERE request_id = ?1 AND track_key = ?2 AND action = 'dismiss')",
-        params![feedback.request_id, track_key], |row| row.get::<_, bool>(0),
-    ).map_err(|e| format!("检查重复不感兴趣反馈失败: {}", e))? {
+        .map_err(|error| CommandError::from_sqlite("保存推荐反馈歌曲失败", error))?;
+    if feedback.action == "dismiss"
+        && tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM recommendation_feedback WHERE request_id = ?1 AND track_key = ?2 AND action = 'dismiss')",
+                params![feedback.request_id, track_key],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| CommandError::from_sqlite("检查重复不感兴趣反馈失败", error))?
+    {
         return Ok(false);
     }
     tx.execute(
@@ -122,7 +129,7 @@ pub(super) fn record_recommendation_feedback(
             catalog::now_ms(),
         ],
     )
-    .map_err(|e| format!("保存推荐反馈失败: {}", e))?;
+    .map_err(|error| CommandError::from_sqlite("保存推荐反馈失败", error))?;
 
     if event_type == "dismiss" {
         record_dismissal(
@@ -146,16 +153,17 @@ pub(super) fn record_recommendation_feedback(
                     .unwrap_or_else(|| "recommendation".to_string()),
             ),
         };
-        events::insert_event(&tx, &event).map_err(|e| format!("写入推荐反馈事件失败: {}", e))?;
+        events::insert_event(&tx, &event)
+            .map_err(|error| CommandError::from_sqlite("写入推荐反馈事件失败", error))?;
         profile::update_profile_for_song(
             &tx,
             &feedback.song,
             events::event_weight(event_type),
             None,
         )
-        .map_err(|e| format!("更新推荐反馈画像失败: {}", e))?;
+        .map_err(|error| CommandError::from_sqlite("更新推荐反馈画像失败", error))?;
     }
     tx.commit()
-        .map_err(|e| format!("提交推荐反馈事务失败: {}", e))?;
+        .map_err(|error| CommandError::from_sqlite("提交推荐反馈事务失败", error))?;
     Ok(true)
 }

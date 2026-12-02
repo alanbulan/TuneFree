@@ -46,6 +46,21 @@ export const createPlaybackSessionId = (): string => {
 export const getFiniteAudioDuration = (audio: HTMLAudioElement): number =>
   Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
 
+/** Some media elements can only seek after metadata has loaded. */
+export const restoreAudioPosition = (
+  audio: HTMLAudioElement, position: number, isCurrent: () => boolean,
+): void => {
+  if (!Number.isFinite(position) || position <= 0) return;
+  try {
+    audio.currentTime = position;
+  } catch {
+    const src = audio.src;
+    audio.addEventListener('loadedmetadata', () => {
+      if (isCurrent() && audio.src === src) audio.currentTime = position;
+    }, { once: true });
+  }
+};
+
 export const getMediaErrorSummary = (error: MediaError | null | undefined) => ({
   code: error?.code ?? 0,
   message: error?.message || "",

@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true
+  },
+  "include": [
+    "src/core/utils/lyrics/**/*.ts",
+    "src/core/utils/*.ts",
+    "src/core/contexts/playerQueue.ts",
+    "src/core/player/playbackRecovery.ts",
+    "src/core/services/gdStudioModel.ts",
+    "src/core/services/resolverMatch.ts",
+    "src/core/services/responseLifetime.ts",
+    "src/core/services/songDuration.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "src/core/utils/theme.ts"
+  ]
+}

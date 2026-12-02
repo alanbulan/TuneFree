@@ -1,34 +1,47 @@
-use super::library::rebuild_cooccurrence_index;
+use rusqlite::{Transaction, TransactionBehavior};
+
 use super::*;
 
-#[cfg(all(test, windows))]
-#[path = "__tests__/maintenance_lifecycle.rs"]
-mod lifecycle_tests;
+struct ClearingReset<'a>(&'a AtomicBool);
+
+impl Drop for ClearingReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn flight_fingerprint(config: &crate::recommendation::model::LlmConfig, api_key: &str) -> String {
+    let key_hash = format!("{:x}", md5::compute(api_key));
+    format!(
+        "{}|{}|{}|{}",
+        config.base_url.trim(),
+        config.model.trim(),
+        config.timeout_ms,
+        key_hash
+    )
+}
 
 impl RecommendationService {
     pub fn get_llm_config(&self) -> CommandResult<LlmConfigView> {
         let conn = self.conn_handle()?;
-        let conn = conn.lock();
-        llm_config::view_config(
-            &conn,
-            self.database_size_bytes(),
-            // 后台推荐错误由任务状态提供，避免设置保留上一轮后台错误。
-            self.last_llm_error.lock().clone(),
-        )
-        .map_err(CommandError::database)
+        let last_error = self.last_llm_error.lock().clone();
+        // 数据库锁在读取配置后立即释放，再查询系统凭据存在状态。
+        llm_config::view_config_unlocked(&conn, self.database_size_bytes(), last_error)
     }
 
     pub fn save_llm_config(&self, config: LlmConfigInput) -> CommandResult<()> {
         let conn = self.conn_handle()?;
-        {
-            let conn = conn.lock();
-            llm_config::save_config(&conn, config)?;
+        llm_config::save_config_unlocked(&conn, config, |tx| {
             self.portrait_generation.fetch_add(1, Ordering::SeqCst);
-            conn.execute(
+            tx.execute(
                 "DELETE FROM recommendation_cache WHERE cache_key = ?1",
                 [crate::recommendation::portrait::CACHE_KEY],
-            )?;
-        }
+            )
+            .map(|_| ())
+            .map_err(|error| CommandError::from_sqlite("清理听歌画像缓存失败", error))
+        })?;
+        self.cancel_inflight_llm_commands();
+        *self.initial_sync_error.lock() = None;
         self.initial_library_synced.store(false, Ordering::SeqCst);
         self.invalidate_and_schedule_refresh("推荐配置更新");
         Ok(())
@@ -41,12 +54,19 @@ impl RecommendationService {
         if crate::app::is_smoke_test() {
             return Err(CommandError::cancelled("冒烟测试不调用云端模型"));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(test)))]
         crate::credentials::retry_failed_access();
         let (config, api_key) = self.provider_config(input).await?;
-        let result = self.provider.test(&config, &api_key).await;
-        *self.last_llm_error.lock() = result.error.clone();
-        Ok(result)
+        let key = flight_fingerprint(&config, &api_key);
+        let provider = self.provider.clone();
+        let last_error = Arc::clone(&self.last_llm_error);
+        self.provider_test_flight
+            .execute(key, move || async move {
+                let result = provider.test(&config, &api_key).await;
+                *last_error.lock() = result.error.clone();
+                Ok(result)
+            })
+            .await
     }
 
     pub async fn list_llm_models(
@@ -57,17 +77,23 @@ impl RecommendationService {
         if crate::app::is_smoke_test() {
             return Err(CommandError::cancelled("冒烟测试不调用云端模型"));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(test)))]
         if retry_access {
             crate::credentials::retry_failed_access();
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(not(target_os = "macos"), test))]
         let _ = retry_access;
         let (config, api_key) = self.provider_config(input).await?;
-        self.provider
-            .list_models(&config, &api_key)
+        let key = flight_fingerprint(&config, &api_key);
+        let provider = self.provider.clone();
+        self.models_flight
+            .execute(key, move || async move {
+                provider
+                    .list_models(&config, &api_key)
+                    .await
+                    .map_err(CommandError::network)
+            })
             .await
-            .map_err(CommandError::network)
     }
 
     /// 语境搜歌：用用户自己配置的 OpenAI 兼容模型给出歌名 + 歌手。
@@ -82,16 +108,26 @@ impl RecommendationService {
         if crate::app::is_smoke_test() {
             return Err(CommandError::cancelled("冒烟测试不调用云端模型"));
         }
+        let normalized =
+            llm::normalize_context_keyword(&keyword).map_err(CommandError::invalid_argument)?;
+        let limit = limit.unwrap_or(12).clamp(1, llm::MAX_CONTEXT_RESULTS);
         let conn = self.conn_handle()?;
-        let request_id = format!("context-{}", catalog::now_ms());
-        let limit = limit.unwrap_or(12).clamp(1, 30);
-        let result =
-            llm::build_context_songs(conn, &self.provider, &keyword, limit, &request_id).await;
-        *self.last_llm_error.lock() = result.error.clone();
-        match result.error {
-            Some(error) if result.songs.is_empty() => Err(CommandError::network(error)),
-            _ => Ok(result.songs),
-        }
+        let provider = self.provider.clone();
+        let last_error = Arc::clone(&self.last_llm_error);
+        let flight_key = (normalized.clone(), limit);
+        self.context_search_flight
+            .execute(flight_key, move || async move {
+                let request_id = format!("context-{}", catalog::now_ms());
+                let result =
+                    llm::build_context_songs(conn, &provider, &normalized, limit, &request_id)
+                        .await;
+                *last_error.lock() = result.error.clone();
+                match result.error {
+                    Some(error) if result.songs.is_empty() => Err(CommandError::network(error)),
+                    _ => Ok(result.songs),
+                }
+            })
+            .await
     }
 
     async fn provider_config(
@@ -100,87 +136,74 @@ impl RecommendationService {
     ) -> CommandResult<(crate::recommendation::model::LlmConfig, String)> {
         let conn_handle = self.conn_handle()?;
         run_recommendation_blocking(move || {
-            let input_ref = input.as_ref();
-            let config = if let Some(input) = input.clone() {
-                llm_config::config_from_input(&input)
-            } else {
-                let conn = conn_handle.lock();
-                llm_config::load_config(&conn)
-                    .map_err(|e| CommandError::database(format!("读取模型配置失败: {}", e)))?
-            };
-            let api_key = if input_ref
-                .and_then(|value| value.clear_api_key)
-                .unwrap_or(false)
-            {
-                input_ref
-                    .and_then(|value| value.api_key.as_deref())
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                match input_ref
-                    .and_then(|value| value.api_key.as_deref())
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    Some(api_key) => api_key.to_string(),
-                    None => {
-                        let conn = conn_handle.lock();
-                        llm_config::get_api_key(&conn).map_err(CommandError::internal)?
-                    }
-                }
-            };
-            Ok((config, api_key))
+            llm_config::resolve_provider_config_unlocked(&conn_handle, input)
         })
         .await
     }
 
     pub fn clear_data(&self) -> CommandResult<RecommendationMaintenanceStats> {
         let conn_handle = self.conn_handle()?;
-        // 清理期间禁止发布新任务，取消信号与 generation 变更不会被新通道绕过。
-        let cancel = self.cloud_cancel.lock();
-        let cancelled_jobs = super::jobs::invalidate_recommendation_state(
-            &self.recommendation_generation,
-            &self.recommendation_jobs,
-            &self.dynamic_refresh_pending,
-        );
-        let _ = cancel.send(true);
+        self.cancel_inflight_llm_commands();
+
+        // `cloud_cancel` 只保护纯内存状态：先标记 clearing、作废在途任务并立刻释锁，
+        // 避免在持锁期间执行 SQLite 清理 I/O。
+        let cancelled_jobs = {
+            let cancel = self.cloud_cancel.lock();
+            self.clearing.store(true, Ordering::SeqCst);
+            let cancelled_jobs = super::jobs::invalidate_recommendation_state(
+                &self.recommendation_generation,
+                &self.recommendation_jobs,
+                &self.dynamic_refresh_pending,
+            );
+            let _ = cancel.send(true);
+            cancelled_jobs
+        };
+        let clearing_guard = ClearingReset(&self.clearing);
+
         let clear_result = {
+            let _maintenance_guard = self.maintenance_lock.lock();
             let conn = conn_handle.lock();
             self.portrait_generation.fetch_add(1, Ordering::SeqCst);
             clear_recommendation_storage(&conn)
+                .map(|()| llm_config::load_recommendation_enabled(&conn).unwrap_or(true))
         };
-        if let Err(error) = clear_result {
-            for payload in cancelled_jobs {
-                super::jobs::emit_cancelled_job(self.app_handle(), payload);
+        let enabled = match clear_result {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                drop(clearing_guard);
+                for payload in cancelled_jobs {
+                    super::jobs::emit_cancelled_job(self.app_handle(), payload);
+                }
+                return Err(CommandError::from_sqlite("清空推荐数据失败", error));
             }
-            return Err(CommandError::database(format!(
-                "清空推荐数据失败: {}",
-                error
-            )));
-        }
-        self.recommendation_jobs.lock().clear();
-        self.dynamic_refresh_pending.store(false, Ordering::SeqCst);
-        self.last_dynamic_refresh_at.store(0, Ordering::SeqCst);
-        self.last_cloud_refresh_at.store(0, Ordering::SeqCst);
-        self.cloud_refresh_requested.store(false, Ordering::SeqCst);
-        self.initial_library_synced.store(false, Ordering::SeqCst);
-        self.weak_signal_count.store(0, Ordering::SeqCst);
-        *self.last_llm_error.lock() = None;
-        *self.last_recommendation_error.lock() = None;
+        };
+
         let mut job = super::jobs::cleared_job();
-        if !self.is_recommendation_enabled() {
+        if !enabled {
             job.status = RecommendationJobStatus::Disabled;
             job.stage = RecommendationJobStage::Disabled;
             job.detail = "推荐已关闭".into();
         }
-        *self.current_job_id.lock() = Some(job.job_id.clone());
-        self.recommendation_jobs
-            .lock()
-            .insert(job.job_id.clone(), job.clone());
+        {
+            let _cancel = self.cloud_cancel.lock();
+            self.recommendation_jobs.lock().clear();
+            self.dynamic_refresh_pending.store(false, Ordering::SeqCst);
+            self.last_dynamic_refresh_at.store(0, Ordering::SeqCst);
+            self.last_cloud_refresh_at.store(0, Ordering::SeqCst);
+            self.last_preference_changed_at.store(0, Ordering::SeqCst);
+            self.cloud_refresh_requested.store(false, Ordering::SeqCst);
+            self.initial_library_synced.store(false, Ordering::SeqCst);
+            self.weak_signal_count.store(0, Ordering::SeqCst);
+            *self.last_llm_error.lock() = None;
+            *self.last_recommendation_error.lock() = None;
+            *self.initial_sync_error.lock() = None;
+            *self.current_job_id.lock() = Some(job.job_id.clone());
+            self.recommendation_jobs
+                .lock()
+                .insert(job.job_id.clone(), job.clone());
+            drop(clearing_guard);
+        }
         super::jobs::emit_state_job(self.app_handle(), &job);
-        drop(cancel);
         Ok(self.maintenance_stats())
     }
 
@@ -209,48 +232,6 @@ impl RecommendationService {
             .and_then(|handle| std::fs::metadata(&handle.path).ok())
             .map(|meta| meta.len())
             .unwrap_or(0)
-    }
-
-    pub(super) fn schedule_maintenance(&self) {
-        let service = self.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                let worker = service.clone();
-                let result =
-                    tauri::async_runtime::spawn_blocking(move || worker.run_maintenance_once())
-                        .await;
-                match result {
-                    Ok(Ok(true)) => {
-                        log::info!("推荐数据库定期维护已完成并更新推荐状态");
-                        let worker = service.clone();
-                        if let Err(error) = run_recommendation_blocking(move || {
-                            worker.invalidate_and_schedule_refresh("推荐数据定期维护");
-                            Ok(())
-                        })
-                        .await
-                        {
-                            log::error!("更新维护后的推荐状态失败: {}", error);
-                        }
-                    }
-                    Ok(Ok(false)) => {}
-                    Ok(Err(error)) => log::error!("推荐数据库定期维护失败: {}", error),
-                    Err(error) => log::error!("推荐数据库维护任务异常: {}", error),
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(MAINTENANCE_POLL_MS)).await;
-            }
-        });
-    }
-
-    /// 维护在独立的第二个连接上执行：WAL 模式下与全局连接并存，
-    /// 全程不占用全局连接锁。内存降级模式没有磁盘路径，退回全局连接。
-    fn run_maintenance_once(&self) -> Result<bool, String> {
-        let handle = self.db_handle().map_err(|error| error.message.clone())?;
-        if handle.path.as_os_str().is_empty() {
-            let mut guard = handle.conn.lock();
-            return run_recommendation_maintenance(&mut guard);
-        }
-        let mut conn = db::open_maintenance_connection(&handle.path)?;
-        run_recommendation_maintenance(&mut conn)
     }
 }
 
@@ -319,7 +300,7 @@ pub(super) fn save_cloud_recommendation_result(
 }
 
 pub(super) fn clear_recommendation_storage(conn: &Connection) -> rusqlite::Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     tx.execute_batch(
         r#"
         DELETE FROM play_events;
@@ -337,143 +318,4 @@ pub(super) fn clear_recommendation_storage(conn: &Connection) -> rusqlite::Resul
         "#,
     )?;
     tx.commit()
-}
-
-fn run_recommendation_maintenance(conn: &mut Connection) -> Result<bool, String> {
-    run_recommendation_maintenance_at(conn, catalog::now_ms())
-}
-
-pub(super) fn run_recommendation_maintenance_at(
-    conn: &mut Connection,
-    now: i64,
-) -> Result<bool, String> {
-    if !maintenance_due(conn, now)? {
-        return Ok(false);
-    }
-    let tx = conn
-        .transaction()
-        .map_err(|error| format!("开启推荐维护事务失败: {}", error))?;
-    let (removed_events, removed_dismissals) = prune_retained_data(&tx, now)?;
-    prune_result_snapshots(&tx, now)?;
-    rebuild_retained_indexes(&tx, now)?;
-    save_maintenance_time(&tx, now)?;
-    tx.commit()
-        .map_err(|error| format!("提交推荐维护事务失败: {}", error))?;
-    Ok(removed_events > 0 || removed_dismissals > 0)
-}
-
-fn maintenance_due(conn: &Connection, now: i64) -> Result<bool, String> {
-    let last_run_at = conn
-        .query_row(
-            "SELECT last_run_at FROM recommendation_maintenance WHERE id = 1",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(|error| format!("读取推荐维护时间失败: {}", error))?
-        .unwrap_or(0);
-    Ok(now.saturating_sub(last_run_at) >= MAINTENANCE_INTERVAL_MS)
-}
-
-fn prune_retained_data(conn: &Connection, now: i64) -> Result<(usize, usize), String> {
-    let removed_play_events = conn
-        .execute(
-            "DELETE FROM play_events WHERE created_at < ?1",
-            [now - PLAY_EVENT_RETENTION_MS],
-        )
-        .map_err(|error| format!("清理历史播放事件失败: {}", error))?;
-    conn.execute(
-        "DELETE FROM recommendation_feedback WHERE created_at < ?1",
-        [now - FEEDBACK_RETENTION_MS],
-    )
-    .map_err(|error| format!("清理历史推荐反馈失败: {}", error))?;
-    conn.execute(
-        "DELETE FROM llm_calls WHERE created_at < ?1",
-        [now - LLM_CALL_RETENTION_MS],
-    )
-    .map_err(|error| format!("清理模型调用日志失败: {}", error))?;
-    conn.execute(
-        "DELETE FROM recommendation_cache WHERE generated_at < ?1",
-        [now - RESULT_SNAPSHOT_RETENTION_MS],
-    )
-    .map_err(|error| format!("清理历史本地推荐缓存失败: {}", error))?;
-    conn.execute(
-        "DELETE FROM llm_recommendation_cache WHERE expires_at <= ?1",
-        [now],
-    )
-    .map_err(|error| format!("清理过期模型缓存失败: {}", error))?;
-    let removed_dismissals = conn
-        .execute(
-            "DELETE FROM dismissed_recommendations WHERE expires_at <= ?1",
-            [now],
-        )
-        .map_err(|error| format!("清理过期不感兴趣记录失败: {}", error))?;
-    Ok((removed_play_events, removed_dismissals))
-}
-
-fn prune_result_snapshots(conn: &Connection, now: i64) -> Result<(), String> {
-    conn.execute(
-        "DELETE FROM recommendation_result_snapshots WHERE created_at < ?1",
-        [now - RESULT_SNAPSHOT_RETENTION_MS],
-    )
-    .map_err(|error| format!("清理过期推荐结果失败: {}", error))?;
-    conn.execute(
-        r#"
-        DELETE FROM recommendation_result_snapshots
-        WHERE id IN (
-          SELECT id FROM (
-            SELECT id,
-                   ROW_NUMBER() OVER (
-                     PARTITION BY context, result_source
-                     ORDER BY created_at DESC, id DESC
-                   ) AS row_number
-            FROM recommendation_result_snapshots
-          ) ranked
-          WHERE row_number > ?1
-        )
-        "#,
-        [RESULT_SNAPSHOT_LIMIT],
-    )
-    .map_err(|error| format!("清理历史推荐结果失败: {}", error))?;
-    Ok(())
-}
-
-fn rebuild_retained_indexes(conn: &Connection, now: i64) -> Result<(), String> {
-    profile::rebuild_profile_from_events(conn)
-        .map_err(|error| format!("重建保留期推荐画像失败: {}", error))?;
-    rebuild_cooccurrence_index(conn).map_err(|error| format!("重建保留期共现失败: {}", error))?;
-    conn.execute(
-        r#"
-        DELETE FROM tracks
-        WHERE last_seen_at < ?1
-          AND NOT EXISTS (
-            SELECT 1 FROM library_membership m WHERE m.track_key = tracks.track_key
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM play_events e WHERE e.track_key = tracks.track_key
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM recommendation_feedback f WHERE f.track_key = tracks.track_key
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM dismissed_recommendations d WHERE d.track_key = tracks.track_key
-          )
-        "#,
-        [now - PLAY_EVENT_RETENTION_MS],
-    )
-    .map_err(|error| format!("清理孤立推荐歌曲失败: {}", error))?;
-    Ok(())
-}
-
-fn save_maintenance_time(conn: &Connection, now: i64) -> Result<(), String> {
-    conn.execute(
-        r#"
-        INSERT INTO recommendation_maintenance (id, last_run_at)
-        VALUES (1, ?1)
-        ON CONFLICT(id) DO UPDATE SET last_run_at = excluded.last_run_at
-        "#,
-        [now],
-    )
-    .map(|_| ())
-    .map_err(|error| format!("保存推荐维护时间失败: {}", error))
 }

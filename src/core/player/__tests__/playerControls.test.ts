@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { executeSongPlayback } from '../songPlaybackController';
 import { usePlaybackControls } from '../usePlaybackControls';
 import { MAX_CONSECUTIVE_SONG_FAILURES, MAX_URL_REFRESHES, usePlaybackRecovery } from '../usePlaybackRecovery';
 import { usePlayerSettingsActions } from '../usePlayerSettingsActions';
@@ -56,6 +57,57 @@ describe('播放控制的真实状态边界', () => {
     expect(h.audioLifecycle.syncPlaybackTime).toHaveBeenCalledWith(true);
   });
 
+  it('解析歌曲期间暂停会中止 playAbort、阻止事后起播，且再次播放仍可正常起播', async () => {
+    const h = harness();
+    const firstResolve = deferred<{ parsed: { url: string; lrc: string; pic: string; resolvedSource: string } | null; cacheKey: string | null }>();
+    const signals: AbortSignal[] = [];
+    const resolveParsedSong = vi.fn((_song, _quality, options?: { signal?: AbortSignal }) => {
+      if (options?.signal) signals.push(options.signal);
+      return signals.length === 1
+        ? firstResolve.promise
+        : Promise.resolve({
+            parsed: { url: 'https://audio.test/a.mp3', lrc: '', pic: '', resolvedSource: 'netease' },
+            cacheKey: 'k2',
+          });
+    });
+    const resolver = { ...h.resolver, resolveParsedSong } as unknown as SongResolver;
+    const audio = {
+      ...h.audioLifecycle,
+      createAudioElement: vi.fn(),
+      initAudioContext: vi.fn(),
+    } as unknown as AudioLifecycle;
+    const { result } = renderHook(() => usePlaybackControls(h.runtime, audio, resolver, h.recommendation, h.recovery));
+    const deps = {
+      runtime: h.runtime, audio, controls: result.current,
+      recovery: h.recovery, recommendation: h.recommendation, resolver,
+    };
+    h.refs.playSong.current = vi.fn((target, quality) => executeSongPlayback(deps, target, quality));
+
+    const firstPlay = executeSongPlayback(deps, song('a'));
+    await Promise.resolve();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    act(() => result.current.pausePlayback());
+    expect(signals[0]?.aborted).toBe(true);
+    expect(h.refs.playAbort.current).toBeNull();
+
+    // 即使旧解析最终返回了链接，暂停后也绝不会起播。
+    firstResolve.resolve({
+      parsed: { url: 'https://audio.test/stale.mp3', lrc: '', pic: '', resolvedSource: 'netease' },
+      cacheKey: 'k1',
+    });
+    await act(() => firstPlay);
+    expect(h.audio.play).not.toHaveBeenCalled();
+
+    // 之后再次点击继续播放，会创建新的非中止信号并正常起播。
+    await act(() => result.current.resumePlayback());
+    expect(signals).toHaveLength(2);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(h.audio.play).toHaveBeenCalledOnce();
+    expect(h.setIsPlaying).toHaveBeenLastCalledWith(true);
+  });
+
   it('缺少音频或歌曲时不触发播放、暂停和跳转', async () => {
     const h = harness(); const { result } = h.mount();
     h.refs.audio.current = null; h.refs.currentSong.current = null;
@@ -77,6 +129,29 @@ describe('播放控制的真实状态边界', () => {
     h.audio.src = window.location.href;
     await act(() => result.current.resumePlayback());
     expect(h.audio.play).not.toHaveBeenCalled();
+  });
+
+  it('降档后暂停再继续沿用本首地址，暂停时另选音质则在继续时重试', async () => {
+    const h = harness();
+    h.audio.src = 'https://audio.test/fallback.mp3';
+    h.refs.activeQuality.current = '128k';
+    h.refs.activeParsedCacheKey.current = 'current-account';
+    const origin = { source: 'netease', kind: 'source', quality: '128k' } as const;
+    h.refs.mediaOrigin.current = origin;
+    const controls = h.mount().result;
+    const settings = renderHook(() => usePlayerSettingsActions(h.runtime, h.recommendation)).result;
+    await act(() => controls.current.resumePlayback());
+    expect(h.resolver.getParsedSongCacheKey).toHaveBeenCalledWith(song('a'), '320k');
+    expect(h.audio.play).toHaveBeenCalledOnce();
+    expect(h.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(origin);
+    act(() => { controls.current.pausePlayback(); settings.current.setAudioQuality('320k'); });
+    expect(h.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(null);
+    expect(h.refs.playSong.current).not.toHaveBeenCalled();
+    await act(() => controls.current.resumePlayback());
+    expect(h.refs.playSong.current).toHaveBeenCalledWith(song('a'), '320k');
+    act(() => settings.current.setAudioQuality('128k'));
+    expect(h.refs.pendingQualityChange.current).toBe(false);
+    expect(h.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(origin);
   });
 
   it('恢复暂停的音频上下文，并通过当前播放状态切换与 seek', async () => {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::error::ErrorCode;
+use crate::recommendation::service::tests::mock_app;
 use serde_json::json;
 
 fn event(id: &str) -> RecommendationEvent {
@@ -24,7 +25,7 @@ fn counts(conn: &Connection) -> (i64, i64, i64) {
 
 #[test]
 fn rejected_profile_and_cooccurrence_writes_roll_back_the_entire_play_event() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     for (table, expected) in [
         ("user_profile", "更新推荐画像失败"),
         ("item_cooccurrence", "更新播放共现失败"),
@@ -55,7 +56,7 @@ fn rejected_profile_and_cooccurrence_writes_roll_back_the_entire_play_event() {
 
 #[test]
 fn a_failed_commit_does_not_publish_an_event_or_refresh_signal() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = tests::initialized_service(&app);
     let conn = service.conn_handle().unwrap();
     conn.lock()
@@ -79,7 +80,7 @@ fn a_failed_commit_does_not_publish_an_event_or_refresh_signal() {
 
 #[test]
 fn dismiss_feedback_records_an_exclusion_and_rolls_back_when_the_exclusion_fails() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = tests::initialized_service(&app);
     let feedback = RecommendationFeedback {
         request_id: "dismiss-test".into(),

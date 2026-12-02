@@ -1,5 +1,6 @@
 import { memo, useState, type Dispatch, type SetStateAction } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import { Radio } from 'lucide-react';
 import {
   HeartFillIcon,
   HeartIcon,
@@ -132,7 +133,7 @@ function FullPlayerActions({
           disabled={!currentSong || loadingSimilar}
           onClick={handleSimilarSongs}
         >
-          <SearchIcon size={18} />
+          <Radio size={17} aria-hidden="true" />
           {loadingSimilar ? '计算中' : '相似歌曲'}
         </button>
         <FullPlayerDownloadMenu />

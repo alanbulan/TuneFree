@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-download-dir"
+description = "Enables the scan_download_dir command without any pre-configured scope."
+commands.allow = ["scan_download_dir"]
+
+[[permission]]
+identifier = "deny-scan-download-dir"
+description = "Denies the scan_download_dir command without any pre-configured scope."
+commands.deny = ["scan_download_dir"]

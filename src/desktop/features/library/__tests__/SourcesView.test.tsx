@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   setNameMatch: vi.fn(),
   reload: vi.fn(),
   checkUpdates: vi.fn(async (): Promise<SourceUpdateState[]> => []),
+  applyUpdate: vi.fn(async (): Promise<SourceUpdateState> => ({ status: 'updated', message: '已更新至 4.0.0' })),
   ensureInitialized: vi.fn(async () => undefined),
   probe: vi.fn(async (
     _entries: MusicSourceEntry[],
@@ -65,6 +66,7 @@ vi.mock('../../../../core/services/sources/manager', () => ({
   setMusicSourceNameMatchFallback: mocks.setNameMatch,
   reloadMusicSources: mocks.reload,
   checkMusicSourceUpdates: mocks.checkUpdates,
+  applyMusicSourceUpdate: mocks.applyUpdate,
   ensureMusicSourcesInitialized: mocks.ensureInitialized,
 }));
 
@@ -212,7 +214,12 @@ describe('SourcesView', () => {
 
     fireEvent.change(urlInput, { target: { value: 'ftp://x' } });
     fireEvent.click(linkButton);
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('请输入以 http(s) 开头的脚本链接', 'warning'));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('请输入以 https:// 开头的脚本链接', 'warning'));
+    expect(mocks.importFromUrl).not.toHaveBeenCalled();
+
+    fireEvent.change(urlInput, { target: { value: 'http://example.test/insecure.js' } });
+    fireEvent.click(linkButton);
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledTimes(2));
     expect(mocks.importFromUrl).not.toHaveBeenCalled();
 
     fireEvent.change(urlInput, { target: { value: 'https://example.test/source.js' } });
@@ -627,18 +634,82 @@ describe('SourcesView', () => {
     expect(screen.getByText('尚无可用平台声明')).toBeTruthy();
   });
 
-  it('检查更新展示汇总，只有真实解析成功才显示成功状态', async () => {
+  it('检查更新展示有可用更新汇总，点击确认更新弹出含链接和 SHA-256 的确认框', async () => {
     mocks.checkUpdates.mockResolvedValueOnce([
-      { status: 'updated', message: '已更新至 2.0.0' },
+      { status: 'available', message: '有可用更新：2.0.0' },
       { status: 'failed', message: '上游不可达' },
       { status: 'unsupported', message: '作者未提供更新链接' },
     ]);
-    setEntries(entry({ calls: [{ source: 'wy', action: 'musicUrl', quality: '128k', ok: true,
-      message: '返回合法播放地址', durationMs: 100, checkedAt: 1, mediaSeconds: 242 }] }));
+    const candidate = {
+      record: { ...entry().record, id: 'next-id', version: '4.0.0' },
+      code: 'globalThis.lx;',
+      updateUrl: 'https://example.test/xinghai.js',
+      sha256: 'a'.repeat(64),
+      version: '4.0.0',
+    };
+    setEntries(entry({
+      calls: [{ source: 'wy', action: 'musicUrl', quality: '128k', ok: true,
+        message: '返回合法播放地址', durationMs: 100, checkedAt: 1, mediaSeconds: 242 }],
+      update: { status: 'available', message: '有可用更新：4.0.0', candidate },
+    }));
     render(<SourcesView />);
     expect(screen.getAllByText('最近解析成功').length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole('button', { name: '检查并更新' }));
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('更新检查完成：1 个已更新，1 个失败，1 个未提供更新链接', 'warning'));
+    expect(screen.getByText(/https:\/\/example\.test\/xinghai\.js/)).toBeTruthy();
+    expect(screen.getByText(new RegExp('a'.repeat(64)))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('更新检查完成：1 个有可用更新，1 个失败，1 个未提供更新链接', 'warning'));
+
+    // 取消确认不应用更新
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: '确认更新音源',
+      message: expect.stringContaining('https://example.test/xinghai.js'),
+    })));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('a'.repeat(64)),
+    }));
+    expect(mocks.applyUpdate).not.toHaveBeenCalled();
+
+    // 确认后应用更新并展示结果提示
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.applyUpdate.mockResolvedValueOnce({ status: 'updated', message: '已更新至 4.0.0' });
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(mocks.applyUpdate).toHaveBeenCalledWith('source-1'));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('已更新至 4.0.0', 'success'));
+
+    // 应用失败或抛错给出错误提示
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.applyUpdate.mockResolvedValueOnce({ status: 'failed', message: '校验失败' });
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('校验失败', 'error'));
+
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.applyUpdate.mockRejectedValueOnce(new Error('应用异常'));
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('应用异常', 'error'));
+  });
+
+  it('FE-6：待机音源如实展示「就绪（待机）」且允许主动检测，保留调用历史状态', () => {
+    setEntries(entry({ status: 'standby' }));
+    const view = render(<SourcesView />);
+    expect(screen.getAllByText('就绪（待机）').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '检测 星海音乐源' })).toBeTruthy();
+
+    setEntries(entry({
+      status: 'standby',
+      calls: [{ source: 'wy', action: 'musicUrl', quality: '320k', ok: true, message: '已核验', durationMs: 80, checkedAt: 1, mediaSeconds: 200 }],
+    }));
+    view.rerender(<SourcesView />);
+    expect(screen.getAllByText('就绪（待机）').length).toBeGreaterThan(0);
+
+    setEntries(entry({
+      status: 'standby',
+      calls: [{ source: 'wy', action: 'musicUrl', quality: '320k', ok: true, message: '待核验', durationMs: 80, checkedAt: 1 }],
+    }));
+    view.rerender(<SourcesView />);
+    expect(screen.getAllByText('就绪（待机）').length).toBeGreaterThan(0);
   });
 
   it('更新和重载失败释放忙碌状态，更新期间重复操作只执行一次', async () => {
@@ -652,7 +723,7 @@ describe('SourcesView', () => {
     expect(mocks.checkUpdates).toHaveBeenCalledTimes(1);
     await act(async () => { finish([]); await pending; });
     expect(result.current.checkingUpdates).toBe(false);
-    expect(mocks.toast).toHaveBeenLastCalledWith('更新检查完成：0 个已更新', 'success');
+    expect(mocks.toast).toHaveBeenLastCalledWith('更新检查完成：0 个有可用更新', 'success');
     mocks.checkUpdates.mockRejectedValueOnce(new Error('检查服务失败'));
     await act(() => result.current.checkUpdates());
     expect(result.current.checkingUpdates).toBe(false);

@@ -4,6 +4,7 @@ import type {
   PlayerAnalyser,
   PlayerNoticeState,
   PlayerNowPlaying,
+  PlayerPlayModeState,
   PlayerProgress,
   PlayerQueueState,
   PlayerSettings,
@@ -13,6 +14,7 @@ import type {
 export const PlayerActionsContext = createContext<PlayerActions | undefined>(undefined);
 export const PlayerNowPlayingContext = createContext<PlayerNowPlaying | undefined>(undefined);
 export const PlayerQueueStateContext = createContext<PlayerQueueState | undefined>(undefined);
+export const PlayerPlayModeContext = createContext<PlayerPlayModeState | undefined>(undefined);
 export const PlayerSettingsContext = createContext<PlayerSettings | undefined>(undefined);
 export const PlayerAnalyserContext = createContext<PlayerAnalyser | undefined>(undefined);
 export const PlayerProgressContext = createContext<PlayerProgress | undefined>(undefined);
@@ -30,6 +32,8 @@ export const usePlayerNowPlaying = (): PlayerNowPlaying =>
   useContextValue(PlayerNowPlayingContext, 'usePlayerNowPlaying');
 export const usePlayerQueueState = (): PlayerQueueState =>
   useContextValue(PlayerQueueStateContext, 'usePlayerQueueState');
+export const usePlayerPlayMode = (): PlayerPlayModeState =>
+  useContextValue(PlayerPlayModeContext, 'usePlayerPlayMode');
 export const usePlayerSettings = (): PlayerSettings =>
   useContextValue(PlayerSettingsContext, 'usePlayerSettings');
 export const usePlayerAnalyser = (): PlayerAnalyser =>

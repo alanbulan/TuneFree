@@ -1,39 +1,16 @@
 /* ── 动效层：全部关键帧 + 统一的减少动态豁免 ──────────────────── */
 @keyframes skeletonSweep { 0% { background-position: 160% 0; } 100% { background-position: -80% 0; } }
 @keyframes viewScrollFade { from { background: var(--view-fade-from); } to { background: transparent; } }
-@keyframes toastIn { from { opacity: 0; transform: translate3d(0, -8px, 0) scale(.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
-@keyframes viewEnter {
-  from { opacity: 0; transform: translate3d(18px, 10px, 0) scale(.988); filter: blur(8px); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0); }
-}
-@keyframes viewContentLift {
-  from { opacity: .86; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+@keyframes toastIn { from { opacity: 0; transform: translate3d(0, -8px, 0) scale(0.98); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes sidebarLabelIn {
+  from { opacity: 0; transform: translateX(-4px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 @keyframes coverSpin { to { transform: rotate(360deg); } }
-@keyframes coverBackdropFloat { 0% { transform: translate3d(-1.5%, -1%, 0) scale(1.08) rotate(-1deg); } 100% { transform: translate3d(1.5%, 1%, 0) scale(1.14) rotate(1deg); } }
-@keyframes waveDrift { 0%, 100% { transform: translate3d(-18px, 0, 0) rotate(-1deg) scaleX(1.02); } 50% { transform: translate3d(18px, -5px, 0) rotate(1deg) scaleX(1.08); } }
-@keyframes ambientFloat { 0%, 100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(18px,-14px,0) scale(1.06); } }
-
-@keyframes dropdownFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(-8px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
 
 @keyframes spin-slow {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 @keyframes scaleIn {
@@ -42,12 +19,10 @@
 }
 
 /* ── View Transitions API: smooth light/dark cross-fade ─────────── */
-/* Eliminates the one-frame flicker when switching themes by */
-/* capturing a snapshot of the old state and cross-fading to the new. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 0.35s;
-  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  animation-duration: var(--dur-slow);
+  animation-timing-function: var(--ease-standard);
   mix-blend-mode: normal;
 }
 ::view-transition-old(root) {
@@ -55,7 +30,7 @@
 }
 ::view-transition-new(root) {
   animation-name: vt-fade-in;
-  z-index: 1;
+  z-index: var(--z-base);
 }
 @keyframes vt-fade-out {
   from { opacity: 1; }
@@ -79,8 +54,8 @@ html.app-hidden *::after {
 /* 统一的减少动态豁免：覆盖全部装饰性常驻动画与入场动画。
    同样因层叠顺序早于业务层，只有强制优先级才能压过后续文件的同名声明。 */
 @media (prefers-reduced-motion: reduce) {
+  .spinning-cover img,
   .spinning-cover.is-rotating img,
-  .full-player-panel.is-playing::before,
   .skeleton-block,
   .skeleton-line,
   .skeleton-pill,
@@ -88,20 +63,13 @@ html.app-hidden *::after {
   .context-loading-icon,
   .ai-radar-btn-mini,
   .view-scroll,
-  .view-transition-panel,
-  .view-transition-panel > *,
   .toast-card,
-  .desktop-dialog-backdrop,
-  .desktop-dialog-card,
-  .custom-select-options,
-  .update-modal-backdrop,
-  .update-modal-card,
+  .desktop-content-dialog,
   .lyric-line.active,
   .karaoke-word.active {
     animation: none !important;
   }
   .companion-bubble,
-  .desktop-shell,
   .lyric-line,
   .karaoke-word,
   .karaoke-word::after { transition: none !important; }

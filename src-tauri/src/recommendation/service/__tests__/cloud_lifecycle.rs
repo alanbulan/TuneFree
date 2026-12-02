@@ -1,10 +1,10 @@
 use super::*;
 use crate::recommendation::credential_store::test_fixture::Credentials;
-use crate::recommendation::service::tests::initialized_service;
-use crate::test_support::{config_input, https::HttpsServer, LlmServer};
+use crate::recommendation::service::tests::{initialized_service, mock_app, LlmServer};
+use crate::test_support::{config_input, https::HttpsServer};
 use serde_json::json;
 
-fn prepared_task(app: &tauri::App, base_url: &str) -> CloudJobTask {
+fn prepared_task(app: &tauri::App<tauri::test::MockRuntime>, base_url: &str) -> CloudJobTask {
     let service = initialized_service(app);
     let conn = service.conn_handle().unwrap();
     let song: RecSong = serde_json::from_value(json!({
@@ -35,7 +35,7 @@ fn current_job(task: &CloudJobTask) -> RecommendationJob {
 #[tokio::test]
 async fn terminal_jobs_ignore_late_snapshot_writes_and_error_callbacks() {
     let _credentials = Credentials::new().await;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let task = prepared_task(&app, "http://127.0.0.1:1");
     task.jobs.lock().get_mut(&task.job_id).unwrap().status = RecommendationJobStatus::Error;
     *task.last_llm_error.lock() = Some("本轮超时".into());
@@ -61,7 +61,7 @@ async fn terminal_jobs_ignore_late_snapshot_writes_and_error_callbacks() {
 
 #[test]
 fn background_errors_stay_with_jobs_instead_of_overwriting_provider_errors() {
-    let app = crate::test_support::app();
+    let app = mock_app();
     let service = initialized_service(&app);
     *service.last_recommendation_error.lock() = Some("后台推荐超时".into());
     assert!(service.get_llm_config().unwrap().last_error.is_none());
@@ -91,7 +91,7 @@ async fn verified_platform_discovery_is_merged_ranked_and_persisted() {
             "mid":"2", "name":"真实新歌", "singer":[{"name":"新歌手"}]
         }]}}}}}).to_string()
     }]));
-    let app = crate::test_support::app();
+    let app = mock_app();
     let mut task = prepared_task(&app, &model.base_url);
     *task.last_llm_error.lock() = Some("上轮模型错误".into());
     task.client = platform.client.clone();
@@ -111,7 +111,7 @@ async fn failed_reranking_preserves_the_previous_result_or_local_candidates() {
     let _credentials = Credentials::new().await;
     for has_previous_result in [false, true] {
         let server = LlmServer::contents(&[r#"{"queries":[]}"#, "invalid ranking"]).await;
-        let app = crate::test_support::app();
+        let app = mock_app();
         let mut task = prepared_task(&app, &server.base_url);
         let mut previous = task.local[0].clone();
         previous.request_id = "previous-result".into();
@@ -137,7 +137,7 @@ async fn failed_reranking_preserves_the_previous_result_or_local_candidates() {
 async fn an_empty_verified_candidate_set_does_not_issue_a_reranking_request() {
     let _credentials = Credentials::new().await;
     let server = LlmServer::contents(&[r#"{"queries":[]}"#]).await;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let mut task = prepared_task(&app, &server.base_url);
     task.fallback_items = task.local.clone();
     task.local.clear();
@@ -154,7 +154,7 @@ async fn an_empty_verified_candidate_set_does_not_issue_a_reranking_request() {
 async fn cancellation_and_expired_generations_cannot_overwrite_newer_jobs() {
     let _credentials = Credentials::new().await;
     let server = LlmServer::contents(&[r#"{"queries":[]}"#]).await;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let task = prepared_task(&app, &server.base_url);
     let (_sender, receiver) = watch::channel(true);
     run_cloud_job(task.clone(), receiver).await;
@@ -176,7 +176,7 @@ async fn cancellation_and_expired_generations_cannot_overwrite_newer_jobs() {
 async fn the_total_deadline_stops_a_stalled_provider_and_preserves_fallback_items() {
     let _credentials = Credentials::new().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let app = crate::test_support::app();
+    let app = mock_app();
     let mut task = prepared_task(&app, &format!("http://{}", listener.local_addr().unwrap()));
     task.total_timeout_ms = 10;
     task.fallback_items = task.local.clone();
@@ -191,7 +191,7 @@ async fn the_total_deadline_stops_a_stalled_provider_and_preserves_fallback_item
 #[tokio::test]
 async fn storage_failures_keep_completed_results_but_never_bypass_exclusions() {
     let _credentials = Credentials::new().await;
-    let app = crate::test_support::app();
+    let app = mock_app();
     let task = prepared_task(&app, "http://127.0.0.1:1");
     task.conn
         .lock()

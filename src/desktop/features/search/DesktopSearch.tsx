@@ -31,9 +31,10 @@ const INCLUDE_EXTENDED_SOURCES = true;
 interface DesktopSearchProps {
   commandQuery?: string;
   commandNonce?: number;
+  onClearQuery?: () => void;
 }
 
-export default function DesktopSearch({ commandQuery = '', commandNonce = 0 }: DesktopSearchProps) {
+export default function DesktopSearch({ commandQuery = '', commandNonce = 0, onClearQuery }: DesktopSearchProps) {
   useSyncExternalStore(subscribeMusicSources, getSourceGeneration, getSourceGeneration);
   const [query, setQuery] = useState(() => commandQuery.trim() ? commandQuery
     : localStorage.getItem('tunefree_desktop_pending_query') || '');
@@ -179,33 +180,43 @@ export default function DesktopSearch({ commandQuery = '', commandNonce = 0 }: D
     });
   };
 
+  const handleQueryChange = useCallback((value: string) => {
+    setQuery(value);
+    if (!value.trim()) {
+      localStorage.removeItem('tunefree_desktop_pending_query');
+      onClearQuery?.();
+    }
+  }, [onClearQuery]);
+
+  const hasResultsStage = Boolean(query.trim() || results.length > 0);
+
   return (
-    <div>
-      <div className="search-layout search-layout-focused">
-        <section className="search-card glass-panel search-primary-card">
-          <SearchControls query={query} mode={searchMode} source={selectedSource}
-            onQuery={setQuery} onMode={setSearchMode} onSource={setSelectedSource}
-            onSearch={() => {
-              if (debounceRef.current) window.clearTimeout(debounceRef.current);
-              debounceRef.current = null;
-              void performSearch();
-            }} />
-          <MotionPanel transitionKey={`${searchMode}:${selectedSource}`}>
-          {searchError && <p className="search-hint is-error">{searchError}</p>}
+    <div className={`search-page${hasResultsStage ? ' is-viewport-fill' : ''}`}>
+      <SearchControls query={query} mode={searchMode} source={selectedSource}
+        onQuery={handleQueryChange} onMode={setSearchMode} onSource={setSelectedSource}
+        onSearch={() => {
+          if (debounceRef.current) window.clearTimeout(debounceRef.current);
+          debounceRef.current = null;
+          void performSearch();
+        }} />
+      {!query.trim() && (
+        <SearchHistoryPanel history={history} onSelect={setQuery} onClear={() => {
+          const previousHistory = history;
+          setHistory([]);
+          showToast('已清空搜索历史', 'success', {
+            label: '撤销', onClick: () => setHistory(previousHistory),
+          });
+        }} />
+      )}
+      <MotionPanel className="search-results-panel" transitionKey={`${searchMode}:${selectedSource}`}>
+        {searchError && <p className="search-hint is-error">{searchError}</p>}
 
-          <div className="section-header">
-            <h2 className="section-title">搜索结果</h2>
-            {isSearching && <span className="source-badge">搜索中</span>}
-          </div>
-
-          {!query.trim() && results.length === 0 ? (
-            <div className="empty-state">
-              <div>
-                <MusicIcon size={48} />
-                <p>输入关键词后，结果会以桌面表格形式展示。</p>
-              </div>
+        {hasResultsStage ? (
+          <>
+            <div className="section-header">
+              <h2 className="section-title">搜索结果</h2>
+              {isSearching && <span className="source-badge">搜索中</span>}
             </div>
-          ) : (
             <SongTable
               songs={results}
               currentSong={currentSong}
@@ -217,26 +228,24 @@ export default function DesktopSearch({ commandQuery = '', commandNonce = 0 }: D
               onFavorite={handleFavorite}
               isFavorite={(song) => isFavorite(song.id, song.source)}
               onEndReached={hasMore && !isSearching ? requestNextPage : undefined}
+              scrollMode="fill"
             />
-          )}
+          </>
+        ) : (
+          <div className="empty-state search-empty-state">
+            <div>
+              <MusicIcon size={40} />
+              <p>输入歌名、歌手或歌词片段，聚合结果会以整宽表格展示。</p>
+            </div>
+          </div>
+        )}
 
-          {!isSearching && results.length > 0 && hasMore && (
-            <button type="button" className="soft-button search-load-more" onClick={requestNextPage}>
-              加载更多结果
-            </button>
-          )}
-          </MotionPanel>
-        </section>
-
-        <SearchHistoryPanel history={history} onSelect={setQuery} onClear={() => {
-          if (history.length === 0) return;
-          const previousHistory = history;
-          setHistory([]);
-          showToast('已清空搜索历史', 'success', {
-            label: '撤销', onClick: () => setHistory(previousHistory),
-          });
-        }} />
-      </div>
+        {!isSearching && results.length > 0 && hasMore && (
+          <button type="button" className="soft-button search-load-more" onClick={requestNextPage}>
+            加载更多结果
+          </button>
+        )}
+      </MotionPanel>
     </div>
   );
 }

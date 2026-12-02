@@ -46,7 +46,7 @@ export default function SourceImportPanel({ model }: { model: MusicSourcesViewMo
             className="sources-url-input"
             type="url"
             value={model.urlInput}
-            placeholder="粘贴音源链接，或把 .js 文件拖到本页"
+            placeholder="粘贴音源链接，或拖入 .js 文件"
             aria-label="音源脚本链接"
             disabled={model.importing}
             onChange={(event) => model.setUrlInput(event.target.value)}
@@ -69,9 +69,9 @@ export default function SourceImportPanel({ model }: { model: MusicSourcesViewMo
         </div>
       </div>
       <div className="sources-health-inline" aria-label="音源状态概览">
-        <span className="is-unverified"><strong>{unverified}</strong>已加载 · 待验证</span>
-        <span className="is-success"><strong>{success}</strong>最近解析成功</span>
-        <span className="is-failed"><strong>{failed}</strong>需要关注</span>
+        <span className="is-unverified"><strong>{unverified}</strong>待验证</span>
+        <span className="is-success"><strong>{success}</strong>正常</span>
+        <span className="is-failed"><strong>{failed}</strong>异常</span>
       </div>
     </div>
   );

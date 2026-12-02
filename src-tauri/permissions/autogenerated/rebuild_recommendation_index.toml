@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rebuild-recommendation-index"
+description = "Enables the rebuild_recommendation_index command without any pre-configured scope."
+commands.allow = ["rebuild_recommendation_index"]
+
+[[permission]]
+identifier = "deny-rebuild-recommendation-index"
+description = "Denies the rebuild_recommendation_index command without any pre-configured scope."
+commands.deny = ["rebuild_recommendation_index"]

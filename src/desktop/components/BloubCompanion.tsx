@@ -93,10 +93,10 @@ export default function BloubCompanion({ aiBusy = false }: { aiBusy?: boolean })
   const petStyle: CSSProperties | undefined = position
     ? { left: position.x, top: position.y, right: 'auto', bottom: 'auto' } : undefined;
   const bubbleLeft = !!position && position.x > window.innerWidth - 340;
-  const bubbleBelow = !!position && position.y < 110;
+  const bubbleBelow = !!position && position.y < 140;
   const menuStyle: CSSProperties = {
-    left: Math.max(8, Math.min(window.innerWidth - 304, (position?.x ?? 52) + (bubbleLeft ? -292 : 96))),
-    top: Math.max(8, Math.min(window.innerHeight - 420, (position?.y ?? window.innerHeight - 232) - 110)),
+    left: Math.max(8, Math.min(window.innerWidth - 304, (position?.x ?? window.innerWidth - 140) + (bubbleLeft ? -292 : 96))),
+    top: Math.max(52, Math.min(window.innerHeight - 420, (position?.y ?? window.innerHeight - 212) - 110)),
   };
 
   return (

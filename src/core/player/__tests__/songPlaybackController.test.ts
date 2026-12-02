@@ -33,10 +33,80 @@ describe('音频播放失败的收敛', () => {
     h.pending[0].resolve({ parsed: parsedFor('account', { playbackAccount: 'qq', playbackQuality: '128k' }), cacheKey: 'account-generation' });
     await first.done;
     expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith({ source: 'qq', kind: 'account', quality: '128k' });
+    expect(h.double.refs.activeQuality.current).toBe('128k');
+    expect(h.double.refs.activeRequestQuality.current).toBe('320k');
+    expect(h.double.refs.audioQuality.current).toBe('320k');
+    expect(h.dependencies.recommendation.logPlaybackEvent).toHaveBeenCalledWith('play_start',
+      expect.objectContaining({ id: 'account' }), 0, 180, '128k');
     const second = startPlayback(h, song('expired')); await flushMicrotasks();
     h.pending[1].resolve({ parsed: parsedFor('expired', { url: null, playbackNotice: '账号登录已失效' }), cacheKey: null });
     await second.done; h.runRecovery.mock.calls[0][0].onGiveUp();
     expect(h.showPlayerNotice).toHaveBeenCalledWith('账号登录已失效', 'error', 'playbackFailed');
+  });
+
+  it('异步起播晚于下一首返回时不能覆盖新歌的音质', async () => {
+    const h = createHarness();
+    const started = deferred<void>();
+    h.double.audio.play.mockReturnValueOnce(started.promise);
+    const first = startPlayback(h, song('first'));
+    await flushMicrotasks();
+    h.pending[0].resolve({ parsed: parsedFor('first', { playbackQuality: '128k' }), cacheKey: 'first' });
+    await flushMicrotasks();
+    expect(h.double.audio.play).toHaveBeenCalledOnce();
+    expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(null);
+    const next = startPlayback(h, song('next'));
+    await flushMicrotasks();
+    h.pending[1].resolve({ parsed: parsedFor('next', { playbackQuality: '320k' }), cacheKey: 'next' });
+    await next.done;
+    started.resolve();
+    await first.done;
+    expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith({ source: 'netease', kind: 'source', quality: '320k' });
+    expect(h.double.runtime.setPlaybackOrigin).not.toHaveBeenCalledWith(expect.objectContaining({ quality: '128k' }));
+  });
+
+  it('当前歌曲降档后再次手选首选音质会重新解析并保留进度', async () => {
+    const target = song('retry');
+    const h = createHarness({ currentSong: target });
+    h.double.refs.activeQuality.current = '128k';
+    h.double.refs.pendingQualityChange.current = true;
+    h.double.audio.currentTime = 42;
+    h.double.audio.load.mockImplementation(() => { h.double.audio.currentTime = 0; });
+    const retry = executeSongPlayback(h.dependencies, target, '320k');
+    await flushMicrotasks();
+    expect(h.resolveParsedSong).toHaveBeenCalledWith(target, '320k', expect.objectContaining({ forceRefresh: true }));
+    expect(h.double.refs.pendingQualityChange.current).toBe(true);
+    h.pending[0].resolve({ parsed: parsedFor('retry'), cacheKey: 'retry' });
+    await retry;
+    expect(h.double.audio.currentTime).toBe(42);
+    expect(h.double.refs.pendingQualityChange.current).toBe(false);
+    expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(expect.objectContaining({ quality: '320k' }));
+  });
+
+  it('重试高档失败后回到原档，在媒体可跳转时接着原进度播放', async () => {
+    const target = song('retry');
+    const h = createHarness({ currentSong: target });
+    h.double.refs.activeQuality.current = '128k';
+    let position = 42;
+    let canSeek = false;
+    Object.defineProperty(h.double.audio, 'currentTime', {
+      get: () => position,
+      set: (value: number) => {
+        if (!canSeek) throw new DOMException('metadata pending', 'InvalidStateError');
+        position = value;
+      },
+    });
+    const events = new EventTarget();
+    Object.assign(h.double.audio, { addEventListener: events.addEventListener.bind(events) });
+    h.double.audio.load.mockImplementation(() => { position = 0; });
+    const fallback = executeSongPlayback(h.dependencies, target, '128k');
+    await flushMicrotasks();
+    h.pending[0].resolve({ parsed: parsedFor('retry'), cacheKey: 'fallback' });
+    await fallback;
+    expect(h.double.audio.currentTime).toBe(0);
+    canSeek = true;
+    events.dispatchEvent(new Event('loadedmetadata'));
+    expect(h.double.audio.currentTime).toBe(42);
+    expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(expect.objectContaining({ quality: '128k' }));
   });
   it.each(['AbortError', 'NotAllowedError', 'NotSupportedError', '普通失败'])('%s 走对应恢复路径', async (kind) => {
     const h = createHarness(); h.double.audio.play.mockRejectedValueOnce(new DOMException('source failed', kind));

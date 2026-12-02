@@ -41,7 +41,7 @@ export function LyricLineRenderer({ line, active = false, size, shadow, align = 
       style={{
         textAlign: align,
         textShadow: shadow,
-        color: active ? undefined : `rgba(248, 250, 252, ${contextOpacity})`,
+        color: active ? undefined : `rgba(244, 244, 245, ${contextOpacity})`,
       }}
     >
       <span
@@ -55,7 +55,7 @@ export function LyricLineRenderer({ line, active = false, size, shadow, align = 
           WebkitLineClamp: active ? undefined : 1,
           WebkitBoxOrient: 'vertical',
           fontSize: active ? `${size}px` : `${Math.max(12, Math.round(size * 0.6))}px`,
-          fontWeight: active ? 800 : 700,
+          fontWeight: active ? 700 : 600,
           lineHeight: active ? 1.24 : 1.18,
         }}
       >
@@ -75,12 +75,12 @@ export function LyricLineRenderer({ line, active = false, size, shadow, align = 
             WebkitBoxOrient: 'vertical',
             fontSize: `${extensionSize}px`,
             fontStyle: 'normal',
-            fontWeight: active ? 650 : 600,
+            fontWeight: 600,
             lineHeight: active ? 1.26 : 1.16,
             marginTop: active ? '5px' : '2px',
             color: active
-              ? 'var(--accent, #fa233b)'
-              : `rgba(248, 250, 252, ${Math.max(0.1, contextOpacity * 0.72)})`,
+              ? 'var(--desktop-lyric-accent, var(--accent, #fa233b))'
+              : `rgba(244, 244, 245, ${Math.max(0.1, contextOpacity * 0.72)})`,
           }}
         >
           {active && enableKaraoke && extension.type === 'translation' ? (

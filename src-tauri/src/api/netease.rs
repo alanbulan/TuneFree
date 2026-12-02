@@ -1,4 +1,4 @@
-use crate::api::{ApiError, MusicProvider};
+use crate::api::{ApiError, MusicProvider, PlaybackUrl};
 use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 use async_trait::async_trait;
@@ -23,6 +23,9 @@ const EAPI_SONG_URL_PATH: &str = "/api/song/enhance/player/url";
 /// Full EAPI endpoint for resolving playback URLs.
 const EAPI_SONG_URL_ENDPOINT: &str =
     "https://interface3.music.163.com/eapi/song/enhance/player/url";
+
+/// Anonymous desktop profile marker required by the public EAPI playback endpoint.
+const EAPI_ANONYMOUS_COOKIE: &str = "os=pc;";
 
 /// Performs AES-128-ECB encryption with PKCS#7 padding on the given data.
 ///
@@ -64,23 +67,46 @@ impl MusicProvider for NeteaseProvider {
         "netease"
     }
 
-    async fn get_url(
+    async fn get_url(&self, client: &Client, id: &str, quality: &str) -> Result<String, ApiError> {
+        get_netease_url(client, id, quality).await
+    }
+
+    async fn get_playback(
         &self,
         client: &reqwest::Client,
         id: &str,
         quality: &str,
-    ) -> Result<String, ApiError> {
-        get_netease_url(client, id, quality).await
+    ) -> Result<PlaybackUrl, ApiError> {
+        get_netease_playback(client, id, quality).await
     }
+}
+
+/// Returns `true` when the EAPI track entry explicitly marks a trial/preview
+/// clip or a non-200 per-track status instead of a full playback grant.
+fn is_trial_or_ungranted_row(row: &Value) -> bool {
+    row["freeTrialInfo"].is_object()
+        || row["free_trial_info"].is_object()
+        || row["isTrial"].as_bool() == Some(true)
+        || row["is_trial"].as_bool() == Some(true)
+        || row["isTrial"].as_i64().is_some_and(|flag| flag != 0)
+        || row["is_trial"].as_i64().is_some_and(|flag| flag != 0)
+        || row["code"].as_i64().is_some_and(|code| code != 200)
 }
 
 /// Extracts and validates the playback URL from an EAPI response body.
 ///
-/// Netease returns an empty or missing URL for VIP/region-locked songs.
-/// Non-http(s) schemes are rejected so the value is safe to hand to media
-/// elements, matching the QQ and Kuwo providers.
+/// Netease returns an empty/missing URL or a `freeTrialInfo` clip for
+/// VIP/region-locked songs. Trial responses are rejected alongside empty URLs
+/// so playback and download fall back to another source instead of playing a
+/// preview clip. Non-http(s) schemes are rejected so the value is safe to hand
+/// to media elements, matching the QQ and Kuwo providers.
 fn parse_netease_url(data: &Value) -> Result<String, ApiError> {
-    let url_str = data["data"][0]["url"]
+    let row = &data["data"][0];
+    if is_trial_or_ungranted_row(row) {
+        return Err(ApiError::VipContent);
+    }
+
+    let url_str = row["url"]
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -115,61 +141,66 @@ pub async fn get_netease_url(
     songmid: &str,
     quality: &str,
 ) -> Result<String, ApiError> {
-    get_netease_url_with_cookie(client, songmid, quality, "os=pc;").await
+    Ok(get_netease_playback(client, songmid, quality).await?.url)
 }
 
-/// Authenticated requests are made only by the native account service's
-/// fixed-origin client. The cookie is never returned to a renderer/provider.
-pub(crate) async fn get_netease_url_with_cookie(
+async fn get_netease_playback(
     client: &Client,
     songmid: &str,
     quality: &str,
-    cookie: &str,
-) -> Result<String, ApiError> {
-    let br = match quality {
-        "128k" => 128000,
-        "320k" => 320000,
-        "flac" => 999000,
-        _ => 128000,
+) -> Result<PlaybackUrl, ApiError> {
+    crate::api::validate_numeric_song_id(songmid)?;
+    let (br, requested) = match quality {
+        "320k" => (320000, "320k"),
+        "flac" => (999000, "flac"),
+        _ => (128000, "128k"),
     };
 
-    let payload_str = format!(r#"{{"ids":"[{}]","br":{}}}"#, songmid, br);
-    let hash_str = format!(
-        "nobody{}use{}md5forencrypt",
-        EAPI_SONG_URL_PATH, payload_str
-    );
-
-    let md5_hash = format!("{:x}", md5::compute(hash_str.as_bytes()));
-    let encrypt_target = format!(
-        "{path}-{sep}-{payload}-{sep}-{digest}",
-        path = EAPI_SONG_URL_PATH,
-        sep = EAPI_SEPARATOR,
-        payload = payload_str,
-        digest = md5_hash
-    );
-
-    let enc_bytes = aes128_ecb_encrypt(encrypt_target.as_bytes(), EAPI_AES_KEY);
-
-    // Hex string uppercase
-    let params_hex: String = enc_bytes.iter().map(|b| format!("{:02X}", b)).collect();
-
-    let body = format!("params={}", params_hex);
+    let payload_str = serde_json::json!({
+        "ids": format!("[{songmid}]"),
+        "br": br,
+    })
+    .to_string();
+    let params_hex = eapi_parameters(EAPI_SONG_URL_PATH, &payload_str);
+    let body = format!("params={params_hex}");
 
     let resp = client
         .post(EAPI_SONG_URL_ENDPOINT)
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Cookie", cookie)
+        .header("Cookie", EAPI_ANONYMOUS_COOKIE)
         .body(body)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| ApiError::Network(error.without_url()))?;
 
-    let data: Value = resp
-        .json()
-        .await
-        .map_err(|error| ApiError::Network(error.without_url()))?;
-    parse_netease_url(&data)
+    let data = crate::api::read_bounded_json(resp, crate::api::MAX_API_RESPONSE_BYTES).await?;
+    let url = parse_netease_url(&data)?;
+    let quality = reported_quality(&data["data"][0]).unwrap_or(requested);
+    Ok(PlaybackUrl {
+        url,
+        quality: quality.into(),
+    })
+}
+
+pub(crate) fn reported_quality(row: &Value) -> Option<&'static str> {
+    match row["level"].as_str() {
+        Some("hires" | "jyeffect" | "jymaster") => Some("flac24bit"),
+        Some("lossless") => Some("flac"),
+        Some("exhigh") => Some("320k"),
+        Some("standard" | "higher") => Some("128k"),
+        _ if row["type"]
+            .as_str()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("flac")) =>
+        {
+            Some("flac")
+        }
+        _ => match row["br"].as_u64() {
+            Some(128_000) => Some("128k"),
+            Some(320_000) => Some("320k"),
+            _ => None,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -266,6 +297,66 @@ mod tests {
         assert_eq!(
             parse_netease_url(&data).unwrap(),
             "https://m701.music.126.net/song.mp3"
+        );
+    }
+
+    #[test]
+    fn rejects_trial_and_non_200_rows_while_allowing_normal_tracks() {
+        for payload in [
+            serde_json::json!({
+                "code": 200,
+                "data": [{
+                    "id": 123,
+                    "code": 200,
+                    "url": "https://m701.music.126.net/trial.mp3",
+                    "freeTrialInfo": { "start": 0, "end": 120 }
+                }]
+            }),
+            serde_json::json!({
+                "data": [{
+                    "url": "https://m701.music.126.net/trial.mp3",
+                    "free_trial_info": { "start": 0, "end": 60 }
+                }]
+            }),
+            serde_json::json!({
+                "data": [{
+                    "url": "https://m701.music.126.net/trial.mp3",
+                    "isTrial": true
+                }]
+            }),
+            serde_json::json!({
+                "data": [{
+                    "url": "https://m701.music.126.net/trial.mp3",
+                    "is_trial": 1
+                }]
+            }),
+            serde_json::json!({
+                "data": [{
+                    "code": 404,
+                    "url": "https://m701.music.126.net/ungranted.mp3"
+                }]
+            }),
+        ] {
+            assert!(
+                matches!(parse_netease_url(&payload), Err(ApiError::VipContent)),
+                "{payload} 试听或未授权条目必须被拒绝"
+            );
+        }
+
+        // 正常完整歌曲会附带 freeTrialInfo: null 与 freeTrialPrivilege 对象，不得误杀。
+        let normal = serde_json::json!({
+            "code": 200,
+            "data": [{
+                "id": 123,
+                "code": 200,
+                "url": "https://m701.music.126.net/full.mp3",
+                "freeTrialInfo": null,
+                "freeTrialPrivilege": { "resConsumable": false, "userConsumable": false }
+            }]
+        });
+        assert_eq!(
+            parse_netease_url(&normal).unwrap(),
+            "https://m701.music.126.net/full.mp3"
         );
     }
 

@@ -21,7 +21,7 @@ export const useQueueControls = (
     preloadedResolutionKey: preloadedResolutionKeyRef, audio: audioRef, currentSong: currentSongRef,
     playSong: playSongRef, queue: queueRef, playMode: playModeRef,
     refreshedResolutions: refreshedResolutionsRef, audioQuality: audioQualityRef, playRequestId: playRequestIdRef,
-    playAbort: playAbortRef, playNext: playNextRef,
+    playAbort: playAbortRef, playNext: playNextRef, mediaOrigin: mediaOriginRef,
   } = refs;
   const playQueue = useCallback(async (songs: Song[], startSong?: Song) => {
     const seen = new Set<string>();
@@ -42,13 +42,13 @@ export const useQueueControls = (
     if (isSameSong(currentSongRef.current, targetSong) && activeAudio?.src &&
         activeAudio.src !== window.location.href && !activeAudio.paused &&
         (!refs.activeParsedCacheKey.current || refs.activeParsedCacheKey.current ===
-          resolver.getParsedSongCacheKey(targetSong, audioQualityRef.current))) {
+          resolver.getParsedSongCacheKey(targetSong, refs.activeRequestQuality.current))) {
       commitCurrentSong({ ...currentSongRef.current, ...targetSong } as Song);
       resolver.preloadNextSong(targetSong);
       return;
     }
     await playSongRef.current(targetSong);
-  }, [commitCurrentSong, commitQueue, resolver, refs, audioQualityRef, preloadedResolutionKeyRef, audioRef, currentSongRef, playSongRef]);
+  }, [commitCurrentSong, commitQueue, resolver, refs, preloadedResolutionKeyRef, audioRef, currentSongRef, playSongRef]);
 
   const playNext = useCallback((force = true) => {
     const queue = queueRef.current;
@@ -57,7 +57,7 @@ export const useQueueControls = (
     if (force) recommendation.logEarlySkipIfNeeded();
     if (!force && playModeRef.current === "loop") {
       const previousKey = refs.activeParsedCacheKey.current;
-      if (current && previousKey && previousKey !== resolver.getParsedSongCacheKey(current, audioQualityRef.current)) {
+      if (current && previousKey && previousKey !== resolver.getParsedSongCacheKey(current, refs.activeRequestQuality.current)) {
         void playSongRef.current(current);
         return;
       }
@@ -75,6 +75,8 @@ export const useQueueControls = (
     if (current && isSameSong(nextSong, current)) {
       recommendation.startPlaybackSession();
       refreshedResolutionsRef.current.clear();
+      // A one-track queue starts a new play even when the last rendition fell back.
+      if (audioRef.current) audioRef.current.currentTime = 0;
       void playSongRef.current(nextSong, audioQualityRef.current);
     } else {
       void playSongRef.current(nextSong);
@@ -92,7 +94,8 @@ export const useQueueControls = (
     if (queueRef.current.length === 0) return;
     recommendation.logEarlySkipIfNeeded();
     const prevIndex = resolveQueueStepIndex(refs, currentSongRef.current, -1);
-    if (prevIndex >= 0) void playSongRef.current(queueRef.current[prevIndex]);
+    const prevSong = prevIndex >= 0 ? queueRef.current[prevIndex] : undefined;
+    if (prevSong) void playSongRef.current(prevSong);
   }, [audio, recommendation, refs, audioRef, currentSongRef, playSongRef, queueRef]);
 
   const addToQueue = useCallback((song: Song) => {
@@ -120,6 +123,7 @@ export const useQueueControls = (
         activeAudio.load();
       }
       commitCurrentSong(null);
+      mediaOriginRef.current = null;
       setPlaybackOrigin(null);
       audio.updateCurrentTimeState(0);
       setDuration(0);
@@ -133,12 +137,34 @@ export const useQueueControls = (
     }
     const nextSong = nextQueue[Math.min(removedIndex, nextQueue.length - 1)] || nextQueue[0];
     if (nextSong) void playSongRef.current(nextSong);
-  }, [audio, commitCurrentSong, commitQueue, setDuration, setIsLoading, setIsPlaying, setPlaybackOrigin, preloadedResolutionKeyRef, audioRef, currentSongRef, playSongRef, queueRef, playRequestIdRef, playAbortRef]);
+  }, [audio, commitCurrentSong, commitQueue, mediaOriginRef, setDuration, setIsLoading, setIsPlaying, setPlaybackOrigin, preloadedResolutionKeyRef, audioRef, currentSongRef, playSongRef, queueRef, playRequestIdRef, playAbortRef]);
 
   const clearQueue = useCallback(() => {
     preloadedResolutionKeyRef.current = null;
     commitQueue(currentSongRef.current ? [currentSongRef.current] : []);
   }, [commitQueue, preloadedResolutionKeyRef, currentSongRef]);
+
+  const reorderQueue = useCallback((fromIndex: number, toIndex: number) => {
+    const previousQueue = queueRef.current;
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= previousQueue.length ||
+      toIndex >= previousQueue.length
+    ) {
+      return;
+    }
+    const nextQueue = [...previousQueue];
+    const [moved] = nextQueue.splice(fromIndex, 1);
+    if (!moved) return;
+    nextQueue.splice(toIndex, 0, moved);
+    preloadedResolutionKeyRef.current = null;
+    commitQueue(nextQueue);
+    if (currentSongRef.current && audioRef.current && !audioRef.current.paused) {
+      resolver.preloadNextSong(currentSongRef.current);
+    }
+  }, [audioRef, commitQueue, currentSongRef, preloadedResolutionKeyRef, queueRef, resolver]);
 
   const togglePlayMode = useCallback(() => {
     setPlayMode((previous) => previous === "sequence" ? "loop" :
@@ -178,8 +204,8 @@ export const useQueueControls = (
     runtime.isPlaying, runtime.playMode]);
 
   return useMemo(() => ({
-    playQueue, playNext, playPrev, addToQueue, removeFromQueue, clearQueue, togglePlayMode,
-  }), [addToQueue, clearQueue, playNext, playPrev, playQueue, removeFromQueue, togglePlayMode]);
+    playQueue, playNext, playPrev, addToQueue, removeFromQueue, reorderQueue, clearQueue, togglePlayMode,
+  }), [addToQueue, clearQueue, playNext, playPrev, playQueue, removeFromQueue, reorderQueue, togglePlayMode]);
 };
 
 export type QueueControls = ReturnType<typeof useQueueControls>;

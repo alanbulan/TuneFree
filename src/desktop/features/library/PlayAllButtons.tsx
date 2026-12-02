@@ -1,4 +1,4 @@
-import { usePlayerActions, usePlayerQueueState } from '../../../core/contexts/PlayerContext';
+import { usePlayerActions, usePlayerPlayMode } from '../../../core/contexts/PlayerContext';
 import { PlayIcon, ShuffleIcon } from '../../../core/components/Icons';
 import type { PlayMode, Song } from '../../../core/types';
 
@@ -11,7 +11,7 @@ const TOGGLES_TO_SHUFFLE: Record<PlayMode, number> = { sequence: 2, loop: 1, shu
  */
 export default function PlayAllButtons({ songs }: { songs: Song[] }) {
   const { playQueue, togglePlayMode } = usePlayerActions();
-  const { playMode } = usePlayerQueueState();
+  const { playMode } = usePlayerPlayMode();
   const empty = songs.length === 0;
 
   const handleShuffle = () => {

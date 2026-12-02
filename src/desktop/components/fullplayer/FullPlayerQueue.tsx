@@ -1,4 +1,4 @@
-import { memo, type CSSProperties } from 'react';
+import { memo, useState, type CSSProperties, type DragEvent } from 'react';
 import {
   QueueIcon,
   TrashIcon,
@@ -21,12 +21,31 @@ const playModeLabel: Record<'sequence' | 'loop' | 'shuffle', string> = {
   shuffle: '随机播放',
 };
 
+type DropPosition = 'before' | 'after';
+
+const resolveReorderTarget = (fromIndex: number, overIndex: number, position: DropPosition): number => {
+  const insertSlot = position === 'before' ? overIndex : overIndex + 1;
+  return fromIndex < insertSlot ? insertSlot - 1 : insertSlot;
+};
+
+const getDropPosition = (event: DragEvent<HTMLDivElement>): DropPosition => {
+  const rect = event.currentTarget.getBoundingClientRect();
+  return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+};
+
 function FullPlayerQueue() {
   const { currentSong } = usePlayerNowPlaying();
   const { queue, playMode } = usePlayerQueueState();
   const { unplayableSongKeys } = usePlayerNotice();
-  const { playSong, playQueue, clearQueue, removeFromQueue, togglePlayMode } = usePlayerActions();
+  const { playSong, playQueue, clearQueue, removeFromQueue, reorderQueue, togglePlayMode } = usePlayerActions();
   const { showToast } = useToast();
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ index: number; position: DropPosition } | null>(null);
+
+  const clearDragState = () => {
+    setDragIndex(null);
+    setDropTarget(null);
+  };
 
   const handleClearQueue = () => {
     const previousQueue = queue;
@@ -51,26 +70,18 @@ function FullPlayerQueue() {
     });
   };
 
+  const canReorder = queue.length > 1;
+
   return (
     <aside className="full-queue-card">
-      <div className="queue-now-card">
-        <CoverArt
-          src={currentSong?.pic}
-          alt={currentSong?.name || '当前播放'}
-          className="queue-now-cover"
-          iconSize={26}
-        />
-        <div className="queue-now-meta">
-          <p>正在播放</p>
-          <h3>{currentSong?.name || '未在播放'}</h3>
-          <span>{currentSong?.artist || '选择一首音乐开始'}</span>
-        </div>
-      </div>
       <div className="queue-header">
         <div>
-          <h3 className="panel-title">
-            <QueueIcon size={18} /> 播放队列
-          </h3>
+          <div className="queue-header-meta">
+            <h3 className="panel-title">
+              <QueueIcon size={18} /> 播放队列
+            </h3>
+            {queue.length > 0 && <span className="queue-count-badge">{queue.length}</span>}
+          </div>
           <button type="button" className="queue-mode-chip" onClick={togglePlayMode}>
             {playModeLabel[playMode]}
           </button>
@@ -101,11 +112,46 @@ function FullPlayerQueue() {
             renderItem={(song: Song, index: number, style: CSSProperties) => {
               const active = isSameSong(currentSong, song);
               const unplayable = unplayableSongKeys.has(getSongKey(song));
+              const isDragging = dragIndex === index;
+              const dropClass = dropTarget?.index === index
+                ? dropTarget.position === 'before' ? ' is-drop-before' : ' is-drop-after'
+                : '';
               return (
                 <div
-                  className={`queue-item ${active ? 'active' : ''}${unplayable ? ' is-unplayable' : ''}`}
+                  className={`queue-item${active ? ' active' : ''}${unplayable ? ' is-unplayable' : ''}${isDragging ? ' is-dragging' : ''}${dropClass}`}
                   key={`${song.source}-${song.id}-${index}`}
                   style={style}
+                  draggable={canReorder}
+                  onDragStart={(event) => {
+                    setDragIndex(index);
+                    setDropTarget(null);
+                    if (event.dataTransfer) {
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('text/plain', String(index));
+                    }
+                  }}
+                  onDragOver={(event) => {
+                    if (dragIndex === null) return;
+                    event.preventDefault();
+                    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+                    const position = getDropPosition(event);
+                    if (resolveReorderTarget(dragIndex, index, position) === dragIndex) {
+                      setDropTarget(null);
+                      return;
+                    }
+                    setDropTarget((prev) =>
+                      prev && prev.index === index && prev.position === position ? prev : { index, position },
+                    );
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    if (dragIndex === null) return;
+                    const position = getDropPosition(event);
+                    const targetIndex = resolveReorderTarget(dragIndex, index, position);
+                    clearDragState();
+                    if (targetIndex !== dragIndex) reorderQueue(dragIndex, targetIndex);
+                  }}
+                  onDragEnd={clearDragState}
                 >
                   <button
                     type="button"

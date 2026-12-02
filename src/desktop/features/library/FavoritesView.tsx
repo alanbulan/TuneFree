@@ -21,10 +21,17 @@ export default function FavoritesView() {
   };
 
   return (
-    <section className="favorites-view">
-      <div className="inline-actions favorites-toolbar">
-        <PlayAllButtons songs={favorites} />
-        <span className="muted-text">{favorites.length} 首歌曲</span>
+    <section className={`favorites-view${favorites.length > 0 ? ' is-viewport-fill' : ''}`}>
+      <div className="page-header library-page-header">
+        <div>
+          <h1 className="page-title">我的收藏</h1>
+          <p className="page-description">
+            把喜欢的旋律留在身边 · <span>{favorites.length} 首歌曲</span>
+          </p>
+        </div>
+        <div className="inline-actions library-header-actions">
+          <PlayAllButtons songs={favorites} />
+        </div>
       </div>
       <SongTable
         songs={favorites}
@@ -37,6 +44,7 @@ export default function FavoritesView() {
         onFavorite={handleFavorite}
         isFavorite={(song: Song) => isFavorite(song.id, song.source)}
         onReorder={(from, to) => { reorderPlaylistSongs('favorites', from, to); }}
+        scrollMode={favorites.length > 0 ? 'fill' : 'virtual'}
       />
     </section>
   );

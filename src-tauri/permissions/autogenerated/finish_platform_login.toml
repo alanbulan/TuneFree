@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-finish-platform-login"
+description = "Enables the finish_platform_login command without any pre-configured scope."
+commands.allow = ["finish_platform_login"]
+
+[[permission]]
+identifier = "deny-finish-platform-login"
+description = "Denies the finish_platform_login command without any pre-configured scope."
+commands.deny = ["finish_platform_login"]

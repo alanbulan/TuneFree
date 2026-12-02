@@ -20,6 +20,7 @@ const server = createServer({
     'content-type': 'application/json',
     'content-length': reply.length ?? Buffer.byteLength(reply.body),
     connection: 'close',
+    ...(reply.headers ?? {}),
   });
   response.flushHeaders();
   response.end(reply.body);

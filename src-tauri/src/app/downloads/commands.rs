@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use tauri::Manager;
+use tauri::{Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::app::error::{CommandError, CommandResult, ErrorCode};
@@ -35,8 +35,8 @@ pub(crate) struct ResolvedPlayback {
     quality: String,
 }
 
-fn scan_download_dir_blocking(
-    app_handle: &tauri::AppHandle,
+fn scan_download_dir_blocking<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     store: &DownloadMetaStore,
 ) -> CommandResult<Vec<DownloadMetaEntry>> {
     let dir = resolve_safe_download_dir(app_handle)?;
@@ -82,6 +82,13 @@ fn scan_download_dir_blocking(
     })
 }
 
+async fn scan_download_dir_inner<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> CommandResult<Vec<DownloadMetaEntry>> {
+    let store = DownloadMetaStore::resolve(&app_handle);
+    run_downloads_blocking(move || scan_download_dir_blocking(&app_handle, &store)).await
+}
+
 /// Scans the download directory and returns all downloads with metadata.
 ///
 /// Pure read operation: it never deletes partial files (cleanup only runs
@@ -90,12 +97,11 @@ fn scan_download_dir_blocking(
 pub(crate) async fn scan_download_dir(
     app_handle: tauri::AppHandle,
 ) -> CommandResult<Vec<DownloadMetaEntry>> {
-    let store = DownloadMetaStore::resolve(&app_handle);
-    run_downloads_blocking(move || scan_download_dir_blocking(&app_handle, &store)).await
+    scan_download_dir_inner(app_handle).await
 }
 
-fn delete_download_file_blocking(
-    app_handle: &tauri::AppHandle,
+fn delete_download_file_blocking<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     store: &DownloadMetaStore,
     filename: &str,
 ) -> CommandResult<()> {
@@ -121,14 +127,12 @@ fn delete_download_file_blocking(
     })
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "__tests__/commands.rs"]
 mod tests;
 
-/// Deletes a downloaded file and removes its metadata entry.
-#[tauri::command]
-pub(crate) async fn delete_download_file(
-    app_handle: tauri::AppHandle,
+async fn delete_download_file_inner<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
     filename: String,
 ) -> CommandResult<()> {
     let store = DownloadMetaStore::resolve(&app_handle);
@@ -136,8 +140,17 @@ pub(crate) async fn delete_download_file(
         .await
 }
 
-fn resolve_local_playback_blocking(
-    app_handle: &tauri::AppHandle,
+/// Deletes a downloaded file and removes its metadata entry.
+#[tauri::command]
+pub(crate) async fn delete_download_file(
+    app_handle: tauri::AppHandle,
+    filename: String,
+) -> CommandResult<()> {
+    delete_download_file_inner(app_handle, filename).await
+}
+
+fn resolve_local_playback_blocking<R: Runtime>(
+    app_handle: &tauri::AppHandle<R>,
     store: &DownloadMetaStore,
     song_id: &str,
     source: &str,
@@ -173,6 +186,19 @@ fn resolve_local_playback_blocking(
     Ok(None)
 }
 
+async fn resolve_local_playback_inner<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
+    song_id: String,
+    source: String,
+    quality: Option<String>,
+) -> CommandResult<Option<ResolvedPlayback>> {
+    let store = DownloadMetaStore::resolve(&app_handle);
+    run_downloads_blocking(move || {
+        resolve_local_playback_blocking(&app_handle, &store, &song_id, &source, quality)
+    })
+    .await
+}
+
 /// Resolves a local file path for offline playback.
 ///
 /// Searches downloads.json for a matching song (by ID and source), preferring
@@ -184,11 +210,7 @@ pub(crate) async fn resolve_local_playback(
     source: String,
     quality: Option<String>,
 ) -> CommandResult<Option<ResolvedPlayback>> {
-    let store = DownloadMetaStore::resolve(&app_handle);
-    run_downloads_blocking(move || {
-        resolve_local_playback_blocking(&app_handle, &store, &song_id, &source, quality)
-    })
-    .await
+    resolve_local_playback_inner(app_handle, song_id, source, quality).await
 }
 
 /// Opens the effective download directory in the OS file explorer.
@@ -211,16 +233,28 @@ pub(crate) async fn open_download_dir(app_handle: tauri::AppHandle) -> CommandRe
     .await
 }
 
+async fn get_download_dir_inner<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> CommandResult<String> {
+    run_downloads_blocking(move || {
+        resolve_safe_download_dir(&app_handle).map(|dir| display_path(&dir))
+    })
+    .await
+}
+
 /// Returns the effective download directory (single source of truth).
 ///
 /// The approved directory when one is recorded, otherwise the default
 /// directory; the directory is created on demand.
 #[tauri::command]
 pub(crate) async fn get_download_dir(app_handle: tauri::AppHandle) -> CommandResult<String> {
-    run_downloads_blocking(move || {
-        resolve_safe_download_dir(&app_handle).map(|dir| display_path(&dir))
-    })
-    .await
+    get_download_dir_inner(app_handle).await
+}
+
+fn get_default_download_dir_inner<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> CommandResult<String> {
+    resolve_default_download_dir(&app_handle).map(|dir| display_path(&dir))
 }
 
 /// Returns the default download directory without creating it.
@@ -229,7 +263,17 @@ pub(crate) async fn get_download_dir(app_handle: tauri::AppHandle) -> CommandRes
 /// directory; installed builds resolve to `<OS downloads>/TuneFree`.
 #[tauri::command]
 pub(crate) fn get_default_download_dir(app_handle: tauri::AppHandle) -> CommandResult<String> {
-    resolve_default_download_dir(&app_handle).map(|dir| display_path(&dir))
+    get_default_download_dir_inner(app_handle)
+}
+
+async fn reset_download_dir_inner<R: Runtime>(
+    app_handle: tauri::AppHandle<R>,
+) -> CommandResult<String> {
+    run_downloads_blocking(move || {
+        clear_approved_download_dir(&app_handle)?;
+        resolve_default_download_dir(&app_handle).map(|dir| display_path(&dir))
+    })
+    .await
 }
 
 /// Drops the approved directory so downloads fall back to the default one.
@@ -237,11 +281,7 @@ pub(crate) fn get_default_download_dir(app_handle: tauri::AppHandle) -> CommandR
 /// Returns the directory now in effect.
 #[tauri::command]
 pub(crate) async fn reset_download_dir(app_handle: tauri::AppHandle) -> CommandResult<String> {
-    run_downloads_blocking(move || {
-        clear_approved_download_dir(&app_handle)?;
-        resolve_default_download_dir(&app_handle).map(|dir| display_path(&dir))
-    })
-    .await
+    reset_download_dir_inner(app_handle).await
 }
 
 /// Opens a folder picker and records the selection as the approved directory.

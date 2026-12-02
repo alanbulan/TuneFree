@@ -9,7 +9,7 @@ import type { PlayerRuntime } from "./usePlayerRuntime";
 export const useRecommendationPlayback = (runtime: PlayerRuntime) => {
   const { refs, setPlayerNotice } = runtime;
   const {
-    playbackSessionId: playbackSessionIdRef, currentSong: currentSongRef, audioQuality: audioQualityRef,
+    playbackSessionId: playbackSessionIdRef, currentSong: currentSongRef, activeQuality: activeQualityRef,
     audio: audioRef, play30LoggedKey: play30LoggedKeyRef, completeLoggedKey: completeLoggedKeyRef,
   } = refs;
   const showPlayerNotice = useCallback(
@@ -38,10 +38,10 @@ export const useRecommendationPlayback = (runtime: PlayerRuntime) => {
       eventType,
       sessionId: playbackSessionIdRef.current || startPlaybackSession(),
       song, positionSeconds, durationSeconds,
-      quality: quality || audioQualityRef.current,
+      quality: quality ?? activeQualityRef.current,
       context: "playback",
     }).catch(() => {});
-  }, [startPlaybackSession, playbackSessionIdRef, currentSongRef, audioQualityRef]);
+  }, [startPlaybackSession, playbackSessionIdRef, currentSongRef, activeQualityRef]);
 
   const logEarlySkipIfNeeded = useCallback(() => {
     const song = currentSongRef.current;

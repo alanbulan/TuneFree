@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { ExternalLinkIcon, PlusIcon } from '../../../core/components/Icons';
 import { useLibrary } from '../../../core/contexts/LibraryContext';
 import { usePlayerActions, usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
 import { importPlaylist, getPlaylistImportErrorMessage,
@@ -6,7 +7,7 @@ import { importPlaylist, getPlaylistImportErrorMessage,
 import type { Playlist, Song } from '../../../core/types';
 import { useDesktopDialog } from '../../components/DialogHost';
 import { useToast } from '../../components/ToastHost';
-import { PlaylistActionCards, PlaylistCard, PlaylistDetail } from './PlaylistViewParts';
+import { PlaylistCard, PlaylistDetail, PlaylistImportModal } from './PlaylistViewParts';
 import MotionPanel from '../../components/MotionPanel';
 
 export default function PlaylistsView() {
@@ -17,7 +18,7 @@ export default function PlaylistsView() {
   const { confirmDialog, promptDialog } = useDesktopDialog();
   const { showToast } = useToast();
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
-  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
   const [importSource, setImportSource] = useState<string>(PLAYLIST_IMPORT_SOURCES[0].value);
   const [importInput, setImportInput] = useState('');
   const [isImportingPlaylist, setIsImportingPlaylist] = useState(false);
@@ -33,11 +34,16 @@ export default function PlaylistsView() {
       label: '撤销', onClick: () => toggleFavorite(song),
     });
   };
-  const handleCreatePlaylist = () => {
-    const name = newPlaylistName.trim();
+  const handleCreatePlaylist = async () => {
+    const input = await promptDialog({
+      title: '新建歌单',
+      message: '为新歌单起个名字，按心情或场景整理喜欢的音乐。',
+      placeholder: '歌单名称',
+      confirmLabel: '创建',
+    });
+    const name = input?.trim();
     if (!name) return;
     if (!createPlaylist(name)) return;
-    setNewPlaylistName('');
     showToast(`已创建「${name}」`, 'success');
   };
   const handleImportPlaylist = async () => {
@@ -47,6 +53,7 @@ export default function PlaylistsView() {
       const payload = await importPlaylist(importSource, importInput);
       if (!createPlaylist(payload.name, payload.songs)) return;
       setImportInput('');
+      setImportOpen(false);
       showToast(`已导入「${payload.name}」共 ${payload.songs.length} 首`, 'success');
     } catch (error) {
       showToast(getPlaylistImportErrorMessage(error), 'error');
@@ -71,24 +78,51 @@ export default function PlaylistsView() {
   };
 
   return (
-    <MotionPanel transitionKey={selectedPlaylist?.id ?? 'grid'}>
-    {selectedPlaylist ? <PlaylistDetail playlist={selectedPlaylist} currentSong={currentSong} isPlaying={isPlaying}
-      onBack={() => setSelectedPlaylistId(null)} onRename={(playlist) => void handleRenamePlaylist(playlist)}
-      onDelete={(playlist) => void handleDeletePlaylist(playlist)}
-      onPlay={(song) => void playQueue(selectedPlaylist.songs, song)} onFavorite={handleFavorite}
-      isFavorite={(song) => isFavorite(song.id, song.source)}
-      onRemove={(song) => removeFromPlaylist(selectedPlaylist.id, song.id, song.source)}
-      onReorder={(from, to) => { reorderPlaylistSongs(selectedPlaylist.id, from, to); }} /> : (
-    <section className="playlist-grid">
-      <PlaylistActionCards newName={newPlaylistName} onNewNameChange={setNewPlaylistName}
-        onCreate={handleCreatePlaylist} importSource={importSource} onImportSourceChange={setImportSource}
-        importInput={importInput} onImportInputChange={setImportInput}
-        isImporting={isImportingPlaylist} onImport={() => void handleImportPlaylist()} />
-      {playlists.map((playlist) => (
-        <PlaylistCard key={playlist.id} playlist={playlist} onOpen={() => setSelectedPlaylistId(playlist.id)} />
-      ))}
-    </section>
-    )}
+    <MotionPanel className="playlists-motion-panel" transitionKey={selectedPlaylist?.id ?? 'grid'}>
+      {selectedPlaylist ? (
+        <PlaylistDetail playlist={selectedPlaylist} currentSong={currentSong} isPlaying={isPlaying}
+          onBack={() => setSelectedPlaylistId(null)} onRename={(playlist) => void handleRenamePlaylist(playlist)}
+          onDelete={(playlist) => void handleDeletePlaylist(playlist)}
+          onPlay={(song) => void playQueue(selectedPlaylist.songs, song)} onFavorite={handleFavorite}
+          isFavorite={(song) => isFavorite(song.id, song.source)}
+          onRemove={(song) => removeFromPlaylist(selectedPlaylist.id, song.id, song.source)}
+          onReorder={(from, to) => { reorderPlaylistSongs(selectedPlaylist.id, from, to); }} />
+      ) : (
+        <section className="playlists-view">
+          <div className="page-header library-page-header">
+            <div>
+              <h1 className="page-title">我的歌单</h1>
+              <p className="page-description">
+                为不同的心情，收藏不同的声音 · <span>{playlists.length} 个歌单</span>
+              </p>
+            </div>
+            <div className="inline-actions library-header-actions">
+              <button type="button" className="primary-button" onClick={() => void handleCreatePlaylist()}>
+                <PlusIcon size={15} /> 新建歌单
+              </button>
+              <button type="button" className="soft-button" onClick={() => setImportOpen(true)}>
+                <ExternalLinkIcon size={15} /> 导入在线歌单
+              </button>
+            </div>
+          </div>
+          <div className="playlist-grid">
+            {playlists.map((playlist) => (
+              <PlaylistCard key={playlist.id} playlist={playlist} onOpen={() => setSelectedPlaylistId(playlist.id)} />
+            ))}
+          </div>
+        </section>
+      )}
+      {importOpen && (
+        <PlaylistImportModal
+          importSource={importSource}
+          onImportSourceChange={setImportSource}
+          importInput={importInput}
+          onImportInputChange={setImportInput}
+          isImporting={isImportingPlaylist}
+          onImport={() => void handleImportPlaylist()}
+          onClose={() => { if (!isImportingPlaylist) setImportOpen(false); }}
+        />
+      )}
     </MotionPanel>
   );
 }

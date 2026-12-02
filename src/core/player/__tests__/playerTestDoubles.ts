@@ -95,6 +95,8 @@ export const createRuntimeDouble = (options: {
     playMode: ref("sequence"),
     audioQuality: ref(quality),
     activeQuality: ref(quality),
+    activeRequestQuality: ref(quality),
+    mediaOrigin: ref(null),
     progressFrame: ref<number | null>(null),
     lastProgressTime: ref(0),
     play30LoggedKey: ref<string | null>(null),
