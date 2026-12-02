@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { buildReleaseDownloadUrl } from './build-updater-manifest.mjs';
 
 const stableVersion = (tag) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(BigInt);
 
@@ -18,7 +19,7 @@ export function shouldMakeLatest(tag, releases) {
   });
 }
 
-export function verifyReleaseAssets(tag, assets, manifest) {
+export function verifyReleaseAssets(tag, assets, manifest, draftRepository) {
   const version = tag.slice(1);
   const installer = `TuneFree_${version}_x64-setup.exe`;
   const macUpdater = `TuneFree_${version}_universal.app.tar.gz`;
@@ -34,8 +35,12 @@ export function verifyReleaseAssets(tag, assets, manifest) {
   })) {
     const entry = manifest.platforms?.[platform];
     const asset = assets.find((item) => item.name === name);
+    // 草稿附件的 browser_download_url 含 GitHub 临时标签，公开后才使用正式标签。
+    const downloadUrl = draftRepository
+      ? buildReleaseDownloadUrl(draftRepository, tag, name)
+      : asset.browser_download_url;
     if (!entry?.signature?.trim() || !entry.url ||
-        ![asset.url, asset.browser_download_url].includes(entry.url)) {
+        ![asset.url, downloadUrl].includes(entry.url)) {
       throw new Error(`更新平台缺失或指向错误资产：${platform}`);
     }
   }
@@ -53,7 +58,7 @@ export function completeRelease({ publish = false, allowPublished = false } = {}
   if (!manifestAsset) throw new Error('发布资产缺失或为空：latest.json');
   const manifest = JSON.parse(api([`repos/${repository}/releases/assets/${manifestAsset.id}`,
     '-H', 'Accept: application/octet-stream']));
-  verifyReleaseAssets(tag, release.assets, manifest);
+  verifyReleaseAssets(tag, release.assets, manifest, release.draft ? repository : undefined);
   const makeLatest = shouldMakeLatest(tag, releases);
   if (!release.draft) {
     console.log(`已校验 ${tag} 的 Windows / macOS 资产和更新清单；保留当前公开状态。`);

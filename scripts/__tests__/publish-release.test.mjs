@@ -63,6 +63,28 @@ describe('发布资产验证与手动公开', () => {
     ], { encoding: 'utf8', input: JSON.stringify({ draft: false, prerelease: false, make_latest: 'true' }) });
   });
 
+  it('草稿附件使用临时标签时，仅接受本仓库该版本的正式下载地址或附件 API', () => {
+    const repository = 'alanbulan/TuneFree';
+    const downloads = `https://github.com/${repository}/releases/download`;
+    const assets = draft().assets.map(asset => ({
+      ...asset, browser_download_url: `${downloads}/untagged-123/${asset.name}`,
+    }));
+    const content = manifest();
+    const entry = content.platforms['windows-x86_64'];
+    const installer = assets[0];
+    entry.url = `${downloads}/${tag}/${installer.name}`;
+    vi.mocked(execFileSync).mockReset()
+      .mockReturnValueOnce(JSON.stringify([[{ ...draft(), assets }]]))
+      .mockReturnValueOnce(JSON.stringify(content));
+    completeRelease();
+
+    for (const url of [installer.browser_download_url, entry.url.replace(repository, 'other/TuneFree'),
+      entry.url.replace(tag, 'v1.1.29'), entry.url + '.sig']) {
+      entry.url = url;
+      expect(() => verifyReleaseAssets(tag, assets, content, repository)).toThrow('windows-x86_64');
+    }
+  });
+
   it('手动补包使用发布标签，不将工作流分支当作版本', () => {
     vi.stubEnv('GITHUB_REF_NAME', 'tauri');
     vi.stubEnv('RELEASE_TAG', tag);
