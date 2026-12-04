@@ -34,7 +34,7 @@ async function toggleSidebar(sidebar: Locator, name: string) {
     };
     sample();
   }));
-  await sidebar.getByRole('button', { name, exact: true }).click();
+  await sidebar.page().getByRole('button', { name, exact: true }).click();
   expect(await overflow).toBe(false);
 }
 

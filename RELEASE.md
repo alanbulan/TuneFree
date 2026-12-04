@@ -118,6 +118,18 @@ gh workflow run release.yml --ref tauri -f tag=v1.1.31
 
 打标签前完成本地发布前验证；推送标签后，工作流通过全部检查即自动公开。
 
+## 为当前版本补发 Windows 包
+
+在 `tauri` 分支提交 Windows 修正后，通过现有工作流选择 Windows 平台。应用版本与目标标签保持一致，Actions 使用所选分支的源码构建，并在运行记录中保存提交 SHA。
+
+```sh
+gh workflow run release.yml --ref tauri -f tag=v1.1.50 -f platform=windows -f replace_windows=true
+```
+
+这条路径执行前端、Windows 原生启动和供应链检查，随后构建、签名并替换 Windows 安装包与 `.sig`。更新清单沿用原有 Mac 下载地址和签名，上传阶段核对 Mac 附件的 ID、大小与哈希。原发布标签继续用于定位版本，修订源码通过补发 Actions 的提交记录追溯。
+
+已经安装相同版本的 Windows 用户需要重新下载安装包覆盖安装。Tauri 更新器仅将更高版本视为可用更新，旧版本用户检查更新时会下载修订后的 Windows 包。
+
 发布后若发现问题，需要立刻删除该 Release 与对应标签（客户端会回落到上一个 `latest`），
 再修复并发布新的补丁版本。
 

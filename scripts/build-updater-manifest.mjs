@@ -120,6 +120,7 @@ export function buildUpdaterManifest({
   macos,
   existingManifest,
   requireExistingWindows = false,
+  requireExistingMacos = false,
 }) {
   if (!SEMVER_PATTERN.test(version ?? '')) {
     throw new Error(`无效的应用版本号：${version}`);
@@ -183,6 +184,15 @@ export function buildUpdaterManifest({
     const winEntry = platforms['windows-x86_64'];
     if (!winEntry?.signature?.trim() || !winEntry?.url) {
       throw new Error('合并 macOS 补包清单时缺少已有 Windows 平台条目');
+    }
+  }
+
+  if (requireExistingMacos) {
+    for (const platform of ['darwin-aarch64', 'darwin-x86_64']) {
+      const entry = platforms[platform];
+      if (!entry?.signature?.trim() || !entry?.url) {
+        throw new Error(`合并 Windows 补包清单时缺少已有 macOS 平台条目：${platform}`);
+      }
     }
   }
 
@@ -262,8 +272,13 @@ export function generateUpdaterManifestFromFiles({
   const pubkey = tauriConf?.plugins?.updater?.pubkey;
   if (!pubkey) throw new Error('tauri.conf.json 缺少 plugins.updater.pubkey');
 
-  const { version, tag, repository, notes = '', event } = meta;
-  const includeWindows = event === 'push';
+  const { version, tag, repository, notes = '', event, platform = 'macos' } = meta;
+  if (!['push', 'workflow_dispatch'].includes(event) ||
+      (event === 'workflow_dispatch' && !['windows', 'macos'].includes(platform))) {
+    throw new Error('发布事件或补包平台无效');
+  }
+  const includeWindows = event === 'push' || platform === 'windows';
+  const includeMacos = event === 'push' || platform === 'macos';
 
   const readAndVerify = (filename) => {
     const fileBytes = readFileSync(join(bundleDir, filename));
@@ -273,7 +288,7 @@ export function generateUpdaterManifestFromFiles({
   };
 
   const windows = includeWindows ? readAndVerify(`TuneFree_${version}_x64-setup.exe`) : undefined;
-  const macos = readAndVerify(`TuneFree_${version}_universal.app.tar.gz`);
+  const macos = includeMacos ? readAndVerify(`TuneFree_${version}_universal.app.tar.gz`) : undefined;
 
   const existingManifest = existingManifestPath
     ? JSON.parse(readFileSync(existingManifestPath, 'utf8'))
@@ -289,6 +304,7 @@ export function generateUpdaterManifestFromFiles({
     macos,
     existingManifest,
     requireExistingWindows: !includeWindows,
+    requireExistingMacos: !includeMacos,
   });
 
   writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`);

@@ -95,6 +95,30 @@
   height: 100%;
 }
 
+/* Windows 将品牌与窗口操作放在同一行，列宽随侧栏收展同步。 */
+.desktop-shell.is-windows .window-bar {
+  grid-template-columns: var(--windows-sidebar-width) minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0;
+  border-bottom: 0;
+  box-shadow: inset 0 -1px var(--line);
+}
+.desktop-shell.is-windows .window-bar-leading { padding-inline: 14px; }
+.desktop-shell.is-windows .window-bar .sidebar-topline {
+  height: 100%;
+  margin: 0;
+}
+.desktop-shell.is-windows .window-bar-search-zone { padding-inline: 32px 16px; }
+.desktop-shell.is-windows .window-bar-trailing { gap: 0; }
+.desktop-shell.is-windows .window-controls { align-self: stretch; }
+.desktop-shell.is-windows .theme-toggle-btn,
+.desktop-shell.is-windows .win-btn {
+  width: 46px;
+  height: 100%;
+  border-radius: 0;
+}
+.desktop-shell.is-windows .sidebar { padding-top: 16px; }
+
 /* ── 底栏迷你歌词 ───────────────────────────────────────────── */
 .transport-mini-lyric {
   position: relative;

@@ -55,9 +55,11 @@ interface WindowBarProps {
   commandQuery: string;
   onCommandQueryChange: (query: string) => void;
   onCommandSearch: (event: FormEvent<HTMLFormElement>) => void;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
 }
 
-export function WindowBar({ view, commandQuery, onCommandQueryChange, onCommandSearch }: WindowBarProps) {
+export function WindowBar({ view, commandQuery, onCommandQueryChange, onCommandSearch, sidebarCollapsed, onToggleSidebar }: WindowBarProps) {
   const { themeMode, setThemeMode } = useTheme();
   const native = isTauri();
   const platform = detectDesktopPlatform();
@@ -69,7 +71,9 @@ export function WindowBar({ view, commandQuery, onCommandQueryChange, onCommandS
   const nextThemeLabel = nextThemeMode === 'light' ? '浅色' : nextThemeMode === 'dark' ? '深色' : '随系统';
   return (
     <header className={`window-bar${isNativeMac ? ' is-macos' : ''}${showCustomControls ? ' has-caption-controls' : ''}`} data-tauri-drag-region>
-      <div className="window-bar-leading" data-tauri-drag-region />
+      <div className="window-bar-leading" data-tauri-drag-region>
+        {platform === 'windows' && <SidebarTopline collapsed={sidebarCollapsed} onToggle={onToggleSidebar} draggable />}
+      </div>
       <div className="window-bar-search-zone" data-tauri-drag-region>
         {view !== 'search' && (
           <form className="command-search" onSubmit={onCommandSearch}>
@@ -123,24 +127,36 @@ interface SidebarProps {
   collapsed: boolean;
   onToggle: () => void;
   onViewChange: (view: DesktopView) => void;
+  showTopline: boolean;
 }
 
-export function DesktopSidebar({ view, collapsed, onToggle, onViewChange }: SidebarProps) {
+function SidebarTopline({ collapsed, onToggle, draggable = false }: {
+  collapsed: boolean;
+  onToggle: () => void;
+  draggable?: boolean;
+}) {
+  return (
+    <div className="sidebar-topline" data-tauri-drag-region={draggable || undefined}>
+      <div className="sidebar-brand" aria-label="TuneFree Desktop" data-tauri-drag-region={draggable || undefined}>
+        <img className="brand-mark" src="/icon.svg" alt="" aria-hidden="true"
+          draggable={draggable ? false : undefined} data-tauri-drag-region={draggable || undefined} />
+        <span className="sidebar-title" data-tauri-drag-region={draggable || undefined}>TuneFree</span>
+      </div>
+      <Tooltip label={collapsed ? '展开侧边菜单' : '收起侧边菜单'}>
+        <button type="button" className="sidebar-toggle"
+          aria-label={collapsed ? '展开侧边菜单' : '收起侧边菜单'} onClick={onToggle}>
+          {collapsed ? <SidebarExpandIcon size={16} /> : <SidebarCollapseIcon size={16} />}
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
+
+export function DesktopSidebar({ view, collapsed, onToggle, onViewChange, showTopline }: SidebarProps) {
   const indicatorId = useId();
   return (
     <aside className="sidebar">
-      <div className="sidebar-topline">
-        <div className="sidebar-brand" aria-label="TuneFree Desktop">
-          <img className="brand-mark" src="/icon.svg" alt="" aria-hidden="true" />
-          <span className="sidebar-title">TuneFree</span>
-        </div>
-        <Tooltip label={collapsed ? '展开侧边菜单' : '收起侧边菜单'}>
-          <button type="button" className="sidebar-toggle"
-            aria-label={collapsed ? '展开侧边菜单' : '收起侧边菜单'} onClick={onToggle}>
-            {collapsed ? <SidebarExpandIcon size={16} /> : <SidebarCollapseIcon size={16} />}
-          </button>
-        </Tooltip>
-      </div>
+      {showTopline && <SidebarTopline collapsed={collapsed} onToggle={onToggle} />}
       <nav className="sidebar-navigation" aria-label="主导航">
         {navGroups.map((group, index) => (
           <div className="sidebar-nav-section" key={group.label || 'app'}>

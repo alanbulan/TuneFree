@@ -136,6 +136,9 @@ describe('应用壳层导航与原生事件', () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' });
     const macView = render(<Shell />, { wrapper: Providers }); await ready();
     expect(macView.container.querySelector('.window-bar.is-macos')).toBeTruthy();
+    expect(macView.container.querySelector('.sidebar .sidebar-topline')).toBeTruthy();
+    expect(macView.container.querySelector('.window-bar .sidebar-topline')).toBeNull();
+    expect(macView.container.querySelector('.desktop-shell.is-windows')).toBeNull();
     expect(screen.queryByRole('button', { name: '关闭' })).toBeNull();
     click('展开 false'); expect(screen.getByText('搜索歌手')).toBeTruthy();
     act(() => { window.dispatchEvent(new CustomEvent('tunefree:focus-search')); });
@@ -148,6 +151,17 @@ describe('应用壳层导航与原生事件', () => {
       value: { check: (font: string) => font.includes('Segoe Fluent Icons') },
     });
     const winView = render(<Shell />, { wrapper: Providers }); await ready();
+    expect(winView.container.querySelector('.desktop-shell.is-windows')).toBeTruthy();
+    expect(winView.container.querySelector('.sidebar .sidebar-topline')).toBeNull();
+    expect(winView.container.querySelectorAll('.sidebar-topline')).toHaveLength(1);
+    const brand = winView.container.querySelector('.window-bar .sidebar-brand')!;
+    expect(brand.hasAttribute('data-tauri-drag-region')).toBe(true);
+    expect(brand.querySelector('.sidebar-title')!.hasAttribute('data-tauri-drag-region')).toBe(true);
+    expect(screen.getByRole('button', { name: '收起侧边菜单' }).hasAttribute('data-tauri-drag-region')).toBe(false);
+    click('收起侧边菜单');
+    expect(winView.container.querySelector('.desktop-shell.sidebar-collapsed')).toBeTruthy();
+    click('展开侧边菜单');
+    expect(winView.container.querySelector('.desktop-shell.sidebar-collapsed')).toBeNull();
     expect(winView.container.querySelectorAll('.win-caption-glyph')).toHaveLength(3);
     vi.unstubAllGlobals();
   });

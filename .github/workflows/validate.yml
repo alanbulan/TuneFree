@@ -4,6 +4,11 @@ name: Validate
 # workflow_call 复用本文件，保证"能发布"和"CI 通过"是同一套检查。
 on:
   workflow_call:
+    inputs:
+      rust-platform:
+        description: 'Native validation platform, all by default'
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -57,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.rust-platform == 'windows' && '["windows-latest"]' || inputs.rust-platform == 'macos' && '["macos-latest"]' || '["windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:

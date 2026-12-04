@@ -26,6 +26,11 @@
   background: var(--ios-bg);
 }
 .desktop-shell.sidebar-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
+.desktop-shell.is-windows {
+  --windows-sidebar-width: 216px;
+  grid-template-columns: var(--windows-sidebar-width) minmax(0, 1fr);
+}
+.desktop-shell.is-windows.sidebar-collapsed { --windows-sidebar-width: 72px; }
 
 .window-bar {
   grid-column: 1 / -1;

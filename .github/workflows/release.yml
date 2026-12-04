@@ -7,11 +7,23 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag to supplement with macOS assets (must match this ref version)'
+        description: 'Existing release tag to supplement (must match this ref version)'
         required: true
         type: string
+      platform:
+        description: 'Platform to rebuild for the existing release'
+        required: true
+        type: choice
+        options:
+          - macos
+          - windows
+        default: macos
       replace_macos:
         description: 'Replace existing macOS assets after all build and credential checks pass'
+        type: boolean
+        default: false
+      replace_windows:
+        description: 'Replace existing Windows assets after all build and signature checks pass'
         type: boolean
         default: false
 
@@ -32,6 +44,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/validate.yml
+    with:
+      rust-platform: ${{ github.event_name == 'workflow_dispatch' && inputs.platform || 'all' }}
 
   # 在消耗构建分钟前校验版本号、准备草稿 Release，并为补包模式保存既有 latest.json。
   # tauri 与默认 flutter 分支的工作流不同，GitHub 要求创建该提交 Release 及读取草稿
@@ -59,7 +73,9 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          SUPPLEMENT_PLATFORM: ${{ inputs.platform || 'macos' }}
           REPLACE_MACOS: ${{ inputs.replace_macos || false }}
+          REPLACE_WINDOWS: ${{ inputs.replace_windows || false }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
@@ -75,10 +91,15 @@ jobs:
           const tag = process.env.RELEASE_TAG;
           const event = process.env.EVENT_NAME;
           const repository = process.env.GITHUB_REPOSITORY;
+          const platform = event === 'push' ? 'all' : process.env.SUPPLEMENT_PLATFORM;
           const replaceMacos = process.env.REPLACE_MACOS === 'true';
+          const replaceWindows = process.env.REPLACE_WINDOWS === 'true';
 
           if (!tag || tag !== `v${version}`) {
             throw new Error(`Tag ${tag} does not match app version v${version}`);
+          }
+          if (!['all', 'windows', 'macos'].includes(platform)) {
+            throw new Error(`Unsupported release platform: ${platform}`);
           }
 
           const ghApi = (args) => execFileSync('gh', ['api', ...args], { encoding: 'utf8' });
@@ -108,13 +129,16 @@ jobs:
           } else {
             if (!release) throw new Error(`Release ${tag} was not found`);
             if (release.prerelease) throw new Error('Expected a stable release');
-            if (!replaceMacos &&
-                release.assets.some((asset) => /\.(dmg|app\.tar\.gz)(\.sig)?$/.test(asset.name))) {
-              throw new Error('macOS assets already exist; refusing to overwrite them');
+            const selectedAssets = platform === 'windows'
+              ? /_x64-setup\.exe(\.sig)?$/
+              : /\.(dmg|app\.tar\.gz)(\.sig)?$/;
+            const replace = platform === 'windows' ? replaceWindows : replaceMacos;
+            if (!replace && release.assets.some((asset) => selectedAssets.test(asset.name))) {
+              throw new Error(`${platform} assets already exist; replacement must be explicitly enabled`);
             }
             const manifestAsset = release.assets.find((asset) => asset.name === 'latest.json' && asset.size > 0);
             if (!manifestAsset) {
-              throw new Error(`Release ${tag} is missing latest.json; refusing to overwrite Windows manifest`);
+              throw new Error(`Release ${tag} is missing latest.json; cannot preserve the other platform`);
             }
             const existingManifest = ghApi([
               `repos/${repository}/releases/assets/${manifestAsset.id}`,
@@ -123,14 +147,23 @@ jobs:
             writeFileSync(join(metaDir, 'existing-latest.json'), existingManifest);
           }
 
+          const preservedPattern = platform === 'windows'
+            ? /\.(dmg|app\.tar\.gz)(\.sig)?$/
+            : /_x64-setup\.exe(\.sig)?$/;
           writeFileSync(join(metaDir, 'meta.json'), `${JSON.stringify({
             event,
+            platform,
             repository,
             tag,
             version,
             releaseId: release.id,
             notes: release.body ?? '',
+            sourceSha: process.env.TARGET_SHA,
             replaceMacos,
+            replaceWindows,
+            preservedAssets: event === 'push' ? [] : release.assets
+              .filter((asset) => preservedPattern.test(asset.name))
+              .map(({ id, name, size, digest }) => ({ id, name, size, digest })),
           }, null, 2)}\n`);
           NODE
 
@@ -144,7 +177,7 @@ jobs:
 
   # 纯构建 job：无签名私钥、无 RELEASE_TOKEN、无跨任务缓存。
   build-windows-x64:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || inputs.platform == 'windows'
     needs: prepare-release
     runs-on: windows-latest
     timeout-minutes: 45
@@ -208,6 +241,7 @@ jobs:
 
   # 纯构建 job：无签名私钥、无 RELEASE_TOKEN、无跨任务缓存。
   build-macos-universal:
+    if: github.event_name == 'push' || inputs.platform != 'windows'
     needs: prepare-release
     runs-on: macos-latest
     timeout-minutes: 60
@@ -292,9 +326,12 @@ jobs:
     needs: [prepare-release, build-windows-x64, build-macos-universal]
     if: >-
       ${{ !cancelled() && needs.prepare-release.result == 'success' &&
-          needs.build-macos-universal.result == 'success' &&
-          (needs.build-windows-x64.result == 'success' ||
-           (github.event_name == 'workflow_dispatch' && needs.build-windows-x64.result == 'skipped')) }}
+          ((github.event_name == 'push' && needs.build-windows-x64.result == 'success' &&
+            needs.build-macos-universal.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' &&
+            needs.build-windows-x64.result == 'success' && needs.build-macos-universal.result == 'skipped') ||
+           (github.event_name == 'workflow_dispatch' && inputs.platform != 'windows' &&
+            needs.build-windows-x64.result == 'skipped' && needs.build-macos-universal.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -317,13 +354,14 @@ jobs:
           path: ${{ runner.temp }}/release-meta
 
       - name: Download Windows bundle
-        if: github.event_name == 'push'
+        if: needs.build-windows-x64.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-windows-x64
           path: ${{ runner.temp }}/bundles
 
       - name: Download macOS bundles
+        if: needs.build-macos-universal.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-macos-universal
@@ -348,13 +386,15 @@ jobs:
             exit 1
           fi
           version=$(node -p "JSON.parse(require('node:fs').readFileSync(process.env.RUNNER_TEMP + '/release-meta/meta.json','utf8')).version")
-          event=$(node -p "JSON.parse(require('node:fs').readFileSync(process.env.RUNNER_TEMP + '/release-meta/meta.json','utf8')).event")
+          platform=$(node -p "JSON.parse(require('node:fs').readFileSync(process.env.RUNNER_TEMP + '/release-meta/meta.json','utf8')).platform")
           tauri_bin="$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri"
 
-          if [ "$event" = "push" ]; then
+          if [ "$platform" = "all" ] || [ "$platform" = "windows" ]; then
             "$tauri_bin" signer sign --app-version "$version" "$RUNNER_TEMP/bundles/TuneFree_${version}_x64-setup.exe"
           fi
-          "$tauri_bin" signer sign --app-version "$version" "$RUNNER_TEMP/bundles/TuneFree_${version}_universal.app.tar.gz"
+          if [ "$platform" = "all" ] || [ "$platform" = "macos" ]; then
+            "$tauri_bin" signer sign --app-version "$version" "$RUNNER_TEMP/bundles/TuneFree_${version}_universal.app.tar.gz"
+          fi
 
       - name: Verify signatures and generate latest.json
         run: |
@@ -422,7 +462,7 @@ jobs:
 
           const meta = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'release-meta/meta.json'), 'utf8'));
           const bundleDir = join(process.env.RUNNER_TEMP, 'bundles');
-          const { repository, tag, version, event, replaceMacos } = meta;
+          const { repository, tag, version, event, platform, replaceMacos, replaceWindows } = meta;
 
           const releases = JSON.parse(execFileSync('gh', [
             'api', '--paginate', '--slurp', `repos/${repository}/releases?per_page=100`,
@@ -432,6 +472,18 @@ jobs:
           if (event === 'push' && !release.draft) {
             throw new Error(`Release ${tag} is already published; refusing to overwrite it.`);
           }
+          if (release.id !== meta.releaseId || release.prerelease) {
+            throw new Error('Target release changed while bundles were building');
+          }
+          const verifyPreservedAssets = (currentRelease) => {
+            for (const before of meta.preservedAssets) {
+              const after = currentRelease.assets.find((asset) => asset.name === before.name);
+              if (!after || after.id !== before.id || after.size !== before.size || after.digest !== before.digest) {
+                throw new Error(`Preserved asset changed: ${before.name}`);
+              }
+            }
+          };
+          verifyPreservedAssets(release);
 
           const upload = (files, clobber) => {
             const args = ['release', 'upload', tag, ...files.map((file) => join(bundleDir, file)), '--repo', repository];
@@ -448,6 +500,12 @@ jobs:
               `TuneFree_${version}_universal.app.tar.gz.sig`,
               'latest.json',
             ], true);
+          } else if (platform === 'windows') {
+            upload([
+              `TuneFree_${version}_x64-setup.exe`,
+              `TuneFree_${version}_x64-setup.exe.sig`,
+            ], Boolean(replaceWindows));
+            upload(['latest.json'], true);
           } else {
             upload([
               `TuneFree_${version}_universal.dmg`,
@@ -456,6 +514,10 @@ jobs:
             ], Boolean(replaceMacos));
             upload(['latest.json'], true);
           }
+          const updatedRelease = JSON.parse(execFileSync('gh', [
+            'api', `repos/${repository}/releases/${release.id}`,
+          ], { encoding: 'utf8' }));
+          verifyPreservedAssets(updatedRelease);
           NODE
 
       - name: Verify and publish release

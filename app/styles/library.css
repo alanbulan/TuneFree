@@ -485,6 +485,8 @@
 @media (max-width: 1100px) {
   .desktop-shell { grid-template-columns: 188px minmax(0, 1fr); }
   .desktop-shell.sidebar-collapsed { grid-template-columns: 64px minmax(0, 1fr); }
+  .desktop-shell.is-windows { --windows-sidebar-width: 188px; }
+  .desktop-shell.is-windows.sidebar-collapsed { --windows-sidebar-width: 64px; }
   .transport { padding: 6px 18px 14px; }
   .transport-tools { gap: 4px 5px; }
   .transport-tools .icon-button { width: 26px; height: 26px; }
@@ -518,6 +520,7 @@
   .sidebar-topline { padding-left: 0; justify-content: center; }
   .desktop-shell,
   .desktop-shell.sidebar-collapsed { grid-template-columns: 64px minmax(0, 1fr); }
+  .desktop-shell.is-windows { --windows-sidebar-width: 64px; }
   .bloub-companion { display: none; }
   .window-bar { grid-template-columns: 64px minmax(0, 1fr) auto; }
   .window-bar.is-macos { grid-template-columns: 80px minmax(0, 1fr) auto; }

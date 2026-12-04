@@ -16,6 +16,7 @@ import ClosePrompt from './ClosePrompt';
 import { FOCUS_SEARCH_EVENT } from './DesktopShortcuts';
 import { DesktopSidebar, WindowBar } from './DesktopShellChrome';
 import MotionPanel from './MotionPanel';
+import { detectDesktopPlatform } from '../utils/platform';
 
 // P3-16: Lazy-load non-first-screen views for code splitting
 const LoadingSpinner = () => (
@@ -59,6 +60,7 @@ function useViewScrollMemory(view: DesktopView) {
 }
 
 export default function DesktopShell({ view, onViewChange }: DesktopShellProps) {
+  const isWindows = detectDesktopPlatform() === 'windows';
   const { closeBehavior, setCloseBehavior } = useDesktopPreferences();
   const { playerNotice } = usePlayerNotice();
   const { playNext } = usePlayerActions();
@@ -221,11 +223,12 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
   };
 
   return (
-    <div className={`desktop-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+    <div className={`desktop-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}${isWindows ? ' is-windows' : ''}`}>
       <WindowBar view={view} commandQuery={commandQuery}
-        onCommandQueryChange={setCommandQuery} onCommandSearch={handleCommandSearch} />
+        onCommandQueryChange={setCommandQuery} onCommandSearch={handleCommandSearch}
+        sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
       <DesktopSidebar view={view} collapsed={sidebarCollapsed}
-        onToggle={toggleSidebar} onViewChange={onViewChange} />
+        onToggle={toggleSidebar} onViewChange={onViewChange} showTopline={!isWindows} />
 
       <main className="workspace">
         <div className="view-scroll" ref={containerRef} onScroll={handleScroll}>

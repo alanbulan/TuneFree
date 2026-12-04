@@ -215,6 +215,33 @@ describe('latest.json 更新清单生成与合并', () => {
     })).toThrow(/缺少已有 Windows 平台条目/);
   });
 
+  it('Windows 补包保留所有 macOS 条目，并拒绝缺失的 Mac 更新信息', () => {
+    const existingManifest = buildUpdaterManifest({
+      version: '1.1.50',
+      windows: { filename: 'TuneFree_1.1.50_x64-setup.exe', signature: 'old-win-sig' },
+      macos: { filename: 'TuneFree_1.1.50_universal.app.tar.gz', signature: 'mac-sig' },
+    });
+    const merge = (platforms) => buildUpdaterManifest({
+      version: '1.1.50',
+      windows: { filename: 'TuneFree_1.1.50_x64-setup.exe', signature: 'new-win-sig' },
+      existingManifest: { ...existingManifest, platforms },
+      requireExistingMacos: true,
+    });
+    const merged = merge(existingManifest.platforms);
+    expect(merged.platforms['windows-x86_64'].signature).toBe('new-win-sig');
+    expect(merged.platforms['windows-x86_64-nsis'].signature).toBe('new-win-sig');
+    for (const [platform, entry] of Object.entries(existingManifest.platforms)) {
+      if (platform.startsWith('darwin-')) expect(merged.platforms[platform]).toEqual(entry);
+    }
+    for (const platform of ['darwin-aarch64', 'darwin-x86_64']) {
+      const missing = { ...existingManifest.platforms };
+      delete missing[platform];
+      expect(() => merge(missing)).toThrow(platform);
+      const incomplete = { ...existingManifest.platforms, [platform]: { signature: '', url: 'https://example.com' } };
+      expect(() => merge(incomplete)).toThrow(platform);
+    }
+  });
+
   it('端到端文件模式支持 push 全量生成与 workflow_dispatch 补包合并', () => {
     const dir = createTempDir();
     const { pubkeyText, signPayload } = createTestMinisignKeypair();
@@ -284,6 +311,32 @@ describe('latest.json 更新清单生成与合并', () => {
     });
     expect(merged.platforms['windows-x86_64']).toEqual(fullManifest.platforms['windows-x86_64']);
     expect(merged.platforms['darwin-aarch64'].signature).not.toBe(fullManifest.platforms['darwin-aarch64'].signature);
+
+    // Windows 修订只提供 Windows 文件，Mac 下载地址与签名从既有清单沿用。
+    const windowsOnlyDir = join(dir, 'windows-only');
+    const winBytesV2 = Buffer.from('windows-installer-bytes-v2');
+    writeIsolatedTauriCliLockfile(join(REPO_ROOT, 'package-lock.json'), windowsOnlyDir);
+    writeFileSync(join(windowsOnlyDir, 'TuneFree_1.1.50_x64-setup.exe'), winBytesV2);
+    writeFileSync(join(windowsOnlyDir, 'TuneFree_1.1.50_x64-setup.exe.sig'),
+      signPayload(winBytesV2, { filename: 'TuneFree_1.1.50_x64-setup.exe', version: '1.1.50' }));
+    writeFileSync(dispatchMetaPath, JSON.stringify({
+      event: 'workflow_dispatch', platform: 'windows', repository: 'alanbulan/TuneFree',
+      tag: 'v1.1.50', version: '1.1.50', notes: '',
+    }));
+    const generateWindows = () => generateUpdaterManifestFromFiles({
+      bundleDir: windowsOnlyDir, metaPath: dispatchMetaPath, tauriConfPath,
+      outPath: join(windowsOnlyDir, 'latest.json'), existingManifestPath: existingPath,
+    });
+    const windowsMerged = generateWindows();
+    expect(windowsMerged.platforms['windows-x86_64'].signature).not.toBe(fullManifest.platforms['windows-x86_64'].signature);
+    expect(windowsMerged.notes).toBe(fullManifest.notes);
+    for (const [platform, entry] of Object.entries(fullManifest.platforms)) {
+      if (platform.startsWith('darwin-')) expect(windowsMerged.platforms[platform]).toEqual(entry);
+    }
+    writeFileSync(join(windowsOnlyDir, 'TuneFree_1.1.50_x64-setup.exe'), Buffer.from('tampered'));
+    expect(generateWindows).toThrow('文件签名校验失败');
+    writeFileSync(dispatchMetaPath, JSON.stringify({ event: 'workflow_dispatch', platform: 'unsupported' }));
+    expect(generateWindows).toThrow('发布事件或补包平台无效');
   });
 
   it('从真实 package-lock.json 切片隔离的 @tauri-apps/cli 锁文件且保留 integrity', () => {
