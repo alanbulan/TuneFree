@@ -45,7 +45,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/validate.yml
     with:
-      rust-platform: ${{ github.event_name == 'workflow_dispatch' && inputs.platform || 'all' }}
+      rust-platform: ${{ github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' && 'windows' || 'all' }}
 
   # 在消耗构建分钟前校验版本号、准备草稿 Release，并为补包模式保存既有 latest.json。
   # tauri 与默认 flutter 分支的工作流不同，GitHub 要求创建该提交 Release 及读取草稿
@@ -420,6 +420,9 @@ jobs:
   # 上传与公开 job：不接触签名私钥，不执行项目依赖代码，单一串行点写入 GitHub Release。
   upload-and-publish:
     needs: [prepare-release, sign-and-manifest]
+    if: >-
+      ${{ !cancelled() && needs.prepare-release.result == 'success' &&
+          needs.sign-and-manifest.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
