@@ -28,12 +28,6 @@ export type LyricTrackBundle = {
   karaoke?: string;
   source?: string;
 };
-export type NormalizedLyrics = {
-  lines: ParsedLyric[];
-  raw: LyricTrackBundle;
-  source?: string;
-  offsetSeconds: number;
-};
 export type LyricTimingMode = 'line' | 'karaoke';
 
 export interface RawLyricLine {

@@ -1,4 +1,5 @@
 import {
+  findCurrentSongIndex,
   getNextQueueIndex,
   getPrevQueueIndex,
   getShuffleStepIndex,
@@ -41,13 +42,18 @@ export const resolveNextPlayableIndex = (
   failedKeys: ReadonlySet<string>,
 ): number => {
   const queue = refs.queue.current;
-  let cursor = currentSong;
-  for (let attempt = 0; attempt < queue.length; attempt += 1) {
-    const index = resolveQueueStepIndex(refs, cursor, 1);
-    const candidate = queue[index];
-    if (!candidate) return -1;
-    if (!failedKeys.has(getSongKey(candidate))) return index;
-    cursor = candidate;
+  const order = refs.playMode.current === "shuffle"
+    ? syncShuffleOrder(refs.shuffleOrder.current, queue) : null;
+  if (order) refs.shuffleOrder.current = order;
+  const total = order?.keys.length ?? queue.length;
+  const cursor = order ? order.keys.indexOf(getSongKey(currentSong))
+    : findCurrentSongIndex(queue, currentSong);
+  for (let step = 1; step <= total; step += 1) {
+    const index = (cursor + step) % total;
+    const key = order ? order.keys[index]! : getSongKey(queue[index]!);
+    if (!failedKeys.has(key)) {
+      return order ? queue.findIndex((song) => getSongKey(song) === key) : index;
+    }
   }
   return -1;
 };

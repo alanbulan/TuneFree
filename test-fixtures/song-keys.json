@@ -1,0 +1,9 @@
+[
+  { "source": "qq", "id": "123", "key": "qq:123" },
+  { "source": "qq", "id": 123, "key": "qq:123" },
+  { "source": "qq", "id": "a:b", "key": "qq:a%3Ab" },
+  { "source": "qq:a", "id": "b", "key": "qq%3Aa:b" },
+  { "source": "qq", "id": "a%3Ab", "key": "qq:a%253Ab" },
+  { "source": "%:源", "id": "歌:%雪", "key": "%25%3A源:歌%3A%25雪" },
+  { "source": "", "id": "", "key": ":" }
+]

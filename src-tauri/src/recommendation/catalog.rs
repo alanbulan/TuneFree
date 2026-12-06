@@ -5,6 +5,10 @@ use serde_json::Value;
 
 use super::model::RecSong;
 
+#[cfg(test)]
+#[path = "__tests__/song_keys.rs"]
+mod song_keys;
+
 /// 每次 `IN (...)` 批量查询的参数上限，避免超过 SQLite 绑定变量限制。
 pub const TRACK_LOOKUP_CHUNK_SIZE: usize = 500;
 
@@ -32,7 +36,12 @@ pub fn id_to_string(id: &Value) -> String {
 }
 
 pub fn track_key(song: &RecSong) -> String {
-    format!("{}:{}", song.source, id_to_string(&song.id))
+    track_key_parts(&song.source, &id_to_string(&song.id))
+}
+
+pub fn track_key_parts(source: &str, id: &str) -> String {
+    let escape = |part: &str| part.replace('%', "%25").replace(':', "%3A");
+    format!("{}:{}", escape(source), escape(id))
 }
 
 pub fn song_identity(song: &RecSong) -> String {

@@ -1,4 +1,4 @@
-import { parseLyricDocument, parseTrackLines } from './documentParser';
+import { parseLyricDocument } from './documentParser';
 import { buildPlainRows, buildRowsFromPrimaryAndTracks, inferLegacyAutoTrackType } from './trackMatcher';
 import {
   DEFAULT_LYRIC_OFFSET_SECONDS, EXTENDED_TRACK_MATCH_TOLERANCE_SECONDS,
@@ -7,27 +7,8 @@ import {
 } from './types';
 import type {
   ExtensionTrack, LyricTimingMode, LyricTrackBundle, LyricTrackType,
-  NormalizedLyrics, ParsedLyric, RawLyricLine,
+  ParsedLyric, RawLyricLine,
 } from './types';
-
-export const normalizeLyrics = (bundle: LyricTrackBundle): NormalizedLyrics => {
-  const primaryLines = parseTrackLines(bundle.main, 'main');
-  const tracks: ExtensionTrack[] = [];
-  const addTrack = (type: Exclude<LyricTrackType, 'main'>, raw?: string) => {
-    const lines = parseTrackLines(raw, type);
-    if (lines.length === 0) return;
-    tracks.push({ type, lines, toleranceSeconds: type === 'karaoke'
-      ? KARAOKE_TRACK_MATCH_TOLERANCE_SECONDS : EXTENDED_TRACK_MATCH_TOLERANCE_SECONDS });
-  };
-  addTrack('translation', bundle.translation);
-  addTrack('romanization', bundle.romanization);
-  addTrack('pronunciation', bundle.pronunciation);
-  addTrack('karaoke', bundle.karaoke);
-  return { lines: buildRowsFromPrimaryAndTracks(primaryLines, tracks),
-    raw: bundle, source: bundle.source, offsetSeconds: 0 };
-};
-
-export const toLegacyParsedLyrics = (lyrics: NormalizedLyrics): ParsedLyric[] => lyrics.lines;
 
 export const mergeLyricTracks = (bundle: LyricTrackBundle): string => {
   const entries: Array<[LyricTrackType, string | undefined]> = [
@@ -42,9 +23,6 @@ export const mergeLyricTracks = (bundle: LyricTrackBundle): string => {
   if (nonEmpty.length === 1 && firstEntry[0] === 'main') return firstEntry[1];
   return nonEmpty.map(([type, value]) => `[tunefree:${type}]\n${value}`).join('\n\n');
 };
-export const mergeTranslatedLyrics = (main: string, trans: string): string =>
-  mergeLyricTracks({ main, translation: trans });
-
 export const parseLyrics = (lrc?: string): ParsedLyric[] => {
   const document = parseLyricDocument(lrc);
   if (document.blocks.length === 0) return buildPlainRows(document.plainLines);

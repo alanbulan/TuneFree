@@ -94,7 +94,7 @@ export interface PlayerControlPayload {
 
 /** 歌曲变更时发送一次（含完整歌词文本），event `lyric-song`。 */
 export interface LyricSongPayload {
-  /** `${source}:${id}`，接收端据此判重并丢弃过期 tick。 */
+  /** getSongKey 生成的歌曲身份，接收端据此判重并丢弃过期 tick。 */
   trackKey: string;
   id: string | number;
   title: string;

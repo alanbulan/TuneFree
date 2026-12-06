@@ -21,7 +21,7 @@ export const computeVirtualWindow = (
   const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
   const safeViewport = Number.isFinite(viewportSize) && viewportSize > 0 ? viewportSize : 0;
   return {
-    start: Math.max(0, Math.floor(safeOffset / stride) - overscan),
+    start: Math.min(itemCount, Math.max(0, Math.floor(safeOffset / stride) - overscan)),
     end: Math.min(itemCount, Math.ceil((safeOffset + safeViewport) / stride) + overscan),
   };
 };

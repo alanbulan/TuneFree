@@ -3,7 +3,6 @@ import {
   parseLyrics,
   mergeLyricTracks,
   findActiveLyricIndex,
-  normalizeLyrics,
   hasTranslatedLyrics,
   hasExtendedLyrics,
   type LyricTrackBundle,
@@ -480,34 +479,32 @@ describe('findActiveLyricIndex', () => {
   });
 });
 
-describe('normalizeLyrics', () => {
+describe('lyric bundle parsing', () => {
   it('should normalize a bundle with main and translation tracks', () => {
     const bundle: LyricTrackBundle = {
       main: '[00:01.00]Hello\n[00:02.00]World',
       translation: '[00:01.00]你好\n[00:02.00]世界',
       source: 'netease',
     };
-    const result = normalizeLyrics(bundle);
-    expect(result.lines).toHaveLength(2);
-    expect(result.lines[0].text).toBe('Hello');
-    expect(result.lines[0].translation).toBe('你好');
-    expect(result.source).toBe('netease');
-    expect(result.raw).toEqual(bundle);
+    const result = parseLyrics(mergeLyricTracks(bundle));
+    expect(result).toHaveLength(2);
+    expect(result[0].text).toBe('Hello');
+    expect(result[0].translation).toBe('你好');
   });
 
   it('should handle bundle with only main track', () => {
     const bundle: LyricTrackBundle = {
       main: '[00:01.00]Only main',
     };
-    const result = normalizeLyrics(bundle);
-    expect(result.lines).toHaveLength(1);
-    expect(result.lines[0].text).toBe('Only main');
-    expect(result.lines[0].translation).toBeUndefined();
+    const result = parseLyrics(mergeLyricTracks(bundle));
+    expect(result).toHaveLength(1);
+    expect(result[0].text).toBe('Only main');
+    expect(result[0].translation).toBeUndefined();
   });
 
   it('should handle empty bundle', () => {
-    const result = normalizeLyrics({});
-    expect(result.lines).toHaveLength(0);
+    const result = parseLyrics(mergeLyricTracks({}));
+    expect(result).toHaveLength(0);
   });
 });
 

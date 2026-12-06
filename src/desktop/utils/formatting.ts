@@ -15,10 +15,6 @@ export const getLyricExtensionLines = (row: ParsedLyric): string[] => [
   ...(row.extra || []).map((item) => item.text),
 ].filter((line): line is string => !!line?.trim() && line.trim() !== '//');
 
-export type OffsetStyle = CSSProperties & {
-  '--lyric-offset'?: number;
-};
-
 export type CoverPanelStyle = CSSProperties & {
   '--full-cover-bg'?: string;
   '--full-ambient-1-rgb'?: string;

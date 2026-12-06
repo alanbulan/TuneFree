@@ -11,6 +11,7 @@ import { findActiveLyricIndex, parseLyrics } from '../../../core/utils/lyrics';
 import MotionPanel from '../MotionPanel';
 import FullPlayerLyricLine from './FullPlayerLyricLine';
 import { useLyricClock } from '../../../core/hooks/useLyricClock';
+import { getSongKey } from '../../../core/types';
 
 interface FullPlayerLyricsProps {
   isOpen: boolean;
@@ -38,7 +39,7 @@ export default function FullPlayerLyrics({ isOpen }: FullPlayerLyricsProps) {
   const lyricClock = currentTime + lyricOffsetSeconds;
   const hasSong = !!currentSong;
   const lyricsLoading = isLoading && hasSong && !rawLyrics;
-  const songKey = currentSong ? `${currentSong.source}:${currentSong.id}` : 'none';
+  const songKey = currentSong ? getSongKey(currentSong) : 'none';
 
   // 行和逐字节点保持挂载，尺寸不随高亮变化；仅换行、换歌或尺寸变化时滚动。
   useLayoutEffect(() => {

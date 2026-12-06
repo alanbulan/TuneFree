@@ -1,3 +1,5 @@
+import { getDomain } from 'tldts';
+
 /**
  * 每个音源脚本独立的 Cookie 会话保持。
  *
@@ -14,7 +16,7 @@ interface StoredCookie {
   value: string;
   /** 小写域名（不含前导点）。 */
   domain: string;
-  /** 未声明 Domain 时只能精确匹配该主机。 */
+  /** 只能精确匹配该主机。 */
   hostOnly: boolean;
   path: string;
   secure: boolean;
@@ -84,6 +86,11 @@ export class CookieJar {
       const domain = domainAttribute ? domainAttribute.replace(/^\./, '').toLowerCase() : host;
       // 只接受能覆盖请求主机的 Domain，避免第三方响应给你塞别人的 cookie。
       if (domainAttribute && domain !== host && !host.endsWith(`.${domain}`)) continue;
+      let hostOnly = !domainAttribute;
+      if (domainAttribute && !getDomain(domain, { allowPrivateDomains: true, extractHostname: false })) {
+        if (domain !== host) continue;
+        hostOnly = true;
+      }
       const declaredPath = attributes.get('path');
       const defaultPath = url.pathname.slice(0, url.pathname.lastIndexOf('/')) || '/';
       const path = declaredPath?.startsWith('/') ? declaredPath : defaultPath;
@@ -94,7 +101,7 @@ export class CookieJar {
         name,
         value,
         domain,
-        hostOnly: !domainAttribute,
+        hostOnly,
         path,
         secure: attributes.has('secure'),
         expiresAt,

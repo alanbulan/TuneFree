@@ -11,6 +11,8 @@ mod api_key_origin;
 mod llm_timeout;
 #[path = "migration_refresh.rs"]
 mod refresh_state;
+#[path = "migration_track_keys.rs"]
+mod track_keys;
 
 #[cfg(test)]
 #[path = "__tests__/migrations.rs"]
@@ -70,6 +72,7 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     llm_timeout::run_llm_timeout_migration_v5(conn)?;
     refresh_state::run_refresh_state_migration_v6(conn)?;
     api_key_origin::run_api_key_origin_migration_v7(conn)?;
+    track_keys::run_track_key_migration_v8(conn)?;
 
     Ok(())
 }

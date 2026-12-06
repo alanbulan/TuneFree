@@ -162,7 +162,7 @@ function buildRecommendationMemberships(
   ) => {
     const trackKey = getSongKey(song);
     const change = { containerType, containerId, trackKey };
-    memberships.set(`${containerType}:${containerId}:${trackKey}`, {
+    memberships.set(JSON.stringify([containerType, containerId, trackKey]), {
       change,
       song,
       songSignature: recommendationSongSignature(song),

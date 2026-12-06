@@ -1,5 +1,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fc from 'fast-check';
+import { propertyConfig } from '../../../core/__tests__/propertyConfig';
 import type { Song, Playlist } from '../../../core/types';
 
 const mocks = vi.hoisted(() => ({
@@ -30,6 +32,57 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 const changed = () => act(() => { window.dispatchEvent(new Event('tunefree:recommendation-changed')); });
 
 describe('推荐曲库同步', () => {
+  it('分隔符碰撞的歌曲独立增删并完整上送元数据', async () => {
+    mocks.library = { favorites: [], playlists: [] };
+    const view = render(<RecommendationSyncBridge />);
+    await act(async () => {});
+    const left = { ...song, source: 'qq', id: 'a:b' };
+    const right = { ...song, source: 'qq:a', id: 'b' };
+    mocks.library = { favorites: [left, right], playlists: [] };
+    view.rerender(<RecommendationSyncBridge />);
+    await act(async () => {});
+    expect(mocks.sync.mock.lastCall?.[0].delta.upsertSongs).toEqual([left, right]);
+    expect(mocks.sync.mock.lastCall?.[0].delta.addedMemberships).toEqual([
+      { containerType: 'favorite', containerId: 'favorites', trackKey: 'qq:a%3Ab' },
+      { containerType: 'favorite', containerId: 'favorites', trackKey: 'qq%3Aa:b' },
+    ]);
+    mocks.library = { favorites: [left], playlists: [] };
+    view.rerender(<RecommendationSyncBridge />);
+    await act(async () => {});
+    expect(mocks.sync.mock.lastCall?.[0].delta.removedMemberships).toEqual([
+      { containerType: 'favorite', containerId: 'favorites', trackKey: 'qq%3Aa:b' },
+    ]);
+  });
+
+  it('含分隔符的歌曲 ID 在全量同步与增量删除时使用同一个原生数据库键', async () => {
+    await fc.assert(fc.asyncProperty(fc.string({ maxLength: 30 }), fc.constantFrom(':', '%'),
+      async (id, separator) => {
+        mocks.sync.mockClear();
+        const value = { ...song, id: `${id}${separator}end` };
+        mocks.library = { favorites: [value], playlists: [] };
+        const view = render(<RecommendationSyncBridge />);
+        try {
+          await act(async () => {});
+          expect(mocks.sync).toHaveBeenCalledOnce();
+          const stored = mocks.sync.mock.calls[0][0].favorites[0];
+          const nativeKey = [stored.source, stored.id].map(part => String(part)
+            .split('').map(char => char === ':' ? '%3A' : char === '%' ? '%25' : char).join('')).join(':');
+          mocks.library = { favorites: [], playlists: [] };
+          view.rerender(<RecommendationSyncBridge />);
+          await act(async () => {});
+          expect(mocks.sync.mock.lastCall?.[0].delta.removedMemberships).toEqual([
+            { containerType: 'favorite', containerId: 'favorites', trackKey: nativeKey },
+          ]);
+          mocks.library = { favorites: [value], playlists: [] };
+          view.rerender(<RecommendationSyncBridge />);
+          await act(async () => {});
+          expect(mocks.sync.mock.lastCall?.[0].delta.addedMemberships).toEqual([
+            { containerType: 'favorite', containerId: 'favorites', trackKey: nativeKey },
+          ]);
+        } finally { view.unmount(); }
+      }), propertyConfig);
+  });
+
   it('订阅失败仍读取配置，同步失败后用全量重建基线', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     mocks.listen.mockRejectedValueOnce(new Error('事件不可用'));

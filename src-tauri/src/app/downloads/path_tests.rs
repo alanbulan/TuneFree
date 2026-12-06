@@ -109,6 +109,48 @@ fn sanitize_filename_handles_reserved_names_before_first_dot() {
 }
 
 #[test]
+fn accepted_download_names_are_idempotent() {
+    for prefix in ["CON", "_CON", "NUL.x", "COM1", "LPT9", "song", "音", "a?b"] {
+        for padding in ["", " ", ".", "_", "音"] {
+            for length in [0, 1, 155, 156, 159, 160, 161, 300] {
+                for ext in AUDIO_FILE_EXTENSIONS {
+                    let input = format!("{prefix}{}tail.{ext}", padding.repeat(length));
+                    let first = sanitize_filename(&input, None, AUDIO_FILE_EXTENSIONS).unwrap();
+                    let second = sanitize_filename(&first, None, AUDIO_FILE_EXTENSIONS).unwrap();
+                    assert_eq!(first, second, "input: {input:?}");
+                    assert!(!first.contains('/') && !first.contains('\\'));
+                    assert!(split_filename(&first).0.chars().count() <= MAX_FILENAME_STEM_CHARS);
+                }
+            }
+        }
+    }
+    for name in ["CON.mp3", "_CON.mp3", "nul.tar.mp3", "LPT9.flac"] {
+        let first = sanitize_filename(name, None, AUDIO_FILE_EXTENSIONS).unwrap();
+        assert_eq!(
+            sanitize_filename(&first, None, AUDIO_FILE_EXTENSIONS).unwrap(),
+            first
+        );
+    }
+}
+
+#[test]
+fn reserved_download_names_can_be_reserved_and_looked_up_repeatedly() {
+    let dir = temp_test_dir("reserved-round-trip");
+    for original in ["CON.mp3", "NUL.flac", "COM1.wav", "LPT9.m4a"] {
+        for _ in 0..2 {
+            let (path, name) =
+                unique_download_path(&dir, original, None, AUDIO_FILE_EXTENSIONS).unwrap();
+            std::fs::write(&path, b"audio").unwrap();
+            let resolved =
+                verified_existing_download_path(&dir, &name, AUDIO_FILE_EXTENSIONS).unwrap();
+            assert_eq!(resolved, path.canonicalize().unwrap());
+            assert_eq!(std::fs::read(resolved).unwrap(), b"audio");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn unique_download_path_never_overwrites_an_existing_file() {
     let dir = temp_test_dir("unique-path");
     std::fs::write(dir.join("track.mp3"), b"first").unwrap();

@@ -7,7 +7,9 @@ import type {
 
 const normalizeComparableLyricText = (value: string): string => value
   .normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '').trim();
-type KaraokeWordSpan = { wordIndex: number; textStart: number; textEnd: number; start: number };
+type KaraokeWordSpan = {
+  wordIndex: number; wordEndIndex: number; textStart: number; textEnd: number; start: number;
+};
 const getBoundedEditDistance = (left: string, right: string, maxDistance: number): number => {
   const leftChars = Array.from(left);
   const rightChars = Array.from(right);
@@ -74,19 +76,18 @@ const attachExactKaraokeText = (
   row: ParsedLyric,
   karaokeText: string,
   karaokeWords: ParsedLyricWord[],
-  spans: KaraokeWordSpan[],
+  spanByStart: ReadonlyMap<number, KaraokeWordSpan>,
+  spanByEnd: ReadonlyMap<number, KaraokeWordSpan>,
   textCursor: number,
 ): number | null => {
   const rowText = normalizeComparableLyricText(row.text);
-  const spanByStart = new Map(spans.map((span) => [span.textStart, span]));
-  const spanByEnd = new Map(spans.map((span) => [span.textEnd, span]));
   let matchStart = karaokeText.indexOf(rowText, textCursor);
   while (matchStart >= 0) {
     const matchEnd = matchStart + rowText.length;
     const firstSpan = spanByStart.get(matchStart);
     const lastSpan = spanByEnd.get(matchEnd);
     if (firstSpan && lastSpan && lastSpan.wordIndex >= firstSpan.wordIndex) {
-      const words = karaokeWords.slice(firstSpan.wordIndex, lastSpan.wordIndex + 1);
+      const words = karaokeWords.slice(firstSpan.wordIndex, lastSpan.wordEndIndex + 1);
       const firstWord = words[0];
       if (firstWord && Number.isFinite(firstWord.start) &&
           Math.abs(firstWord.start - row.time) <= KARAOKE_TEXT_MATCH_TOLERANCE_SECONDS) {
@@ -140,24 +141,34 @@ const attachKaraokeTrack = (rows: ParsedLyric[], karaokeLines: RawLyricLine[]): 
   const spans: KaraokeWordSpan[] = [];
   let karaokeText = '';
   for (const group of groupTimedLines(karaokeLines)) {
+    const groupStart = karaokeWords.length;
+    let previousSpan: KaraokeWordSpan | undefined;
     for (const word of group.words || []) {
       const wordIndex = karaokeWords.push(word) - 1;
       const normalizedText = normalizeComparableLyricText(word.text);
-      if (!normalizedText) continue;
+      if (!normalizedText) {
+        if (previousSpan) previousSpan.wordEndIndex = wordIndex;
+        continue;
+      }
       const textStart = karaokeText.length;
       karaokeText += normalizedText;
-      spans.push({ wordIndex, textStart, textEnd: karaokeText.length, start: word.start });
+      const firstWordIndex = previousSpan ? wordIndex : groupStart;
+      previousSpan = { wordIndex: firstWordIndex, wordEndIndex: wordIndex, textStart,
+        textEnd: karaokeText.length, start: karaokeWords[firstWordIndex]!.start };
+      spans.push(previousSpan);
     }
   }
   if (!karaokeText || spans.length === 0) return;
+  const spanByStart = new Map(spans.map((span) => [span.textStart, span]));
+  const spanByEnd = new Map(spans.map((span) => [span.textEnd, span]));
   let textCursor = 0;
   for (const row of rows) {
     if (!normalizeComparableLyricText(row.text)) continue;
-    const exactEnd = attachExactKaraokeText(row, karaokeText, karaokeWords, spans, textCursor);
+    const exactEnd = attachExactKaraokeText(row, karaokeText, karaokeWords, spanByStart, spanByEnd, textCursor);
     if (exactEnd !== null) { textCursor = exactEnd; continue; }
     const best = findFuzzyKaraokeMatch(row, karaokeText, spans, textCursor);
     if (!best) continue;
-    const words = karaokeWords.slice(best.firstSpan.wordIndex, best.lastSpan.wordIndex + 1);
+    const words = karaokeWords.slice(best.firstSpan.wordIndex, best.lastSpan.wordEndIndex + 1);
     setRowTrack(row, 'karaoke', [], words);
     textCursor = best.lastSpan.textEnd;
   }
@@ -176,6 +187,7 @@ const attachExtensionTrack = (
     setRowTrack(row, track.type, exactGroup.values, exactGroup.words);
     usedKeys.add(exactGroup.key);
   }
+  if (usedKeys.size === groups.length) return;
   for (const { row, group: primaryGroup } of entries) {
     let bestGroup: TimedLineGroup | null = null;
     let bestScore = Number.POSITIVE_INFINITY;

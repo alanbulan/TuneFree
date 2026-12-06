@@ -6,8 +6,8 @@ import { PlayMode, Song, getSongKey, isSameSong } from "../types";
  * reused until the queue membership actually changes.
  */
 export interface ShuffleOrder {
-  /** 队列成员签名，用于快速判断顺序表是否仍然有效。 */
-  signature: string;
+  /** 按队列顺序保存 source、规范化 id，不持有可变歌曲对象。 */
+  identities: string[];
   /** 打乱后的歌曲键序列。 */
   keys: string[];
 }
@@ -19,9 +19,6 @@ export const findCurrentSongIndex = (
   if (!currentSong) return -1;
   return queue.findIndex((song) => isSameSong(song, currentSong));
 };
-
-export const getQueueSignature = (queue: Song[]): string =>
-  queue.map(getSongKey).join("|");
 
 const shuffleKeys = (keys: string[]): string[] => {
   const result = [...keys];
@@ -43,15 +40,16 @@ export const syncShuffleOrder = (
   order: ShuffleOrder | null,
   queue: Song[],
 ): ShuffleOrder => {
-  const signature = getQueueSignature(queue);
-  if (order && order.signature === signature) return order;
+  if (order && order.identities.length === queue.length * 2 && queue.every((song, index) =>
+    order.identities[index * 2] === song.source && order.identities[index * 2 + 1] === String(song.id))) return order;
+  const identities = queue.flatMap(song => [song.source, String(song.id)]);
   const queueKeys = Array.from(new Set(queue.map(getSongKey)));
   const present = new Set(queueKeys);
   const retained = order ? order.keys.filter((key) => present.has(key)) : [];
-  if (retained.length === 0) return { signature, keys: shuffleKeys(queueKeys) };
+  if (retained.length === 0) return { identities, keys: shuffleKeys(queueKeys) };
   const retainedKeys = new Set(retained);
   const added = shuffleKeys(queueKeys.filter((key) => !retainedKeys.has(key)));
-  return { signature, keys: [...retained, ...added] };
+  return { identities, keys: [...retained, ...added] };
 };
 
 /** Resolve the queue index `step` positions away from the current song inside the shuffle order. */
@@ -95,7 +93,8 @@ export const getPrevQueueIndex = (
   if (playMode === "shuffle") {
     return getShuffleStepIndex(syncShuffleOrder(shuffleOrder, queue), queue, currentSong, -1);
   }
-  return (findCurrentSongIndex(queue, currentSong) - 1 + queue.length) % queue.length;
+  const currentIndex = findCurrentSongIndex(queue, currentSong);
+  return (Math.max(0, currentIndex) - 1 + queue.length) % queue.length;
 };
 
 export const getNextRecommendationCandidateIndex = (

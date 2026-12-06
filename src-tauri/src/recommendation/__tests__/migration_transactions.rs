@@ -1,11 +1,13 @@
 use super::api_key_origin::{run_api_key_origin_migration_v7, API_KEY_ORIGIN_MIGRATION_VERSION};
 use super::llm_timeout::{run_llm_timeout_migration_v5, LLM_TIMEOUT_MIGRATION_VERSION};
 use super::refresh_state::{run_refresh_state_migration_v6, REFRESH_STATE_MIGRATION_VERSION};
+use super::track_keys::{run_track_key_migration_v8, TRACK_KEY_MIGRATION_VERSION};
 use super::*;
 
 type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 
-const MIGRATIONS: [Migration; 6] = [
+const MIGRATIONS: [Migration; 7] = [
+    (TRACK_KEY_MIGRATION_VERSION, run_track_key_migration_v8),
     (
         DERIVED_DATA_MIGRATION_VERSION,
         run_derived_data_migration_v2,
@@ -141,5 +143,5 @@ fn already_applied_versions_leave_saved_values_and_timestamps_unchanged() {
             },
         )
         .unwrap();
-    assert_eq!(unchanged, (6, 1, 1, "similar_click".into(), 99.0, 8000, 0));
+    assert_eq!(unchanged, (7, 1, 1, "similar_click".into(), 99.0, 8000, 0));
 }

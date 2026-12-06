@@ -36,15 +36,21 @@ export interface Song {
   recommendationScore?: number;
 }
 
+const escapeSongKeyPart = (part: string | number): string => {
+  const value = String(part);
+  return value.includes(':') || value.includes('%')
+    ? value.replace(/%/g, '%25').replace(/:/g, '%3A') : value;
+};
+
 export const getSongKey = (song: Pick<Song, 'id' | 'source'>): string =>
-  `${String(song.source)}:${String(song.id)}`;
+  `${escapeSongKeyPart(song.source)}:${escapeSongKeyPart(song.id)}`;
 
 export const isSameSong = (
   a: Pick<Song, 'id' | 'source'> | null | undefined,
   b: Pick<Song, 'id' | 'source'> | null | undefined,
 ): boolean => {
   if (!a || !b) return false;
-  return getSongKey(a) === getSongKey(b);
+  return String(a.source) === String(b.source) && String(a.id) === String(b.id);
 };
 
 export type PlayMode = 'sequence' | 'loop' | 'shuffle';

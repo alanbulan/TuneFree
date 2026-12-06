@@ -207,5 +207,3 @@ export const useQueueControls = (
     playQueue, playNext, playPrev, addToQueue, removeFromQueue, reorderQueue, clearQueue, togglePlayMode,
   }), [addToQueue, clearQueue, playNext, playPrev, playQueue, removeFromQueue, reorderQueue, togglePlayMode]);
 };
-
-export type QueueControls = ReturnType<typeof useQueueControls>;

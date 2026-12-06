@@ -2,7 +2,6 @@ export type {
   LyricTimingMode,
   LyricTrackBundle,
   LyricTrackType,
-  NormalizedLyrics,
   ParsedLyric,
   ParsedLyricExtra,
   ParsedLyricWord,
@@ -17,9 +16,6 @@ export {
   hasExtendedLyrics,
   hasTranslatedLyrics,
   mergeLyricTracks,
-  mergeTranslatedLyrics,
-  normalizeLyrics,
   parseLyrics,
   supportsTranslatedLyricFallback,
-  toLegacyParsedLyrics,
 } from './lyrics/publicApi';

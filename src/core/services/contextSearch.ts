@@ -1,7 +1,7 @@
 import { invokeCommand } from '../ipc/commands';
 import { isTauri } from '../ipc/env';
 import type { ContextSongSuggestion } from '../ipc/types';
-import type { Song } from '../types';
+import { getSongKey, type Song } from '../types';
 import { CircuitOpenError } from './sources/circuitBreaker';
 import { liveSearchPlatforms, searchSongs } from './sources/registry';
 
@@ -177,7 +177,7 @@ export const searchSongsByContext = async (
   const songs: Song[] = [];
   for (const song of resolved) {
     if (!song) continue;
-    const key = `${song.source}:${song.id}`;
+    const key = getSongKey(song);
     if (seen.has(key)) continue;
     seen.add(key);
     songs.push(song);

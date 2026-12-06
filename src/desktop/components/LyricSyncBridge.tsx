@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { usePlayerNowPlaying, usePlayerProgress } from '../../core/contexts/PlayerContext';
 import { useTheme } from '../../core/contexts/ThemeContext';
 import { useLyricDisplayMode } from '../../core/hooks/useLyricDisplayMode';
+import { getSongKey } from '../../core/types';
 import {
   emitEventTo,
   isTauri,
@@ -16,7 +17,7 @@ const LYRIC_TICK_INTERVAL_MS = 500;
 const SEEK_THRESHOLD_SECONDS = 1.5;
 
 const buildTrackKey = (source?: string, id?: string | number): string =>
-  source && id !== undefined ? `${source}:${id}` : '';
+  source && id !== undefined ? getSongKey({ source, id }) : '';
 
 /**
  * Bridges playback state to the desktop lyric window.

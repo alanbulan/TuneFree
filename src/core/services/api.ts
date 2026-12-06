@@ -14,49 +14,8 @@ import {
  * 这里只做参数归一化与结果拼接，不再维护任何平台清单。
  */
 
-export {
-  normalizeMusicUrl,
-  getImgReferrerPolicy,
-  normalizeSongs,
-  extractList,
-} from "./utils";
-// Backward compatibility: keep fixUrl alias until all callers are updated
-export { normalizeMusicUrl as fixUrl } from "./utils";
-
-export {
-  fetchNativeUrl,
-  getSongPlaybackUrl,
-  getSongUrl,
-  getLyrics,
-  fetchFallbackLyrics,
-  parseSongFull,
-} from "./resolver";
-
-export {
-  searchNetease,
-  getNeteaseTopLists,
-  getNeteaseTopListDetail,
-  fetchNeteaseLyrics,
-} from "./netease";
-// Backward compatibility: keep old name until all callers are updated
-export { fetchNeteaseLyrics as fetchNeteaselyrics } from "./netease";
-export { searchQQ, qqMusicuFetch, getQQTopLists, getQQTopListDetail, fetchQQLyrics } from "./qq";
-export {
-  searchKuwo,
-  getKuwoTopLists,
-  getKuwoTopListDetail,
-  fetchKuwoLyrics,
-  batchFetchKuwoCovers,
-} from "./kuwo";
-export { searchKugou } from "./kugou";
-export { searchMigu } from "./migu";
-export { resolveAutosource } from "./gdStudioExtras";
-export { searchSongsByContext, ContextSearchUnavailableError } from "./contextSearch";
-export {
-  aggregatePlatforms,
-  searchablePlatforms,
-  usesGDStudioQuota,
-} from "./sources/registry";
+export { getImgReferrerPolicy } from './utils';
+export { getSongPlaybackUrl, getLyrics, parseSongFull } from './resolver';
 
 const SEARCH_PAGE_LIMIT = 30;
 

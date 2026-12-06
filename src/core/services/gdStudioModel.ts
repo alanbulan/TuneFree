@@ -1,14 +1,3 @@
-export type GdStudioTrack = {
-  id?: string | number;
-  name?: string;
-  artist?: string[] | string;
-  album?: string;
-  pic_id?: string;
-  url_id?: string;
-  lyric_id?: string;
-  source?: string;
-};
-
 export type GdStudioSource = 'netease' | 'kuwo' | 'joox' | 'bilibili' | 'qq' | 'embeat';
 
 export const GD_STUDIO_SOURCES: readonly GdStudioSource[] = [

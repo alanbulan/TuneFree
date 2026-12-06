@@ -2,8 +2,8 @@ import {
   Play, Pause, SkipForward, SkipBack, Search, Home,
   ListMusic, MoreHorizontal, ChevronDown, Music2, AlertCircle,
   Heart, Plus, Share, Download, Upload, Trash2, Settings, Folder,
-  Repeat, Repeat1, Shuffle, List, PanelLeftClose, PanelLeftOpen, Key, Info, ExternalLink, GitBranch, X,
-  Code2, Boxes, FileCode2, Rocket, Cloud, Server, AudioWaveform, PanelsTopLeft, Database, RefreshCw
+  Repeat, Repeat1, Shuffle, List, PanelLeftClose, PanelLeftOpen, Info, ExternalLink, GitBranch, X,
+  Code2, Boxes, FileCode2, Rocket, Cloud, Server, AudioWaveform, Database, RefreshCw
 } from 'lucide-react';
 
 export const PlayIcon = ({ size = 24, className = "" }) => <Play size={size} className={className} fill="currentColor" />;
@@ -35,8 +35,6 @@ export const QueueIcon = ({ size = 24, className = "" }) => <List size={size} cl
 export const SidebarCollapseIcon = ({ size = 24, className = "" }) => <PanelLeftClose size={size} className={className} />;
 export const SidebarExpandIcon = ({ size = 24, className = "" }) => <PanelLeftOpen size={size} className={className} />;
 
-// Fix: Added KeyIcon export to resolve Library.tsx import error
-export const KeyIcon = ({ size = 24, className = "" }) => <Key size={size} className={className} />;
 export const InfoIcon = ({ size = 24, className = "" }) => <Info size={size} className={className} />;
 export const ExternalLinkIcon = ({ size = 24, className = "" }) => <ExternalLink size={size} className={className} />;
 export const GithubIcon = ({ size = 24, className = "" }) => <GitBranch size={size} className={className} />;
@@ -48,6 +46,5 @@ export const RocketIcon = ({ size = 24, className = "" }) => <Rocket size={size}
 export const CloudIcon = ({ size = 24, className = "" }) => <Cloud size={size} className={className} />;
 export const ServerIcon = ({ size = 24, className = "" }) => <Server size={size} className={className} />;
 export const WaveformIcon = ({ size = 24, className = "" }) => <AudioWaveform size={size} className={className} />;
-export const PanelsIcon = ({ size = 24, className = "" }) => <PanelsTopLeft size={size} className={className} />;
 export const DatabaseIcon = ({ size = 24, className = "" }) => <Database size={size} className={className} />;
 export const RefreshIcon = ({ size = 24, className = "" }) => <RefreshCw size={size} className={className} />;

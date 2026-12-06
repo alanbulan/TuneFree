@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeLyrics, parseLyrics, mergeTranslatedLyrics, toLegacyParsedLyrics } from '../lyrics';
+import { parseLyrics, mergeLyricTracks } from '../lyrics';
 import { buildRowsFromPrimaryAndTracks } from '../lyrics/trackMatcher';
 import { parseLyricDocument, parseTrackLines } from '../lyrics/documentParser';
 describe('扩展歌词轨的对齐与旧格式', () => {
   it('统一过滤扩展轨的空翻译占位符，保留正常歌词中的斜线', () => {
-    const { lines } = normalizeLyrics({
+    const lines = parseLyrics(mergeLyricTracks({
       main: '[00:01]AC/DC\n[00:05]第二句',
       translation: '[00:01] // \n[00:05]and/or',
       romanization: '[00:01]//\n[00:05]di er ju',
       pronunciation: '[00:01]//',
-    });
+    }));
     expect(lines[0]).toMatchObject({ time: 1, text: 'AC/DC' });
     expect(lines[0].translation).toBeUndefined();
     expect(lines[0].romanization).toBeUndefined();
@@ -38,12 +38,11 @@ describe('扩展歌词轨的对齐与旧格式', () => {
     ]);
     expect(rows[0]).toMatchObject({ translation: 'translation', pronunciation: '注音\n另一读音' }); expect(rows[1].translation).toBeUndefined();
   });
-  it('旧版连续倒序段识别翻译和罗马音，归一化接口保留行数据', () => {
+  it('旧版连续倒序段识别翻译和罗马音，扩展轨保留发音', () => {
     const rows = parseLyrics('[00:01]主词\n[00:04]第二句\n[00:01]翻译一\n[00:04]翻译二\n[00:01]另一翻译一\n[00:04]另一翻译二\n[00:01]roma\n[00:04]roma two');
     expect(rows[0]).toMatchObject({ translation: '翻译一\n另一翻译一', romanization: 'roma' });
-    const normalized = normalizeLyrics({ main: '[00:01]词', pronunciation: '[00:01]ci' });
-    expect(toLegacyParsedLyrics(normalized)).toBe(normalized.lines);
-    expect(parseLyrics(mergeTranslatedLyrics('[00:01]词', '[00:01]word'))[0].translation).toBe('word');
+    expect(parseLyrics(mergeLyricTracks({ main: '[00:01]词', pronunciation: '[00:01]ci' }))[0].pronunciation).toBe('ci');
+    expect(parseLyrics(mergeLyricTracks({ main: '[00:01]词', translation: '[00:01]word' }))[0].translation).toBe('word');
   });
   it('标记只接受实际轨道名，损坏的逐字时标不会破坏后续歌词', () => {
     expect(parseLyricDocument('[constructor]\n[00:01]正常歌词').blocks[0].type).toBe('auto');

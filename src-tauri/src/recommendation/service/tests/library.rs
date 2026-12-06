@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn colliding_legacy_identities_sync_and_remove_independently() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    migration::run_migrations(&conn).unwrap();
+    let left = song("qq", "a:b", "left", "left artist");
+    let right = song("qq:a", "b", "right", "right artist");
+    let percent = song("qq", "a%3Ab", "percent", "percent artist");
+    let snapshot = LibrarySnapshot {
+        favorites: vec![left, right, percent],
+        playlists: Vec::new(),
+        queue: Vec::new(),
+        current_song: None,
+        delta: None,
+    };
+    sync_library_snapshot(&mut conn, &snapshot).unwrap();
+    assert!(!sync_library_snapshot(&mut conn, &snapshot).unwrap());
+    assert_eq!(
+        catalog::get_track(&conn, "qq:a%3Ab").unwrap().unwrap().name,
+        "left"
+    );
+    assert_eq!(
+        catalog::get_track(&conn, "qq%3Aa:b").unwrap().unwrap().name,
+        "right"
+    );
+    assert_eq!(
+        catalog::get_track(&conn, "qq:a%253Ab")
+            .unwrap()
+            .unwrap()
+            .name,
+        "percent"
+    );
+    let delta = LibraryDelta {
+        upsert_songs: Vec::new(),
+        added_memberships: Vec::new(),
+        removed_memberships: vec![LibraryMembershipChange {
+            container_type: "favorite".into(),
+            container_id: "favorites".into(),
+            track_key: "qq%3Aa:b".into(),
+        }],
+    };
+    apply_library_delta(&mut conn, &delta).unwrap();
+    apply_library_delta(&mut conn, &delta).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT track_key FROM library_membership ORDER BY track_key")
+        .unwrap();
+    let keys: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(keys, vec!["qq:a%253Ab", "qq:a%3Ab"]);
+}
+
+#[test]
 fn library_sync_is_idempotent_and_removal_reverses_profile() {
     let mut conn = Connection::open_in_memory().unwrap();
     migration::run_migrations(&conn).unwrap();

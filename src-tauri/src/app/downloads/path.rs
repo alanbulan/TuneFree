@@ -211,7 +211,7 @@ pub(crate) fn has_windows_drive_prefix(value: &str) -> bool {
 /// Windows 保留设备名按首个点号之前的主干匹配（例如 `CON.txt`、`nul.tar.gz`、`NUL.x.mp3`）。
 pub(crate) fn is_windows_reserved_basename(stem: &str) -> bool {
     let first_segment = stem.split('.').next().unwrap_or(stem);
-    let upper = first_segment.trim().trim_matches('_').to_ascii_uppercase();
+    let upper = first_segment.trim().to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || upper
             .strip_prefix("COM")
@@ -276,16 +276,14 @@ pub(crate) fn sanitize_filename(
         )));
     }
 
+    stem = stem.chars().take(MAX_FILENAME_STEM_CHARS).collect();
     stem = stem.trim().trim_end_matches(&[' ', '.'][..]).to_string();
     if stem.is_empty() || stem == "." || stem == ".." {
         return Err(CommandError::invalid_argument("文件名不能为空"));
     }
     if is_windows_reserved_basename(&stem) {
-        stem = format!("_{}", stem);
-    }
-
-    if stem.chars().count() > MAX_FILENAME_STEM_CHARS {
-        stem = stem.chars().take(MAX_FILENAME_STEM_CHARS).collect();
+        let shortened: String = stem.chars().take(MAX_FILENAME_STEM_CHARS - 1).collect();
+        stem = format!("_{}", shortened.trim_end_matches(&[' ', '.'][..]));
     }
 
     Ok(format!("{}.{}", stem, ext))
