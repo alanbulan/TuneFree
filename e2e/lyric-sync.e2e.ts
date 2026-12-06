@@ -36,6 +36,7 @@ test('dragging forward and backward selects the lyric at the actual media time',
     await expect(panel.locator('.lyric-line.active')).toHaveText(text);
   }
   await panel.getByRole('button', { name: '播放或暂停' }).click();
+  await page.waitForTimeout(300);
   const paused = Number(await slider.inputValue());
   await page.waitForTimeout(300);
   expect(Number(await slider.inputValue())).toBeCloseTo(paused, 1);

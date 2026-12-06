@@ -217,6 +217,25 @@ describe("executeSongPlayback 竞态与取消", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
+  it('macOS 设置主音源后再初始化独立频谱分析', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15');
+    const h = createHarness();
+    const initializeSpectrum = vi.fn(() => {
+      expect(h.double.refs.audio.current?.src).toBe('blob:mac-playback');
+    });
+    h.dependencies.audio.initAudioContext = initializeSpectrum;
+    vi.spyOn(playbackMedia, 'preparePlaybackMedia').mockResolvedValue({
+      url: 'blob:mac-playback', dispose: vi.fn(),
+    });
+    const playback = startPlayback(h, song('mac'));
+    await flushMicrotasks();
+    h.pending[0].resolve({ parsed: parsedFor('mac'), cacheKey: 'mac' });
+    await playback.done;
+    expect(initializeSpectrum).toHaveBeenCalledOnce();
+    expect(h.double.audio.src).toBe('blob:mac-playback');
+    expect(h.double.audio.play).toHaveBeenCalledOnce();
+  });
+
   it('换歌后才完成的媒体准备被释放，不能覆盖新歌或再次起播', async () => {
     const h = createHarness();
     const prepared = deferred<playbackMedia.PreparedPlaybackMedia>();

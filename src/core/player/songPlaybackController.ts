@@ -11,7 +11,7 @@ import {
 import { applyParsedMetadata } from "./songMetadata";
 import { readReportedQuality } from '../services/playbackQuality';
 import { normalizeProxyPlayableUrl, canAnalyseMediaUrl } from '../services/playbackMediaUrl';
-import { preparePlaybackMedia, type PreparedPlaybackMedia } from '../services/playbackMedia';
+import { isMacWebKit, preparePlaybackMedia, type PreparedPlaybackMedia } from '../services/playbackMedia';
 import type { AudioLifecycle } from "./useAudioLifecycle";
 import type { PlaybackControls } from "./usePlaybackControls";
 import type { PlaybackRecovery } from "./usePlaybackRecovery";
@@ -127,13 +127,14 @@ const configureAudioSource = (
   const mediaUrl = refs.forceNoCorsPlayback.current ? url : normalizeProxyPlayableUrl(url);
   const needsCors = !refs.forceNoCorsPlayback.current &&
     (canAnalyseMediaUrl(mediaUrl) || shouldUseCors(mediaUrl));
+  const useMacWebKitSpectrum = isMacWebKit() && !refs.isIOS.current;
   if (refs.isIOS.current || !needsCors) {
     if (refs.audioContextConnected.current || refs.audio.current?.crossOrigin) {
       audio.createAudioElement(false);
     }
   } else {
     if (!refs.audio.current?.crossOrigin) audio.createAudioElement(true);
-    audio.initAudioContext();
+    if (!useMacWebKitSpectrum) audio.initAudioContext();
   }
   const activeAudio = refs.audio.current;
   if (!activeAudio) return null;
@@ -145,6 +146,9 @@ const configureAudioSource = (
   runtime.setPlaybackOrigin(null);
   activeAudio.src = mediaUrl;
   activeAudio.load();
+  // macOS keeps audible output on the native element. Its analyser duplicate needs
+  // the final URL, including a temporary indexed FLAC object URL.
+  if (useMacWebKitSpectrum) audio.initAudioContext();
   restoreAudioPosition(activeAudio, resumeTime, () =>
     refs.audio.current === activeAudio && refs.mediaOrigin.current === origin);
   return activeAudio;

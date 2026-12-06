@@ -96,19 +96,120 @@ describe('原生音频元素事件', () => {
 });
 
 describe('播放器音频生命周期', () => {
-  it('macOS WebKit 保留原生音频输出，不接入会滞留跳转前声音的频谱链路', async () => {
+  it('macOS WebKit 保留原生音频输出，并用静音副本恢复频谱', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15');
-    const Context = vi.fn();
+    const analyser = { connect: vi.fn(), fftSize: 0, smoothingTimeConstant: 0 };
+    const source = { connect: vi.fn() };
+    const createMediaElementSource = vi.fn(() => source);
+    const gain = { connect: vi.fn(), gain: { value: 1 } };
+    const resume = vi.fn();
+    class AnalysisAudio extends TestAudio {
+      static instances: TestAudio[] = [];
+      constructor() {
+        super();
+        AnalysisAudio.instances.push(this);
+      }
+    }
+    vi.stubGlobal('Audio', AnalysisAudio);
+    const Context = vi.fn(class {
+      destination = {};
+      state = 'suspended';
+      resume = async () => { await resume(); this.state = 'running'; };
+      close = vi.fn().mockResolvedValue(undefined);
+      createAnalyser = () => analyser;
+      createMediaElementSource = createMediaElementSource;
+      createGain = () => gain;
+    });
     vi.stubGlobal('AudioContext', Context);
     const h = harness();
     const view = renderHook(() => useAudioLifecycle(h.runtime, h.recommendation, h.recovery));
     const audio = h.refs.audio.current!;
-    audio.src = 'blob:lossless'; audio.currentTime = 31;
+    const playableAudio = audio as unknown as TestAudio;
+    playableAudio.src = 'blob:lossless'; playableAudio.currentTime = 31;
     act(() => view.result.current.initAudioContext());
     expect(await view.result.current.resumeAudioContext()).toBe(audio);
-    expect(audio.currentTime).toBe(31);
-    expect(Context).not.toHaveBeenCalled();
+    expect(playableAudio.currentTime).toBe(31);
+    expect(Context).toHaveBeenCalledOnce();
+    expect(source.connect).toHaveBeenCalledOnce();
+    expect(analyser.connect).toHaveBeenCalledWith(gain);
+    expect(gain.connect).toHaveBeenCalledWith(expect.anything());
+    expect(h.runtime.setAnalyser).toHaveBeenCalledWith(analyser);
+    expect(resume).toHaveBeenCalledOnce();
+    const analyserMedia = AnalysisAudio.instances[AnalysisAudio.instances.length - 1];
+    expect(analyserMedia).toMatchObject({ src: playableAudio.src, currentTime: 31, paused: true });
+    expect(createMediaElementSource).toHaveBeenCalledWith(analyserMedia);
+    expect(gain.gain.value).toBe(0);
+    playableAudio.paused = false;
+    act(() => playableAudio.dispatchEvent(new Event('play')));
+    expect(analyserMedia.play).toHaveBeenCalledOnce();
+    playableAudio.playbackRate = 1.5;
+    act(() => playableAudio.dispatchEvent(new Event('ratechange')));
+    expect(analyserMedia.playbackRate).toBe(1.5);
+    playableAudio.currentTime = 42;
+    act(() => playableAudio.dispatchEvent(new Event('timeupdate')));
+    expect(analyserMedia.currentTime).toBe(42);
+    playableAudio.src = 'blob:next-lossless';
+    act(() => view.result.current.initAudioContext());
+    expect(analyserMedia).toMatchObject({ src: 'blob:next-lossless' });
+    expect(playableAudio.currentTime).toBe(42);
+  });
+  it('macOS 频谱上下文恢复失败时不替换主音频元素', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15');
+    const close = vi.fn().mockResolvedValue(undefined);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('AudioContext', class {
+      state = 'suspended';
+      resume = vi.fn().mockRejectedValue(new Error('blocked'));
+      close = close;
+      createAnalyser = () => ({ connect: vi.fn() });
+      createMediaElementSource = () => ({ connect: vi.fn() });
+      createGain = () => ({ connect: vi.fn(), gain: { value: 0 } });
+    });
+    const h = harness();
+    const view = renderHook(() => useAudioLifecycle(h.runtime, h.recommendation, h.recovery));
+    const original = h.refs.audio.current;
+    original!.src = 'blob:lossless';
+    act(() => view.result.current.initAudioContext());
+    let playable: HTMLAudioElement | null = null;
+    await act(async () => { playable = await view.result.current.resumeAudioContext(); });
+    expect(playable).toBe(original);
+    expect(h.refs.audio.current).toBe(original);
+    expect(h.runtime.setAnalyser).toHaveBeenLastCalledWith(null);
+    expect(close).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledOnce();
+  });
+  it('macOS 频谱节点建立失败时释放副本和上下文，并保留主音频', () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15');
+    const close = vi.fn().mockResolvedValue(undefined);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    class AnalysisAudio extends TestAudio {
+      static instances: TestAudio[] = [];
+      constructor() {
+        super();
+        AnalysisAudio.instances.push(this);
+      }
+    }
+    vi.stubGlobal('Audio', AnalysisAudio);
+    vi.stubGlobal('AudioContext', class {
+      state = 'running';
+      close = close;
+      createAnalyser = () => ({ connect: vi.fn() });
+      createMediaElementSource = () => { throw new Error('unsupported source'); };
+      createGain = () => ({ connect: vi.fn(), gain: { value: 0 } });
+    });
+    const h = harness();
+    const view = renderHook(() => useAudioLifecycle(h.runtime, h.recommendation, h.recovery));
+    const original = h.refs.audio.current;
+    original!.src = 'blob:lossless';
+    act(() => view.result.current.initAudioContext());
+    const analysisAudio = AnalysisAudio.instances[AnalysisAudio.instances.length - 1];
+    expect(h.refs.audio.current).toBe(original);
+    expect(analysisAudio).toMatchObject({ src: '', paused: true });
+    expect(h.refs.audioContext.current).toBeNull();
+    expect(h.refs.analyser.current).toBeNull();
     expect(h.runtime.setAnalyser).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledOnce();
   });
   it('换源、清空和卸载释放准备好的媒体，暂停和重建普通元素不提前释放', () => {
     const h = harness();

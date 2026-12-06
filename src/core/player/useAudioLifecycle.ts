@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import type { Song } from "../types";
 import { createManagedAudioElement, detachAudioHandlers } from "./audioElement";
 import { getFiniteAudioDuration, restoreAudioPosition } from "./playerUtils";
@@ -88,6 +88,131 @@ const connectAudioAnalyser = (
   }
 };
 
+interface MacAnalysisGraph {
+  audio: HTMLAudioElement | null;
+  sync: (() => void) | null;
+  cleanup: (() => void) | null;
+}
+
+const disposeMacAnalysisGraph = (
+  refs: PlayerRefs,
+  graphRef: MutableRefObject<MacAnalysisGraph>,
+  setAnalyser: (analyser: AnalyserNode | null) => void,
+): void => {
+  const graph = graphRef.current;
+  const hadAnalysis = !!(graph.audio || refs.audioContext.current || refs.analyser.current);
+  graph.cleanup?.();
+  graph.cleanup = null;
+  const analysisAudio = graph.audio;
+  if (analysisAudio) {
+    analysisAudio.pause();
+    analysisAudio.removeAttribute("src");
+    analysisAudio.load();
+  }
+  graph.audio = null;
+  graph.sync = null;
+  if (refs.audioContext.current) void refs.audioContext.current.close().catch(() => {});
+  refs.audioContext.current = null;
+  refs.sourceNode.current = null;
+  refs.analyser.current = null;
+  refs.audioContextConnected.current = false;
+  if (hadAnalysis) setAnalyser(null);
+};
+
+const connectMacAudioAnalyser = (
+  refs: PlayerRefs,
+  graphRef: MutableRefObject<MacAnalysisGraph>,
+  setAnalyser: (analyser: AnalyserNode) => void,
+): void => {
+  const media = refs.audio.current;
+  const graph = graphRef.current;
+  if (!media || !isMacWebKit()) return;
+  if (refs.audioContext.current) {
+    const analysisAudio = graph.audio;
+    if (analysisAudio && analysisAudio.src !== media.src) {
+      analysisAudio.src = media.src;
+      analysisAudio.load();
+    }
+    graph.sync?.();
+    return;
+  }
+  // The audible element stays outside Web Audio. A silent duplicate feeds the analyser,
+  // so WebKit's stale MediaElementAudioSource buffer cannot affect what the user hears.
+  if (!media.crossOrigin && !canAnalyseMediaUrl(media.src)) return;
+  let context: AudioContext | undefined;
+  let analysisAudio: HTMLAudioElement | undefined;
+  try {
+    const AudioContextClass = window.AudioContext ||
+      (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return;
+    analysisAudio = new Audio();
+    analysisAudio.preload = "auto";
+    analysisAudio.volume = 1;
+    analysisAudio.muted = false;
+    (analysisAudio as HTMLAudioElement & { playsInline: boolean }).playsInline = true;
+    if (media.crossOrigin) analysisAudio.crossOrigin = media.crossOrigin;
+    analysisAudio.src = media.src;
+    analysisAudio.load();
+    context = new AudioContextClass();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.7;
+    const source = context.createMediaElementSource(analysisAudio);
+    const silentGain = context.createGain();
+    silentGain.gain.value = 0;
+    source.connect(analyser);
+    analyser.connect(silentGain);
+    silentGain.connect(context.destination);
+    refs.audioContext.current = context;
+    refs.sourceNode.current = source;
+    refs.audioContextConnected.current = true;
+    refs.analyser.current = analyser;
+    graph.audio = analysisAudio;
+
+    const syncAnalysisPlayback = () => {
+      if (refs.audio.current !== media || graph.audio !== analysisAudio) return;
+      if (analysisAudio!.readyState >= 1) {
+        const targetTime = Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0;
+        if (media.seeking || Math.abs(analysisAudio!.currentTime - targetTime) > 0.35) {
+          try { analysisAudio!.currentTime = targetTime; } catch { /* 元数据尚未就绪 */ }
+        }
+        if (analysisAudio!.playbackRate !== media.playbackRate) {
+          analysisAudio!.playbackRate = media.playbackRate;
+        }
+      }
+      if (media.paused || media.ended || media.seeking) {
+        analysisAudio!.pause();
+      } else if (analysisAudio!.paused) {
+        void analysisAudio!.play().catch(() => {});
+      }
+    };
+    const events = ["play", "pause", "seeking", "seeked", "ratechange", "timeupdate", "ended"] as const;
+    events.forEach((event) => media.addEventListener(event, syncAnalysisPlayback));
+    analysisAudio.addEventListener("loadedmetadata", syncAnalysisPlayback);
+    graph.sync = syncAnalysisPlayback;
+    graph.cleanup = () => {
+      events.forEach((event) => media.removeEventListener(event, syncAnalysisPlayback));
+      analysisAudio?.removeEventListener("loadedmetadata", syncAnalysisPlayback);
+    };
+    setAnalyser(analyser);
+    syncAnalysisPlayback();
+  } catch (error) {
+    graph.cleanup?.();
+    graph.cleanup = null;
+    analysisAudio?.pause();
+    analysisAudio?.removeAttribute("src");
+    analysisAudio?.load();
+    graph.audio = null;
+    graph.sync = null;
+    void context?.close().catch(() => {});
+    refs.audioContext.current = null;
+    refs.sourceNode.current = null;
+    refs.analyser.current = null;
+    refs.audioContextConnected.current = false;
+    console.warn("音频分析不可用，频谱已停止，普通播放仍可使用", error);
+  }
+};
+
 export const useAudioLifecycle = (
   runtime: PlayerRuntime,
   recommendation: RecommendationPlayback,
@@ -95,7 +220,13 @@ export const useAudioLifecycle = (
 ) => {
   const { refs, isPlaying, setAnalyser, setCurrentTime, setDuration, setPlaybackOrigin } = runtime;
   const { mediaOrigin: mediaOriginRef } = refs;
+  const analysisGraphRef = useRef<MacAnalysisGraph>({ audio: null, sync: null, cleanup: null });
   const preparedMediaRef = useRef<PreparedPlaybackMedia | null>(null);
+
+  const disposeAnalysisGraph = useCallback(() => {
+    disposeMacAnalysisGraph(refs, analysisGraphRef, setAnalyser);
+  }, [refs, setAnalyser]);
+
   const replacePreparedMedia = useCallback((media: PreparedPlaybackMedia | null) => {
     preparedMediaRef.current?.dispose();
     preparedMediaRef.current = media;
@@ -116,12 +247,14 @@ export const useAudioLifecycle = (
       audio.removeAttribute("src");
       audio.load();
     }
+    disposeAnalysisGraph();
     replacePreparedMedia(null);
     updateCurrentTimeState(0);
     setDuration(0);
     mediaOriginRef.current = null;
     setPlaybackOrigin(null);
-  }, [refs, mediaOriginRef, setDuration, setPlaybackOrigin, updateCurrentTimeState, replacePreparedMedia]);
+  }, [disposeAnalysisGraph, mediaOriginRef, refs, replacePreparedMedia, setDuration, setPlaybackOrigin,
+    updateCurrentTimeState]);
 
   const syncPlaybackTime = useCallback((force = false) => {
     const audio = refs.audio.current;
@@ -141,16 +274,18 @@ export const useAudioLifecycle = (
     };
   }, [refs]);
 
-  const createAudioElement = useCallback((withCors: boolean) =>
-    createManagedAudioElement({
+  const createAudioElement = useCallback((withCors: boolean) => {
+    disposeAnalysisGraph();
+    return createManagedAudioElement({
       withCors, ...dependenciesRef.current,
       clearActiveAudioSource, syncPlaybackTime,
-    }), [clearActiveAudioSource, syncPlaybackTime]);
+    });
+  }, [clearActiveAudioSource, disposeAnalysisGraph, syncPlaybackTime]);
 
   useEffect(() => {
     createAudioElement(false);
-    return () => { disposeAudio(refs); replacePreparedMedia(null); };
-  }, [createAudioElement, refs, replacePreparedMedia]);
+    return () => { disposeAnalysisGraph(); disposeAudio(refs); replacePreparedMedia(null); };
+  }, [createAudioElement, disposeAnalysisGraph, refs, replacePreparedMedia]);
 
   const restorePlainAudio = useCallback((media: HTMLAudioElement): HTMLAudioElement => {
     const settings = { src: media.src, time: media.currentTime, volume: media.volume,
@@ -169,8 +304,12 @@ export const useAudioLifecycle = (
   }, [createAudioElement, refs]);
 
   const initAudioContext = useCallback(() => {
+    if (isMacWebKit()) {
+      connectMacAudioAnalyser(refs, analysisGraphRef, setAnalyser);
+      return;
+    }
     connectAudioAnalyser(refs, setAnalyser, restorePlainAudio);
-  }, [refs, setAnalyser, restorePlainAudio]);
+  }, [analysisGraphRef, refs, restorePlainAudio, setAnalyser]);
 
   const resumeAudioContext = useCallback(async (): Promise<HTMLAudioElement | null> => {
     const media = refs.audio.current, context = refs.audioContext.current;
@@ -182,15 +321,21 @@ export const useAudioLifecycle = (
         context.resume(),
         new Promise<void>((resolve) => { timer = window.setTimeout(resolve, 1000); }),
       ]);
-    } catch (error) { console.warn('恢复音频分析失败，改用普通播放', error); }
+    } catch (error) {
+      console.warn(isMacWebKit() ? '恢复频谱失败，保留当前音频输出' : '恢复音频分析失败，改用普通播放', error);
+    }
     finally { window.clearTimeout(timer); }
     // 恢复期间切歌/关闭播放器的响应不可再替换新元素。
     if (refs.audio.current !== media || refs.audioContext.current !== context
       || refs.playRequestId.current !== requestId) return null;
     if (String(context.state) === 'running') return media;
+    if (isMacWebKit()) {
+      disposeAnalysisGraph();
+      return media;
+    }
     console.warn('当前环境无法恢复音频分析，已停止频谱并保留普通播放');
     return restorePlainAudio(media);
-  }, [refs, restorePlainAudio]);
+  }, [disposeAnalysisGraph, refs, restorePlainAudio]);
 
   useEffect(() => {
     const handleVisibility = async () => {
