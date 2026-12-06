@@ -284,18 +284,19 @@ pub(super) fn save_cloud_recommendation_result(
     job_id: &str,
     detail: &str,
     items: &[RecommendationItem],
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let items_json =
         serde_json::to_string(items).map_err(|e| format!("序列化云端推荐结果失败: {}", e))?;
+    let created_at = catalog::now_ms();
     conn.execute(
         r#"
         INSERT INTO recommendation_result_snapshots (
           context, result_source, job_id, detail, items_json, created_at
         ) VALUES (?1, 'cloud', ?2, ?3, ?4, ?5)
         "#,
-        params![context, job_id, detail, items_json, catalog::now_ms()],
+        params![context, job_id, detail, items_json, created_at],
     )
-    .map(|_| ())
+    .map(|_| created_at)
     .map_err(|e| format!("保存云端推荐结果失败: {}", e))
 }
 

@@ -137,6 +137,10 @@ These are handwritten mathematical models. They are not mechanically extracted f
 
 The native counterexample `{source:'qq', id:'a:b'}` versus `{source:'qq:a', id:'b'}` now produces `qq:a%3Ab` and `qq%3Aa:b`. The literal ID `a%3Ab` becomes `a%253Ab`. Shared fixtures validate both languages; an 81-pair finite catalog test checks that identity and metadata survive storage. Historical metadata already overwritten by the legacy collision cannot be reconstructed from that database alone.
 
+## Release timestamp regression
+
+The macOS release gate found a mismatch between a completed recommendation and its restored cache timestamp. The database and in-memory job each sampled the clock, producing a 1 ms difference. A regression test holds the publication lock until the result is persisted and the clock advances; it failed before the fix and passes afterward. Storage now returns the timestamp it wrote, and the completed job reuses it. The separate job-state update timestamp still records publication time. Database failure continues to return the current result without claiming that it was cached.
+
 ## Verification record
 
 | Check | Result |
@@ -148,7 +152,7 @@ The native counterexample `{source:'qq', id:'a:b'}` versus `{source:'qq:a', id:'
 | Architecture, IPC and vendor checks | Passed, including 50 commands and 15 IPC data structures |
 | Production Chromium end-to-end | 32 passed on isolated port 3117 |
 | Rust formatting and clippy with warnings denied | Passed |
-| Rust tests with ignored tests enabled | 451 passed, 0 ignored |
+| Rust tests with ignored tests enabled | 452 passed, 0 ignored |
 | Optimized macOS native build | Passed |
 | Native smoke in a temporary app-data directory | Main UI mounted, IPC readiness confirmed and local HTTP service healthy |
 | Diff whitespace check | Passed |

@@ -283,7 +283,7 @@ fn persist_success(task: &CloudJobTask, items: Vec<RecommendationItem>) {
         return;
     }
     // 数据库写入完全在 `publication`（`cloud_cancel`）锁之外完成，避免阻塞任何发布状态检查。
-    let save_error = {
+    let saved_at = {
         let guard = task.conn.lock();
         if !task.can_publish() {
             return;
@@ -295,8 +295,7 @@ fn persist_success(task: &CloudJobTask, items: Vec<RecommendationItem>) {
             "已完成本地召回、新歌发现和云端重排",
             &items,
         )
-        .err()
-        .map(|error| {
+        .map_err(|error| {
             log::warn!("保存云端推荐快照失败，本次结果仍返回当前任务: {}", error);
             error
         })
@@ -307,7 +306,7 @@ fn persist_success(task: &CloudJobTask, items: Vec<RecommendationItem>) {
         if !task.can_publish() {
             return;
         }
-        *task.last_llm_error.lock() = save_error;
+        *task.last_llm_error.lock() = saved_at.as_ref().err().cloned();
         let mut jobs = task.jobs.lock();
         let Some(job) = jobs.get_mut(&task.job_id) else {
             return;
@@ -322,7 +321,7 @@ fn persist_success(task: &CloudJobTask, items: Vec<RecommendationItem>) {
         job.items = items;
         job.error = None;
         job.updated_at = catalog::now_ms();
-        job.result_updated_at = job.updated_at;
+        job.result_updated_at = saved_at.unwrap_or(job.updated_at);
         job.next_refresh_at = None;
         job_update_payload(job)
     };

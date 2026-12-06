@@ -2915,7 +2915,7 @@
       "passed": 32
     },
     "native": {
-      "passed": 451,
+      "passed": 452,
       "ignored": 0
     },
     "nativeSmoke": "passed",
@@ -2933,16 +2933,16 @@
         "sha256": "cb7752f386b2ac4dd30f3f04332cdf60b0cc0c75434ec82d507a9afdece37e5d"
       },
       "native": {
-        "path": "/tmp/tunefree-fixes-rust-final.log",
-        "sha256": "8b21a1b78cc058ccb551617bd9e1d54e25137a828027c057af09b3cfb23c9310"
+        "path": "/tmp/tunefree-v1.1.51-timestamp-rust.log",
+        "sha256": "0aaee06b9195d1160f50d3cb128269997e6c701e74f455dec3d066c346e02b5b"
       },
       "nativeBuild": {
-        "path": "/tmp/tunefree-fixes-native-build.log",
-        "sha256": "7e3e0805bc55af49b0af67baa6685ad461d5f8222495426ee75613c31e546588"
+        "path": "/tmp/tunefree-v1.1.51-timestamp-native-build.log",
+        "sha256": "dc0578d2c7295c5061a65dd7307bbe67902e4d3d26bdc1385284a9aabe7c62d6"
       },
       "nativeSmoke": {
-        "path": "/tmp/tunefree-fixes-native-smoke.log",
-        "sha256": "9c5aaf85e90638821ba911f08e7651eafcf8fc5548a0b56d60d40e1356434ffd"
+        "path": "/tmp/tunefree-v1.1.51-timestamp-native-smoke.log",
+        "sha256": "2f1abf16164450623402ece6b3cc473a42e41c9879553036c74db2eefd013334"
       },
       "typecheck": {
         "path": "/tmp/tunefree-fixes-typecheck-final.log",
@@ -2957,8 +2957,8 @@
         "sha256": "2d4e557b831a7cc9a59b3066bdca0b3f15104dfeda3974407372516ef8958717"
       },
       "clippy": {
-        "path": "/tmp/tunefree-fixes-clippy.log",
-        "sha256": "4ea022a2af7ffdc9db23703d7c286a0e23aef2a8dbb0c671b413cf9343cc64b5"
+        "path": "/tmp/tunefree-v1.1.51-timestamp-clippy.log",
+        "sha256": "829d1d834b0eb7f56d3d36d4c93774842491da7e6300cab8f008dbc15139d5bd"
       },
       "history": {
         "path": "/tmp/tunefree-fixes-history.log",
@@ -11102,5 +11102,25 @@
     "cause": "Workflow property parser assumed LF; Windows checkout used CRLF",
     "fix": "Normalize line endings and exhaust both LF and CRLF fixtures",
     "productionSourceChanged": false
+  },
+  "releaseTimestampFix": {
+    "failedRun": 47633583686,
+    "failedJob": 146031459390,
+    "cause": "Stored result and published job sampled the clock independently; cached result_updated_at changed by 1 ms",
+    "regression": "Hold publication until persistence completes and the clock advances, then compare stored and completed result timestamps",
+    "fix": "Return the stored timestamp from save_cloud_recommendation_result and reuse it in the in-memory completed result",
+    "before": {
+      "path": "/tmp/tunefree-v1.1.51-timestamp-before.log",
+      "sha256": "c613819d784358a666e43175f849d6edd627cfdfbc9a94cc65bf65c32dd3d7bc"
+    },
+    "after": {
+      "path": "/tmp/tunefree-v1.1.51-timestamp-after.log",
+      "sha256": "530442715d0bf000a02c37d728739275c377919b1ad14e94347c70b15fa11454"
+    },
+    "sourceHashes": {
+      "src-tauri/src/recommendation/service/storage.rs": "96b58866401de78449022dd68056a7ee1d01db257cb5e61273f96d4ffba1d2a1",
+      "src-tauri/src/recommendation/service/jobs/cloud.rs": "21a2db4d19fd2c6e1a2e217ad8d73e5af5484b17953097f4c848cd7342f48309",
+      "src-tauri/src/recommendation/service/__tests__/cloud_lifecycle.rs": "7fa2c23bced1b3e05d8ed7736afb74bfceed093e0be651a933d1a2cf10e7e070"
+    }
   }
 }
