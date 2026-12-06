@@ -22,6 +22,26 @@ class TestAudio extends EventTarget {
 beforeEach(() => { localStorage.clear(); instances.length = 0; vi.stubGlobal('Audio', TestAudio); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('播放器 Provider 完整链路', () => {
+  it('歌词校准只作用于当前歌曲，切回和重启后恢复，复位后不再保留偏移', async () => {
+    const first = { id: 'calibration', source: 'qq', name: '第一首', artist: '测试', album: '' };
+    const second = { ...first, id: 'another', name: '第二首' };
+    const renderPlayer = () => renderHook(() => ({ actions: usePlayerActions(), progress: usePlayerProgress() }), { wrapper: PlayerProvider });
+    let view = renderPlayer();
+    await act(() => view.result.current.actions.playSong(first));
+    act(() => view.result.current.actions.setLyricOffsetSeconds(0.7));
+    await act(() => view.result.current.actions.playSong(second));
+    expect(view.result.current.progress.lyricOffsetSeconds).toBe(0);
+    act(() => view.result.current.actions.setLyricOffsetSeconds(-1.2));
+    await act(() => view.result.current.actions.playSong(first));
+    expect(view.result.current.progress.lyricOffsetSeconds).toBe(0.7);
+    view.unmount();
+    view = renderPlayer();
+    expect(view.result.current.progress.lyricOffsetSeconds).toBe(0.7);
+    act(() => view.result.current.actions.setLyricOffsetSeconds(0));
+    view.unmount();
+    view = renderPlayer();
+    expect(view.result.current.progress.lyricOffsetSeconds).toBe(0);
+  });
   it('音频、解析、队列与上下文联动，普通进度刷新不改变低频状态引用', async () => {
     const view = renderHook(() => ({ actions: usePlayerActions(), now: usePlayerNowPlaying(), progress: usePlayerProgress(),
       queue: usePlayerQueueState(), mode: usePlayerPlayMode(), settings: usePlayerSettings(), analyser: usePlayerAnalyser(), notice: usePlayerNotice() }), { wrapper: PlayerProvider });
