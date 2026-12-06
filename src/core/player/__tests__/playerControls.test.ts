@@ -17,7 +17,7 @@ const harness = (current = song('a')) => {
   const double = createRuntimeDouble({ currentSong: current, queue: [current] });
   const audio = {
     updateMediaSession: vi.fn(), updateCurrentTimeState: vi.fn(), updatePositionState: vi.fn(),
-    syncPlaybackTime: vi.fn(), clearActiveAudioSource: vi.fn(),
+    syncPlaybackTime: vi.fn(), clearActiveAudioSource: vi.fn(), replacePreparedMedia: vi.fn(),
     resumeAudioContext: vi.fn(async () => double.refs.audio.current),
   } as unknown as AudioLifecycle;
   const recommendation = {

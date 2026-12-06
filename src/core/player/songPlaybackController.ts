@@ -11,6 +11,7 @@ import {
 import { applyParsedMetadata } from "./songMetadata";
 import { readReportedQuality } from '../services/playbackQuality';
 import { normalizeProxyPlayableUrl, canAnalyseMediaUrl } from '../services/playbackMediaUrl';
+import { preparePlaybackMedia, type PreparedPlaybackMedia } from '../services/playbackMedia';
 import type { AudioLifecycle } from "./useAudioLifecycle";
 import type { PlaybackControls } from "./usePlaybackControls";
 import type { PlaybackRecovery } from "./usePlaybackRecovery";
@@ -99,6 +100,7 @@ const beginPlaybackRequest = (
     refs.audio.current.pause();
     refs.audio.current.removeAttribute("src");
     refs.audio.current.load();
+    audio.replacePreparedMedia(null);
     runtime.setIsPlaying(false);
     audio.updateCurrentTimeState(0);
     runtime.setDuration(0);
@@ -191,8 +193,14 @@ const startResolvedAudio = async (
     kind: parsed.playbackAccount ? 'account' : resolution.cacheKey === null ? 'offline' : 'source',
     quality: readReportedQuality({ quality: parsed.playbackQuality }) ?? request.targetQuality,
   } satisfies PlaybackOrigin;
-  if (!configureAudioSource(dependencies, request, url, resolution.cacheKey, origin)) return;
+  let prepared: PreparedPlaybackMedia | null = null;
   try {
+    const mediaUrl = refs.forceNoCorsPlayback.current ? url : normalizeProxyPlayableUrl(url);
+    prepared = await preparePlaybackMedia(mediaUrl, origin.quality, request.signal);
+    if (request.requestId !== refs.playRequestId.current || request.signal.aborted) return;
+    if (!configureAudioSource(dependencies, request, prepared.url, resolution.cacheKey, origin)) return;
+    audio.replacePreparedMedia(prepared);
+    prepared = null;
     const activeAudio = await audio.resumeAudioContext();
     if (!activeAudio || request.requestId !== refs.playRequestId.current) return;
     await activeAudio.play();
@@ -212,6 +220,8 @@ const startResolvedAudio = async (
     if (request.requestId === refs.playRequestId.current) {
       handlePlayError(dependencies, request.fullSong, request.targetQuality, error);
     }
+  } finally {
+    prepared?.dispose();
   }
 };
 

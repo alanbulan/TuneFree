@@ -96,6 +96,38 @@ describe('原生音频元素事件', () => {
 });
 
 describe('播放器音频生命周期', () => {
+  it('macOS WebKit 保留原生音频输出，不接入会滞留跳转前声音的频谱链路', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15');
+    const Context = vi.fn();
+    vi.stubGlobal('AudioContext', Context);
+    const h = harness();
+    const view = renderHook(() => useAudioLifecycle(h.runtime, h.recommendation, h.recovery));
+    const audio = h.refs.audio.current!;
+    audio.src = 'blob:lossless'; audio.currentTime = 31;
+    act(() => view.result.current.initAudioContext());
+    expect(await view.result.current.resumeAudioContext()).toBe(audio);
+    expect(audio.currentTime).toBe(31);
+    expect(Context).not.toHaveBeenCalled();
+    expect(h.runtime.setAnalyser).not.toHaveBeenCalled();
+  });
+  it('换源、清空和卸载释放准备好的媒体，暂停和重建普通元素不提前释放', () => {
+    const h = harness();
+    const view = renderHook(() => useAudioLifecycle(h.runtime, h.recommendation, h.recovery));
+    const first = { url: 'blob:first', dispose: vi.fn() };
+    const second = { url: 'blob:second', dispose: vi.fn() };
+    act(() => view.result.current.replacePreparedMedia(first));
+    act(() => view.result.current.createAudioElement(false));
+    expect(first.dispose).not.toHaveBeenCalled();
+    act(() => view.result.current.replacePreparedMedia(second));
+    expect(first.dispose).toHaveBeenCalledOnce();
+    act(() => view.result.current.clearActiveAudioSource());
+    expect(second.dispose).toHaveBeenCalledOnce();
+    const last = { url: 'blob:last', dispose: vi.fn() };
+    act(() => view.result.current.replacePreparedMedia(last));
+    view.unmount();
+    expect(last.dispose).toHaveBeenCalledOnce();
+    expect(second.dispose).toHaveBeenCalledOnce();
+  });
   it('仅初始化一个元素，进度按阈值刷新，暂停停止帧，卸载释放音源与请求', () => {
     const h = harness(); h.runtime.isPlaying = true;
     const { result, rerender, unmount } = renderHook(

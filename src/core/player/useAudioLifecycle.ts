@@ -7,6 +7,7 @@ import type { PlayerRuntime } from "./usePlayerRuntime";
 import type { RecommendationPlayback } from "./useRecommendationPlayback";
 import type { PlayerRefs } from "./types";
 import { canAnalyseMediaUrl } from '../services/playbackMediaUrl';
+import { isMacWebKit, type PreparedPlaybackMedia } from '../services/playbackMedia';
 
 const cancelProgressFrame = (refs: PlayerRefs): void => {
   if (refs.progressFrame.current === null) return;
@@ -55,7 +56,9 @@ const connectAudioAnalyser = (
   restorePlainAudio: (media: HTMLAudioElement) => HTMLAudioElement,
 ): void => {
   const media = refs.audio.current;
-  if (refs.isIOS.current || refs.audioContext.current || !media) return;
+  // WebKit's MediaElementAudioSource can retain pre-seek audio for over a second.
+  // Keep the audible path on the media element until that engine supports aligned seeking.
+  if (refs.isIOS.current || isMacWebKit() || refs.audioContext.current || !media) return;
   // 没有 CORS 的跨域媒体接入 Web Audio 会被规范强制静音，不能为了频谱破坏播放。
   if (!media.crossOrigin && !canAnalyseMediaUrl(media.src)) return;
   let context: AudioContext | undefined;
@@ -92,6 +95,11 @@ export const useAudioLifecycle = (
 ) => {
   const { refs, isPlaying, setAnalyser, setCurrentTime, setDuration, setPlaybackOrigin } = runtime;
   const { mediaOrigin: mediaOriginRef } = refs;
+  const preparedMediaRef = useRef<PreparedPlaybackMedia | null>(null);
+  const replacePreparedMedia = useCallback((media: PreparedPlaybackMedia | null) => {
+    preparedMediaRef.current?.dispose();
+    preparedMediaRef.current = media;
+  }, []);
   const dependenciesRef = useRef({ runtime, recommendation, recovery });
   useLayoutEffect(() => {
     dependenciesRef.current = { runtime, recommendation, recovery };
@@ -108,11 +116,12 @@ export const useAudioLifecycle = (
       audio.removeAttribute("src");
       audio.load();
     }
+    replacePreparedMedia(null);
     updateCurrentTimeState(0);
     setDuration(0);
     mediaOriginRef.current = null;
     setPlaybackOrigin(null);
-  }, [refs, mediaOriginRef, setDuration, setPlaybackOrigin, updateCurrentTimeState]);
+  }, [refs, mediaOriginRef, setDuration, setPlaybackOrigin, updateCurrentTimeState, replacePreparedMedia]);
 
   const syncPlaybackTime = useCallback((force = false) => {
     const audio = refs.audio.current;
@@ -140,8 +149,8 @@ export const useAudioLifecycle = (
 
   useEffect(() => {
     createAudioElement(false);
-    return () => disposeAudio(refs);
-  }, [createAudioElement, refs]);
+    return () => { disposeAudio(refs); replacePreparedMedia(null); };
+  }, [createAudioElement, refs, replacePreparedMedia]);
 
   const restorePlainAudio = useCallback((media: HTMLAudioElement): HTMLAudioElement => {
     const settings = { src: media.src, time: media.currentTime, volume: media.volume,
@@ -235,8 +244,9 @@ export const useAudioLifecycle = (
 
   return useMemo(() => ({
     clearActiveAudioSource, syncPlaybackTime, createAudioElement,
+    replacePreparedMedia,
     initAudioContext, resumeAudioContext, updateCurrentTimeState, updateMediaSession, updatePositionState, getPlaybackClock,
-  }), [clearActiveAudioSource, createAudioElement, initAudioContext, syncPlaybackTime,
+  }), [clearActiveAudioSource, createAudioElement, initAudioContext, syncPlaybackTime, replacePreparedMedia,
     resumeAudioContext, updateCurrentTimeState, updateMediaSession, updatePositionState, getPlaybackClock]);
 };
 

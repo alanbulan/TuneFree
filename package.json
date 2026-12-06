@@ -1,6 +1,6 @@
 {
   "name": "tunefree-desktop",
-  "version": "1.1.51",
+  "version": "1.1.52",
   "private": true,
   "type": "module",
   "scripts": {
@@ -24,12 +24,14 @@
     "test:properties": "vitest run .property.test",
     "invariants:check": "node scripts/check-invariants.mjs",
     "history:check": "node scripts/check-bug-properties.mjs",
-    "benchmark:core": "node scripts/benchmark-core.mjs"
+    "benchmark:core": "node scripts/benchmark-core.mjs",
+    "test:audio-clock:macos": "node scripts/verify-macos-audio-clock.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
     "framer-motion": "^14.14.0",
     "lucide-react": "^1.84.0",
+    "mediabunny": "1.66.5",
     "opencc-js": "1.4.2",
     "pako": "^3.0.3",
     "qrc-decoder": "^1.0.2",

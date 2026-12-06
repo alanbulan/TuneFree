@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as playbackMedia from '../../services/playbackMedia';
 import type { Song } from "../../types";
 import { executeSongPlayback, type SongPlaybackDependencies } from "../songPlaybackController";
 import type { ParsedSongData, ParsedSongResolution } from "../types";
@@ -175,6 +176,7 @@ const createHarness = (options: Parameters<typeof createRuntimeDouble>[0] = {}):
       initAudioContext: vi.fn(),
       resumeAudioContext: vi.fn(async () => double.refs.audio.current),
       clearActiveAudioSource,
+      replacePreparedMedia: vi.fn(),
     },
     controls: { resumePlayback: vi.fn(() => Promise.resolve()) },
     recovery: { runRecovery },
@@ -210,8 +212,79 @@ const startPlayback = (harness: Harness, target: Song): { done: Promise<void> } 
 });
 
 describe("executeSongPlayback 竞态与取消", () => {
+  afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it('换歌后才完成的媒体准备被释放，不能覆盖新歌或再次起播', async () => {
+    const h = createHarness();
+    const prepared = deferred<playbackMedia.PreparedPlaybackMedia>();
+    vi.spyOn(playbackMedia, 'preparePlaybackMedia').mockReturnValueOnce(prepared.promise);
+    const first = startPlayback(h, song('first'));
+    await flushMicrotasks();
+    h.pending[0].resolve({ parsed: parsedFor('first'), cacheKey: 'first' });
+    await flushMicrotasks();
+    const next = startPlayback(h, song('next'));
+    await flushMicrotasks();
+    h.pending[1].resolve({ parsed: parsedFor('next'), cacheKey: 'next' });
+    await next.done;
+    const dispose = vi.fn();
+    prepared.resolve({ url: 'blob:stale', dispose });
+    await first.done;
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(h.double.audio.src).toBe('https://cdn.example.com/next.mp3');
+    expect(h.double.audio.play).toHaveBeenCalledOnce();
+    expect(h.runRecovery).not.toHaveBeenCalled();
+  });
+
+  it('准备期间播放器卸载时释放媒体，不触发恢复或播放', async () => {
+    const h = createHarness();
+    const prepared = deferred<playbackMedia.PreparedPlaybackMedia>();
+    vi.spyOn(playbackMedia, 'preparePlaybackMedia').mockReturnValueOnce(prepared.promise);
+    const playback = startPlayback(h, song('a'));
+    await flushMicrotasks();
+    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'a' });
+    await flushMicrotasks();
+    h.double.refs.audio.current = null;
+    const dispose = vi.fn();
+    prepared.resolve({ url: 'blob:unmounted', dispose });
+    await playback.done;
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(h.double.audio.play).not.toHaveBeenCalled();
+    expect(h.runRecovery).not.toHaveBeenCalled();
+  });
+
+  it('取消媒体准备不会错误降音质，真正失败仍走既有恢复流程', async () => {
+    const h = createHarness();
+    const prepare = vi.spyOn(playbackMedia, 'preparePlaybackMedia');
+    prepare.mockRejectedValueOnce(abortError());
+    const first = startPlayback(h, song('a'));
+    await flushMicrotasks();
+    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'a' });
+    await first.done;
+    expect(h.runRecovery).not.toHaveBeenCalled();
+    prepare.mockRejectedValueOnce(new Error('unreadable FLAC'));
+    const next = startPlayback(h, song('b'));
+    await flushMicrotasks();
+    h.pending[1].resolve({ parsed: parsedFor('b'), cacheKey: 'b' });
+    await next.done;
+    expect(h.runRecovery).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'playRejected' }));
+    expect(h.double.audio.play).not.toHaveBeenCalled();
+  });
+
+  it('配置媒体抛错时仍释放尚未移交给播放器的临时 URL', async () => {
+    const h = createHarness();
+    const dispose = vi.fn();
+    vi.spyOn(playbackMedia, 'preparePlaybackMedia').mockResolvedValueOnce({ url: 'blob:prepared', dispose });
+    h.double.audio.load.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('load failed'); });
+    const playback = startPlayback(h, song('a'));
+    await flushMicrotasks();
+    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'a' });
+    await playback.done;
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(h.double.audio.play).not.toHaveBeenCalled();
+    expect(h.runRecovery).toHaveBeenCalledOnce();
   });
 
   it("丢弃被新请求取代的旧解析结果", async () => {
