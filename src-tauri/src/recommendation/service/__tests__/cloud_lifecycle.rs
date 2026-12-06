@@ -33,6 +33,41 @@ fn current_job(task: &CloudJobTask) -> RecommendationJob {
 }
 
 #[tokio::test]
+async fn delayed_publication_keeps_the_persisted_result_timestamp() {
+    let _credentials = Credentials::new().await;
+    let app = mock_app();
+    let task = prepared_task(&app, "http://127.0.0.1:1");
+    let publication = task.publication.lock();
+    let worker = task.clone();
+    let saving = std::thread::spawn(move || persist_success(&worker, worker.local.clone()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let saved = loop {
+        let saved = super::super::super::storage::load_latest_cloud_recommendation_job(
+            &task.conn.lock(),
+            "home",
+        )
+        .unwrap();
+        if let Some(saved) = saved {
+            if catalog::now_ms() > saved.result_updated_at {
+                break Some(saved);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    drop(publication);
+    saving.join().unwrap();
+    let saved = saved.expect("结果应先落库，再等待发布锁");
+    let completed = current_job(&task);
+    assert!(matches!(completed.status, RecommendationJobStatus::Done));
+    assert_eq!(completed.items.len(), saved.items.len());
+    assert_eq!(completed.result_updated_at, saved.result_updated_at);
+    assert!(completed.updated_at > saved.result_updated_at);
+}
+
+#[tokio::test]
 async fn terminal_jobs_ignore_late_snapshot_writes_and_error_callbacks() {
     let _credentials = Credentials::new().await;
     let app = mock_app();
