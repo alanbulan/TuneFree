@@ -8,7 +8,7 @@ The baseline is `e40cb5bc86815bf65781614bb071238296e72aa4` on `tauri`. The worki
 | --- | --- | --- |
 | 100x faster | 300-line karaoke parsing is 15.1x faster in Node. The browser lyric event-to-DOM update is 7.8x faster. | Neither measures whole-app latency. Frame-wait time did not improve consistently. |
 | Delete half the code | After the three follow-up fixes, production files contain 55,794 physical lines instead of 55,700, a net increase of 94 lines. | The data migration adds code. The earlier safe deletions remain, but there is no current net reduction. |
-| Every fixed bug becomes a property | 18 property files contain 39 generated properties, two finite exhaustive checks and three fixed regressions. Another generated property checks recommendation IPC compatibility. | The history map is incomplete at individual-bug level. |
+| Every fixed bug becomes a property | 18 property files contain 39 generated properties, three finite exhaustive checks and three fixed regressions. Another generated property checks recommendation IPC compatibility. | The history map is incomplete at individual-bug level. |
 | Prove invariants or find counterexamples | Four mathematical models pass Z3. Queue, lyric, filename and frontend identity counterexamples have fixes and regression checks. | Public-suffix and native key counterexamples are now fixed and checked. These remain bounded tests, not a proof of the whole program. |
 
 The initial measurements below are retained as dated evidence. The follow-up section records the final fixes and current checks.
@@ -108,11 +108,11 @@ The census counts physical lines, including comments, blanks and inline Rust tes
 
 ## Properties and historical coverage
 
-The current dedicated suite contains 39 fast-check properties, two finite exhaustive checks and three fixed regressions across 18 files. Generated tests use seed `20261206` and 300 runs by default. Final stress verification used seed `426712` and 1,500 runs per generated property. `PROPERTY_SEED`, `PROPERTY_RUNS` and `PROPERTY_PATH` support replay. Invalid run counts fail instead of allowing vacuous success.
+The current dedicated suite contains 39 fast-check properties, three finite exhaustive checks and three fixed regressions across 18 files. Generated tests use seed `20261206` and 300 runs by default. Final stress verification used seed `426712` and 1,500 runs per generated property. `PROPERTY_SEED`, `PROPERTY_RUNS` and `PROPERTY_PATH` support replay. Invalid run counts fail instead of allowing vacuous success.
 
 Generators cover queue permutations and duplicate identities, shuffle stability, cache LRU and TTL commands, pagination idempotence, lyric timing formats and offsets, punctuation conservation, URL signing and proxy normalization, circuit cooldown isolation, account cancellation, failed persistence, geometry and release metadata. GD protocol tests compare MD5 with Node's independent implementation and exercise the complete autosource POST path with Unicode and reserved URL characters.
 
-The recovery test covers 270 input classes, then follows each to its terminal state. The release test evaluates the actual workflow conditions over 512 signing combinations and 32 upload combinations. These finite checks do not run GitHub's scheduler or prove asynchronous audio behavior.
+The recovery test covers 270 input classes, then follows each to its terminal state. The release test evaluates the actual workflow conditions over 512 signing combinations and 32 upload combinations for each of LF and CRLF checkouts. These finite checks do not run GitHub's scheduler or prove asynchronous audio behavior.
 
 One additional generated React test checks that recommendation full sync and subsequent membership deltas use the same native database key. It lives in `RecommendationSyncBridge.test.tsx` and runs in the full suite, outside the filename-filtered property command.
 
@@ -142,8 +142,8 @@ The native counterexample `{source:'qq', id:'a:b'}` versus `{source:'qq:a', id:'
 | Check | Result |
 | --- | --- |
 | Baseline frontend | 153 files, 1,333 tests passed |
-| Final frontend coverage | 171 files, 1,379 tests passed; lines 100%, branches 92.34% |
-| Generated properties and exhaustive checks | 18 files, 44 checks passed with seed 426712 and 1,500 generated runs |
+| Final frontend coverage | 171 files, 1,380 tests passed; lines 100%, branches 92.34% |
+| Generated properties and exhaustive checks | 18 files, 45 checks passed with seed 426712 and 1,500 generated runs |
 | TypeScript, strict indexed-access config, oxlint | Passed |
 | Architecture, IPC and vendor checks | Passed, including 50 commands and 15 IPC data structures |
 | Production Chromium end-to-end | 32 passed on isolated port 3117 |
@@ -201,3 +201,5 @@ The following poteto principles changed concrete decisions.
 - **Never Block on the Human** kept reversible local validation moving without requesting repeated permission.
 
 The three annotated defects are fixed in the v1.1.51 release source. The four original broad targets remain unachieved. Historical coverage is partial, formal proofs cover models, and Windows/Linux native behavior remains untested.
+
+The first v1.1.51 Actions attempt found that the new workflow property parser assumed LF line endings. A local CRLF reproduction failed before normalization. The parser now checks both LF and CRLF; the full local suite passes 1,380 tests. The failed attempt published no assets.

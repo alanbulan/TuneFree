@@ -2898,15 +2898,15 @@
   "verification": {
     "frontend": {
       "files": 171,
-      "tests": 1379,
+      "tests": 1380,
       "lineCoveragePercent": 100,
       "branchCoveragePercent": 92.34
     },
     "properties": {
       "files": 18,
-      "checks": 44,
+      "checks": 45,
       "generated": 39,
-      "exhaustive": 2,
+      "exhaustive": 3,
       "fixedRegressions": 3,
       "seed": 426712,
       "runs": 1500
@@ -2921,12 +2921,12 @@
     "nativeSmoke": "passed",
     "logs": {
       "frontend": {
-        "path": "/tmp/tunefree-fixes-coverage.log",
-        "sha256": "714e36a2cff364925d5653d8e4b05dc4cf349fc0b6582f7faa0baa476ba9318d"
+        "path": "/tmp/tunefree-v1.1.51-coverage-crlf.log",
+        "sha256": "b137019abcdf16cc9749dd64b8d5e0e5f513d180498d66116a19c059db395433"
       },
       "properties": {
-        "path": "/tmp/tunefree-fixes-properties.log",
-        "sha256": "93cb54477faf87c5296c0d40b3b4ae833659ae99035de3ecc7ce220460b1927f"
+        "path": "/tmp/tunefree-v1.1.51-properties-crlf.log",
+        "sha256": "162bd367b54aeeea14ee813aafd0491f5f069fd616ac7dc3d9bcb1f0219ff507"
       },
       "browser": {
         "path": "/tmp/tunefree-fixes-e2e.log",
@@ -11093,5 +11093,14 @@
     "migrationLimit": "Existing overwritten metadata cannot be reconstructed. Ambiguous orphan references stay separate from known songs.",
     "deployment": "Local fix verification preceded release authorization. v1.1.51 is now prepared for GitHub Actions; final publication must be verified through the release run. No real user database was migrated during development.",
     "annotationId": "5d772dff-d563-494a-bd50-5931abd5e734"
+  },
+  "releaseCrlfFix": {
+    "failedRuns": [
+      47632846446,
+      47632843501
+    ],
+    "cause": "Workflow property parser assumed LF; Windows checkout used CRLF",
+    "fix": "Normalize line endings and exhaust both LF and CRLF fixtures",
+    "productionSourceChanged": false
   }
 }
