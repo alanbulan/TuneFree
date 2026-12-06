@@ -6,8 +6,8 @@ import { expect, it } from 'vitest';
 const workflow = readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8');
 const statuses = ['success', 'failure', 'cancelled', 'skipped'];
 
-function jobCondition(name) {
-  const job = workflow.split(`\n  ${name}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
+function jobCondition(name, source) {
+  const job = source.replace(/\r\n/g, '\n').split(`\n  ${name}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
   const expression = /if: >-\s*\$\{\{([\s\S]*?)\}\}/.exec(job)?.[1];
   const dependencies = /needs: \[([^\]]+)\]/.exec(job)?.[1].split(',').map(value => value.trim());
   expect(expression).toBeTruthy();
@@ -22,9 +22,10 @@ function jobCondition(name) {
   };
 }
 
-it('the actual signing and upload conditions handle every dependency result combination', () => {
-  const signs = jobCondition('sign-and-manifest');
-  const uploads = jobCondition('upload-and-publish');
+it.each(['\n', '\r\n'])('the actual signing and upload conditions handle every dependency result combination with %j line endings', (newline) => {
+  const source = workflow.replace(/\r?\n/g, newline);
+  const signs = jobCondition('sign-and-manifest', source);
+  const uploads = jobCondition('upload-and-publish', source);
   for (const prepared of statuses) for (const windows of statuses) for (const macos of statuses) {
     for (const cancelled of [false, true]) for (const event of ['push', 'workflow_dispatch']) {
       for (const platform of ['windows', 'macos']) {
