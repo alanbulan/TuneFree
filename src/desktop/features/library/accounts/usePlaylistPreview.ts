@@ -15,63 +15,59 @@ export function usePlaylistPreview(account: PlatformAccount, playlist: PlatformP
   const [working, setWorking] = useState(false);
   const [reading, setReading] = useState(false);
   const [actionError, setActionError] = useState('');
-  const mounted = useRef(true);
-  const version = useRef(0);
-  const actionVersion = useRef(0);
+  const action = useRef<AbortController | null>(null);
   const active = useRef(false);
   const fullSongs = useRef<Song[] | null>(null);
   const songs = useMemo(() => result ? importedPlatformSongs(result) : [], [result]);
   const chosen = useMemo(() => [...selected.values()].sort((a, b) => a.index - b.index).map((item) => item.song), [selected]);
   const pageSelected = songs.length > 0 && songs.every((song) => selected.has(getSongKey(song)));
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; actionVersion.current += 1; };
-  }, []);
+  useEffect(() => () => action.current?.abort(), []);
 
   useEffect(() => {
-    const current = ++version.current;
+    const controller = new AbortController();
+    const { signal } = controller;
     const load = async () => {
+      if (signal.aborted) return;
       setLoading(true); setError('');
       try {
-        const next = await platformAccounts.preview(account.platform, playlist.id, page);
-        if (current === version.current) setResult(next);
+        const next = await platformAccounts.preview(account.platform, playlist.id, page, signal);
+        if (!signal.aborted) setResult(next);
       } catch (failure) {
-        if (current !== version.current) return;
+        if (signal.aborted) return;
         const parsed = toIpcError(failure); setError(parsed.message);
         if (parsed.code === 'AUTH_REQUIRED') markExpired(account.platform);
-      } finally { if (current === version.current) setLoading(false); }
+      } finally { if (!signal.aborted) setLoading(false); }
     };
     void Promise.resolve(retry).then(load);
-    return () => { version.current += 1; };
+    return () => controller.abort();
   }, [account.platform, playlist.id, page, retry, markExpired]);
 
   const cancelRead = () => {
-    actionVersion.current += 1; active.current = false;
+    action.current?.abort(); active.current = false;
     setWorking(false); setReading(false);
   };
 
-  const run = async (operation: (valid: () => boolean) => Promise<void>) => {
+  const run = async (operation: (signal: AbortSignal) => Promise<void>) => {
     if (active.current || account.state === 'expired') return;
-    const current = ++actionVersion.current;
-    const valid = () => mounted.current && actionVersion.current === current;
-    const report = (failure: unknown) => {
-      if (!valid()) return;
+    action.current?.abort();
+    action.current = new AbortController();
+    const { signal } = action.current;
+    active.current = true; setWorking(true); setActionError('');
+    try { await operation(signal); } catch (failure) {
+      if (signal.aborted) return;
       const parsed = toIpcError(failure); setActionError(parsed.message);
       if (parsed.code === 'AUTH_REQUIRED') markExpired(account.platform);
-    };
-    active.current = true; setWorking(true); setActionError('');
-    try { await operation(valid); } catch (failure) { report(failure); }
-    finally {
-      if (valid()) { active.current = false; setWorking(false); setReading(false); }
+    } finally {
+      if (!signal.aborted) { active.current = false; setWorking(false); setReading(false); }
     }
   };
 
-  const readAll = async (valid: () => boolean) => {
+  const readAll = async (signal: AbortSignal) => {
     if (fullSongs.current) return fullSongs.current;
     setReading(true);
-    const payload = await platformAccounts.import(account.platform, playlist.id);
-    if (!valid()) return null;
+    const payload = await platformAccounts.import(account.platform, playlist.id, signal);
+    signal.throwIfAborted();
     const complete = importedPlatformSongs(payload);
     if (complete.length === 0) throw new Error('这份歌单没有可读取的歌曲。');
     fullSongs.current = complete;
@@ -79,27 +75,27 @@ export function usePlaylistPreview(account: PlatformAccount, playlist: PlatformP
     return complete;
   };
 
-  const startPlayback = (queue: Song[], start: Song, valid: () => boolean) => {
+  const startPlayback = (queue: Song[], start: Song, signal: AbortSignal) => {
     void Promise.resolve(playQueue(queue, start)).catch((failure: unknown) => {
-      if (valid()) setActionError(toIpcError(failure).message);
+      if (!signal.aborted) setActionError(toIpcError(failure).message);
     });
   };
 
-  const playAll = (startSong?: Song) => run(async (valid) => {
-    const complete = await readAll(valid);
-    if (!complete || !valid()) return;
+  const playAll = (startSong?: Song) => run(async (signal) => {
+    const complete = await readAll(signal);
+    signal.throwIfAborted();
     const start = startSong ? complete.find((song) => isSameSong(song, startSong)) : complete[0];
     if (!start) throw new Error('这首歌曲已从歌单移除，请重新打开歌单。');
-    startPlayback(complete, start, valid);
+    startPlayback(complete, start, signal);
   });
 
-  const playSelected = () => run(async (valid) => {
-    if (chosen.length > 0) startPlayback(chosen, chosen[0], valid);
+  const playSelected = () => run(async (signal) => {
+    if (chosen.length > 0) startPlayback(chosen, chosen[0], signal);
   });
 
-  const selectAll = () => run(async (valid) => {
-    const complete = await readAll(valid);
-    if (complete && valid()) setSelected(new Map(complete.map((song, index) => [getSongKey(song), { song, index }])));
+  const selectAll = () => run(async (signal) => {
+    const complete = await readAll(signal);
+    if (!signal.aborted) setSelected(new Map(complete.map((song, index) => [getSongKey(song), { song, index }])));
   });
 
   const toggleSongs = (items: Song[], checked: boolean) => setSelected((previous) => {

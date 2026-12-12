@@ -40,7 +40,6 @@ export interface LxProviderInput {
   priority?: number;
   lyricsPriority?: number;
   fallback?: boolean | 'with-custom';
-  searchTier?: 'core' | 'extended';
   gdStudioQuota?: boolean;
   /** GD 等内置脚本可独立查询歌词和封面，无需先消耗一次 URL 请求。 */
   metadataRequiresUrl?: boolean;
@@ -73,8 +72,6 @@ const extractLyric = (result: unknown, source: string): string => {
   const romanization = pick(['rlyric', 'romalrc', 'roma', 'romanization']);
   const pronunciation = pick(['pronunciation']);
   const karaoke = pick(['karaoke', 'qrc', 'yrc', 'krc', 'klyric', 'mrc']);
-  if (!main && !translation && !romanization && !pronunciation && !karaoke) return '';
-  if (!translation && !romanization && !pronunciation && !karaoke) return main;
   return mergeLyricTracks({ main, translation, romanization, pronunciation, karaoke, source });
 };
 
@@ -315,7 +312,6 @@ export const createLxProvider = (input: LxProviderInput): MusicProvider => {
     ...(input.priority === undefined ? {} : { priority: input.priority }),
     ...(input.lyricsPriority === undefined ? {} : { lyricsPriority: input.lyricsPriority }),
     ...(input.fallback === undefined ? {} : { fallback: input.fallback }),
-    ...(input.searchTier === undefined ? {} : { searchTier: input.searchTier }),
     ...(input.gdStudioQuota === undefined ? {} : { gdStudioQuota: input.gdStudioQuota }),
     getUrl: async (request) => {
       const hasId = String(request.id ?? '').trim().length > 0;

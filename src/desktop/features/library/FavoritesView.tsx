@@ -1,24 +1,16 @@
-import { useLibrary } from '../../../core/contexts/LibraryContext';
+import { useLibraryActions, useLibraryData } from '../../../core/contexts/LibraryContext';
 import { usePlayerActions, usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
-import { useToast } from '../../components/ToastHost';
+import { useFavoriteAction } from '../../hooks/useFavoriteAction';
 import SongTable from '../../components/SongTable';
 import PlayAllButtons from './PlayAllButtons';
 import type { Song } from '../../../core/types';
 
 export default function FavoritesView() {
-  const { favorites, toggleFavorite, isFavorite, reorderPlaylistSongs } = useLibrary();
+  const { favorites } = useLibraryData();
+  const { reorderPlaylistSongs } = useLibraryActions();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
   const { playQueue } = usePlayerActions();
   const { currentSong, isPlaying } = usePlayerNowPlaying();
-  const { showToast } = useToast();
-
-  const handleFavorite = (song: Song) => {
-    const wasFavorite = isFavorite(song.id, song.source);
-    if (!toggleFavorite(song)) return;
-    showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-      label: '撤销',
-      onClick: () => toggleFavorite(song),
-    });
-  };
 
   return (
     <section className={`favorites-view${favorites.length > 0 ? ' is-viewport-fill' : ''}`}>
@@ -42,7 +34,7 @@ export default function FavoritesView() {
         // 而不是只播这一首、让队列停在上一个列表。
         onPlay={(song: Song) => void playQueue(favorites, song)}
         onFavorite={handleFavorite}
-        isFavorite={(song: Song) => isFavorite(song.id, song.source)}
+        isFavorite={isFavorite}
         onReorder={(from, to) => { reorderPlaylistSongs('favorites', from, to); }}
         scrollMode={favorites.length > 0 ? 'fill' : 'virtual'}
       />

@@ -27,6 +27,65 @@ fn metadata() -> DownloadMetadataInput {
     }
 }
 
+#[tokio::test]
+async fn pre_registration_cancellation_prevents_network_and_disk_work() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = fixture_for(Some(address));
+    let url = format!("http://{TEST_AUDIO_HOST}:{}/cancel", address.port());
+    assert!(!cancel_download(fixture.app.state(), "pending".to_owned()).unwrap());
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        download(&fixture, &url, "cancelled.mp3", "pending"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.err().unwrap().code, ErrorCode::Cancelled);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), listener.accept())
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_dir(&fixture.dir.0).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn repeated_download_preparation_sweeps_only_once_per_directory() {
+    let fixture = fixture_for(None);
+    let dir = &fixture.dir.0;
+    let abandoned = || {
+        let staged = StagedDownload::create(dir, "old.mp3").unwrap();
+        let partial = std::fs::read_dir(dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let backup = dir.join("backup");
+        std::fs::rename(&partial, &backup).unwrap();
+        drop(staged);
+        std::fs::rename(backup, &partial).unwrap();
+        partial
+    };
+    let registry = fixture.app.state::<DownloadTaskRegistry>();
+    let first = abandoned();
+    let prepare = || {
+        prepare_download_paths(
+            fixture.app.handle().clone(),
+            "new.mp3".to_owned(),
+            &registry,
+            SystemTime::now() + Duration::from_secs(7200),
+        )
+    };
+    drop(prepare().await.unwrap());
+    assert!(!first.exists());
+    let second = abandoned();
+    for _ in 1..10 {
+        drop(prepare().await.unwrap());
+    }
+    assert!(second.exists());
+}
+
 async fn response_server(
     response: &'static [u8],
 ) -> (SocketAddr, String, tokio::task::JoinHandle<String>) {
@@ -94,7 +153,7 @@ async fn successful_command_commits_audio_metadata_and_progress_then_releases_th
         .all(|event| event["taskId"] == "download:ok" && event["url"] == url));
     let registry = fixture.app.state::<DownloadTaskRegistry>();
     assert!(registry.tasks.lock().is_empty());
-    assert!(registry.active_partial_snapshot().is_empty());
+    assert_eq!(std::fs::read_dir(&fixture.dir.0).unwrap().count(), 2);
     assert!(!cancel_download(fixture.app.state(), "download:ok".into()).unwrap());
     fixture.app.unlisten(listener);
 }

@@ -14,7 +14,7 @@
  * 「不适用」而不是「坏了」，算进失败会误伤正常通道（大量歌曲本来就没有歌词）。
  */
 
-export type SourceCapability = 'url' | 'lyrics' | 'pic' | 'search' | 'full';
+export type SourceCapability = 'url' | 'lyrics' | 'pic' | 'search';
 
 /**
  * 熔断打开时抛出：该平台的能力已被暂时摘掉，不该再发请求。

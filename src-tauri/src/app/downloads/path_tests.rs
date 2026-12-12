@@ -1,4 +1,7 @@
+use super::super::files::audio_file;
+use super::super::staging::StagedDownload;
 use super::*;
+use std::collections::HashSet;
 
 fn temp_test_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -138,12 +141,13 @@ fn reserved_download_names_can_be_reserved_and_looked_up_repeatedly() {
     let dir = temp_test_dir("reserved-round-trip");
     for original in ["CON.mp3", "NUL.flac", "COM1.wav", "LPT9.m4a"] {
         for _ in 0..2 {
-            let (path, name) =
-                unique_download_path(&dir, original, None, AUDIO_FILE_EXTENSIONS).unwrap();
+            let (path, name) = StagedDownload::create(&dir, original)
+                .unwrap()
+                .publish()
+                .unwrap();
             std::fs::write(&path, b"audio").unwrap();
-            let resolved =
-                verified_existing_download_path(&dir, &name, AUDIO_FILE_EXTENSIONS).unwrap();
-            assert_eq!(resolved, path.canonicalize().unwrap());
+            let (resolved, _) = audio_file(&dir, &name).unwrap();
+            assert_eq!(resolved, path);
             assert_eq!(std::fs::read(resolved).unwrap(), b"audio");
         }
     }
@@ -155,15 +159,18 @@ fn unique_download_path_never_overwrites_an_existing_file() {
     let dir = temp_test_dir("unique-path");
     std::fs::write(dir.join("track.mp3"), b"first").unwrap();
 
-    let (path, filename) =
-        unique_download_path(&dir, "track.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap();
+    let (path, filename) = StagedDownload::create(&dir, "track.mp3")
+        .unwrap()
+        .publish()
+        .unwrap();
 
     assert_eq!(filename, "track (1).mp3");
     assert!(path.exists());
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
-    // 占位后立即再次申请必须分配下一个编号，不依赖调用方提前写入内容。
-    let (second_path, second_name) =
-        unique_download_path(&dir, "track.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS).unwrap();
+    let (second_path, second_name) = StagedDownload::create(&dir, "track.mp3")
+        .unwrap()
+        .publish()
+        .unwrap();
     assert_eq!(second_name, "track (2).mp3");
     assert!(second_path.exists());
     assert_eq!(std::fs::read(dir.join("track.mp3")).unwrap(), b"first");
@@ -171,13 +178,15 @@ fn unique_download_path_never_overwrites_an_existing_file() {
 }
 
 #[test]
-fn unique_download_path_reserves_distinct_files_concurrently_with_create_new() {
+fn concurrent_publications_produce_distinct_files() {
     let dir = temp_test_dir("unique-concurrent");
     let handles: Vec<_> = (0..8)
         .map(|_| {
             let dir = dir.clone();
             std::thread::spawn(move || {
-                unique_download_path(&dir, "same.mp3", Some("mp3"), AUDIO_FILE_EXTENSIONS)
+                StagedDownload::create(&dir, "same.mp3")
+                    .unwrap()
+                    .publish()
                     .unwrap()
                     .1
             })
@@ -197,15 +206,12 @@ fn verified_existing_download_path_rejects_traversal_and_missing_files() {
     let dir = temp_test_dir("verified-existing");
     std::fs::write(dir.join("track.mp3"), b"audio").unwrap();
 
-    let resolved =
-        verified_existing_download_path(&dir, "track.mp3", AUDIO_FILE_EXTENSIONS).unwrap();
-    assert!(resolved.starts_with(canonicalize_dir(dir.clone()).unwrap()));
+    let (resolved, _) = audio_file(&dir, "track.mp3").unwrap();
+    assert_eq!(resolved.parent().unwrap(), dir);
 
-    let traversal =
-        verified_existing_download_path(&dir, "../track.mp3", AUDIO_FILE_EXTENSIONS).unwrap_err();
+    let traversal = audio_file(&dir, "../track.mp3").unwrap_err();
     assert_eq!(traversal.code, ErrorCode::InvalidArgument);
-    let missing =
-        verified_existing_download_path(&dir, "absent.mp3", AUDIO_FILE_EXTENSIONS).unwrap_err();
+    let missing = audio_file(&dir, "absent.mp3").unwrap_err();
     assert_eq!(missing.code, ErrorCode::NotFound);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -254,29 +260,32 @@ fn choose_default_download_dir_without_exe_dir_uses_os_subdir() {
 fn download_dir_config_round_trips_and_reset_tolerates_a_missing_file() {
     let dir = temp_test_dir("dir-config");
     let config = dir.join(DOWNLOAD_DIR_CONFIG_FILE);
-    assert_eq!(read_download_dir_config(&config), None);
+    assert_eq!(read_download_dir_config(&config).unwrap(), None);
 
     let approved = dir.join("音乐库");
     write_download_dir_config(&config, &approved).unwrap();
-    assert_eq!(read_download_dir_config(&config), Some(approved));
+    assert_eq!(read_download_dir_config(&config).unwrap(), Some(approved));
 
     // reset_download_dir 的核心：清除后回落默认目录，且重复清除不报错。
     remove_download_dir_config(&config).unwrap();
-    assert_eq!(read_download_dir_config(&config), None);
+    assert_eq!(read_download_dir_config(&config).unwrap(), None);
     remove_download_dir_config(&config).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
-fn blank_download_dir_config_is_treated_as_no_approval() {
+fn blank_download_dir_config_does_not_fall_back_to_another_directory() {
     let dir = temp_test_dir("dir-config-blank");
     let config = dir.join(DOWNLOAD_DIR_CONFIG_FILE);
     std::fs::write(&config, "   \r\n  ").unwrap();
-    assert_eq!(read_download_dir_config(&config), None);
+    assert_eq!(
+        read_download_dir_config(&config).unwrap_err().code,
+        ErrorCode::DownloadDirInvalid
+    );
 
     std::fs::write(&config, "  C:/Music/TuneFree \n").unwrap();
     assert_eq!(
-        read_download_dir_config(&config),
+        read_download_dir_config(&config).unwrap(),
         Some(PathBuf::from("C:/Music/TuneFree"))
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -311,20 +320,14 @@ fn only_the_download_preparation_path_cleans_up_partials() {
 }
 
 #[test]
-fn safe_join_keeps_files_inside_download_dir() {
+fn published_download_stays_inside_download_dir() {
     let dir = temp_test_dir("safe-join-test");
-    let (path, filename) = safe_join_download_dir(
-        &dir,
-        "Artist - Song.mp3",
-        Some("mp3"),
-        AUDIO_FILE_EXTENSIONS,
-    )
-    .unwrap();
+    let (path, filename) = StagedDownload::create(&dir, "Artist - Song.mp3")
+        .unwrap()
+        .publish()
+        .unwrap();
     assert_eq!(filename, "Artist - Song.mp3");
-    assert_eq!(
-        path.parent().unwrap(),
-        canonicalize_dir(dir.clone()).unwrap().as_path()
-    );
+    assert_eq!(path.parent().unwrap(), dir.as_path());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -349,108 +352,6 @@ fn choose_default_download_dir_uses_os_subdir_without_marker() {
     let missing_os = choose_default_download_dir(Some(exe_dir.clone()), None);
     assert_eq!(missing_os.unwrap_err().code, ErrorCode::DownloadDirInvalid);
     let _ = std::fs::remove_dir_all(exe_dir);
-}
-
-#[test]
-fn is_stale_partial_requires_a_provably_old_mtime() {
-    let now = SystemTime::now();
-    assert!(!is_stale_partial(None, now));
-    assert!(!is_stale_partial(
-        Some(now - Duration::from_secs(30 * 60)),
-        now
-    ));
-    // A future mtime (clock skew) must keep the file.
-    assert!(!is_stale_partial(Some(now + Duration::from_secs(60)), now));
-    assert!(is_stale_partial(
-        Some(now - STALE_PARTIAL_MAX_AGE - Duration::from_secs(1)),
-        now
-    ));
-}
-
-#[test]
-fn cleanup_keeps_fresh_partials_and_regular_files() {
-    let dir = temp_test_dir("cleanup-fresh");
-    let fresh = dir.join("track.mp3.partial-1");
-    let regular = dir.join("track.mp3");
-    std::fs::write(&fresh, b"partial").unwrap();
-    std::fs::write(&regular, b"audio").unwrap();
-
-    cleanup_stale_partials(&dir, &HashSet::new());
-
-    assert!(fresh.exists());
-    assert!(regular.exists());
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn cleanup_removes_stale_partials_but_skips_active_ones() {
-    let dir = temp_test_dir("cleanup-stale");
-    let stale = dir.join("stale.mp3.partial-1");
-    let active = dir.join("active.mp3.partial-2");
-    let regular = dir.join("track.mp3");
-    std::fs::write(&stale, b"partial").unwrap();
-    std::fs::write(&active, b"partial").unwrap();
-    std::fs::write(&regular, b"audio").unwrap();
-
-    let mut active_set = HashSet::new();
-    active_set.insert(active.clone());
-    // A far-future "now" makes every file look old, so only the active-set
-    // guard can save the tracked partial.
-    let future = SystemTime::now() + STALE_PARTIAL_MAX_AGE + Duration::from_secs(60);
-    cleanup_stale_partials_at(&dir, &active_set, future);
-
-    assert!(!stale.exists());
-    assert!(active.exists());
-    assert!(regular.exists());
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn cleanup_is_a_no_op_on_a_missing_directory() {
-    let missing = std::env::temp_dir().join(format!(
-        "tunefree-cleanup-missing-{}-{}",
-        std::process::id(),
-        now_millis()
-    ));
-    assert!(!missing.exists());
-    cleanup_stale_partials(&missing, &HashSet::new());
-    cleanup_stale_partials_at(&missing, &HashSet::new(), SystemTime::now());
-}
-
-#[test]
-fn cleanup_only_targets_partial_suffixed_files() {
-    let dir = temp_test_dir("cleanup-scope");
-    let keep = [
-        dir.join("track.mp3"),
-        dir.join("downloads.json"),
-        dir.join("partial.mp3"),
-        dir.join("track.mp3.partial"),
-    ];
-    for path in &keep {
-        std::fs::write(path, b"data").unwrap();
-    }
-    let stale = dir.join("track.mp3.partial-1700000000000");
-    std::fs::write(&stale, b"data").unwrap();
-
-    let future = SystemTime::now() + STALE_PARTIAL_MAX_AGE + Duration::from_secs(60);
-    cleanup_stale_partials_at(&dir, &HashSet::new(), future);
-
-    for path in &keep {
-        assert!(path.exists(), "{} 不应被清理", path.display());
-    }
-    assert!(!stale.exists());
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn partial_path_stays_beside_its_target_file() {
-    let target = PathBuf::from("/downloads").join("Artist - Song.mp3");
-    let partial = partial_path_for(&target).unwrap();
-
-    assert_eq!(partial.parent(), target.parent());
-    let name = partial.file_name().unwrap().to_string_lossy().to_string();
-    assert!(name.starts_with("Artist - Song.mp3.partial-"));
-    assert!(partial_path_for(Path::new("/")).is_err());
 }
 
 #[test]

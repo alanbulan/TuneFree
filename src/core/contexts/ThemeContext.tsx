@@ -22,6 +22,14 @@ export type { ThemeColor, ThemeMode } from '../utils/theme';
 
 const DESKTOP_LYRIC_WINDOW = 'desktop-lyric';
 
+const saveLyricSwitch = (key: string, value: boolean) => {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch (error) {
+    console.warn('保存桌面歌词开关失败:', error);
+  }
+};
+
 /** 主题变化后同步给歌词窗口；窗口未开启时静默失败即可。 */
 const notifyDesktopLyricTheme = (isDark: boolean, tokens: ThemeTokens, lyricFont: string) => {
   if (!isTauri()) return;
@@ -43,6 +51,7 @@ interface ThemeContextType {
   lyricFont: string;
   setLyricFont: (font: string) => void;
   showDesktopLyric: boolean;
+  pendingDesktopLyric: boolean | null;
   setShowDesktopLyric: (show: boolean) => void;
   lockDesktopLyric: boolean;
   desktopLyricError: string;
@@ -61,7 +70,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [themeColor, setThemeColorState] = useState<ThemeColor>(initialPreferences.themeColor);
   const [lyricSize, setLyricSizeState] = useState<number>(initialPreferences.lyricSize);
   const [lyricFont, setLyricFontState] = useState<string>(initialPreferences.lyricFont);
-  const [showDesktopLyric, setShowDesktopLyricState] = useState<boolean>(initialPreferences.showDesktopLyric);
+  const [showDesktopLyric, setShowDesktopLyricState] = useState(() => !isTauri() && initialPreferences.showDesktopLyric);
+  const [pendingDesktopLyric, requestDesktopLyric] = useState<boolean | null>(() => (
+    isTauri() ? initialPreferences.showDesktopLyric : null
+  ));
   const [lockDesktopLyric, setLockDesktopLyricState] = useState<boolean>(initialPreferences.lockDesktopLyric);
   const [desktopLyricStroke, setDesktopLyricStrokeState] = useState<boolean>(initialPreferences.desktopLyricStroke);
   const [desktopLyricError, setDesktopLyricError] = useState('');
@@ -94,16 +106,22 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem(THEME_STORAGE_KEYS.lyricFont, safeFont);
   }, []);
 
+  const confirmDesktopLyric = useCallback((show: boolean) => {
+    requestDesktopLyric(null);
+    setShowDesktopLyricState(show);
+    saveLyricSwitch(THEME_STORAGE_KEYS.showDesktopLyric, show);
+  }, []);
+
   const setShowDesktopLyric = useCallback((show: boolean) => {
     setDesktopLyricError('');
-    setShowDesktopLyricState(show);
-    localStorage.setItem(THEME_STORAGE_KEYS.showDesktopLyric, show ? 'true' : 'false');
-  }, []);
+    if (isTauri()) requestDesktopLyric(show);
+    else confirmDesktopLyric(show);
+  }, [confirmDesktopLyric]);
 
   const setLockDesktopLyric = useCallback((lock: boolean) => {
     lockDesktopLyricRef.current = lock;
     setLockDesktopLyricState(lock);
-    localStorage.setItem(THEME_STORAGE_KEYS.lockDesktopLyric, lock ? 'true' : 'false');
+    saveLyricSwitch(THEME_STORAGE_KEYS.lockDesktopLyric, lock);
   }, []);
 
   const setDesktopLyricStroke = useCallback((stroke: boolean) => {
@@ -158,29 +176,31 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     return () => mediaQuery.removeEventListener('change', applyTheme);
   }, [themeMode, themeColor, lyricSize, lyricFont]);
 
-  // 串行同步歌词窗口显隐，避免快速关闭/重开时旧命令覆盖最新状态。
   useEffect(() => {
-    if (!isTauri()) return;
-    const lifecycle = { cancelled: false };
+    if (pendingDesktopLyric === null) return;
+    let cancelled = false;
 
     desktopLyricCommandQueue.current = desktopLyricCommandQueue.current.catch(() => {}).then(async () => {
+      if (cancelled) return;
       try {
-        if (showDesktopLyric) {
+        if (pendingDesktopLyric) {
           await invokeCommand('show_desktop_lyric_window', { lock: lockDesktopLyricRef.current });
         } else {
           await invokeCommand('hide_desktop_lyric_window');
         }
+        if (!cancelled) confirmDesktopLyric(pendingDesktopLyric);
       } catch (err) {
+        if (cancelled) return;
         console.error('Tauri window management failed:', err);
-        if (showDesktopLyric && !lifecycle.cancelled) {
-          setDesktopLyricError(`桌面歌词未能打开：${toIpcError(err).message}`);
-          setShowDesktopLyricState(false);
-          localStorage.setItem(THEME_STORAGE_KEYS.showDesktopLyric, 'false');
-        }
+        const action = pendingDesktopLyric ? '打开' : '关闭';
+        const reason = toIpcError(err);
+        setDesktopLyricError(`桌面歌词未能${action}：${reason.message}`);
+        if (pendingDesktopLyric) requestDesktopLyric(false);
+        else confirmDesktopLyric(showDesktopLyric || reason.code === 'WINDOW_UNAVAILABLE');
       }
     });
-    return () => { lifecycle.cancelled = true; };
-  }, [showDesktopLyric]);
+    return () => { cancelled = true; };
+  }, [pendingDesktopLyric, showDesktopLyric, confirmDesktopLyric]);
 
   // 锁定变化只更新焦点和鼠标穿透，不触发布局恢复或窗口显隐。
   useEffect(() => {
@@ -205,6 +225,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     lyricFont,
     setLyricFont,
     showDesktopLyric,
+    pendingDesktopLyric,
     setShowDesktopLyric,
     lockDesktopLyric,
     desktopLyricError,
@@ -221,6 +242,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     lyricFont,
     setLyricFont,
     showDesktopLyric,
+    pendingDesktopLyric,
     setShowDesktopLyric,
     lockDesktopLyric,
     desktopLyricError,

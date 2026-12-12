@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type { AudioQuality, Song } from "../../types";
 import type { PlayerRefs } from "../types";
 import type { PlayerRuntime } from "../usePlayerRuntime";
+import { createPlaybackAttempt } from '../playbackAttempt';
 
 /** Minimal stand-in for the media element the player drives. */
 export interface FakeAudioElement {
@@ -82,8 +83,7 @@ export const createRuntimeDouble = (options: {
     audioContext: ref(null),
     sourceNode: ref(null),
     audioContextConnected: ref(false),
-    playRequestId: ref(0),
-    playAbort: ref<AbortController | null>(null),
+    attempt: ref(createPlaybackAttempt()),
     preloadAbort: ref<AbortController | null>(null),
     parsedSongCache: ref(new Map()),
     preloadedResolutionKey: ref<string | null>(null),
@@ -101,14 +101,11 @@ export const createRuntimeDouble = (options: {
     lastProgressTime: ref(0),
     play30LoggedKey: ref<string | null>(null),
     completeLoggedKey: ref<string | null>(null),
-    lyricRefreshKey: ref<string | null>(null),
     lyricBindings: ref(new Map()),
     lyricMismatchNoticedKey: ref<string | null>(null),
     recoveryStage: ref("initial"),
     forceNoCorsPlayback: ref(false),
-    activeParsedCacheKey: ref<string | null>(null),
     pendingQualityChange: ref(false),
-    refreshedResolutions: ref(new Map<string, string[]>()),
     playbackSessionId: ref<string | null>(null),
     failedRecommendationRequestId: ref<string | null>(null),
     failedRecommendationSongKeys: ref(new Set<string>()),

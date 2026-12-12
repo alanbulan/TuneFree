@@ -304,11 +304,8 @@ pub(crate) fn resolve_provider_config_unlocked_with_store(
 }
 
 pub fn load_recommendation_enabled(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT enabled FROM recommendation_settings WHERE id = 1",
-        [],
-        |row| Ok(row.get::<_, i64>(0)? != 0),
-    )
+    conn.prepare_cached("SELECT enabled FROM recommendation_settings WHERE id = 1")?
+        .query_row([], |row| row.get(0))
 }
 
 pub fn get_api_key(conn: &Connection) -> Result<String, String> {

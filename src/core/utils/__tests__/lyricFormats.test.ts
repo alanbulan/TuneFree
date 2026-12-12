@@ -39,6 +39,22 @@ describe('真实逐字格式与 offset 坐标', () => {
     expect(rows[1].words).toEqual([{ start: 3, duration: 0.5, text: 'Oh' }]);
   });
 
+  it('逐轨解包 XML 与裸 QRC 等价，轨道偏移、音译和部分逐字覆盖均不变', () => {
+    const main = '[00:01]你好\n[00:03]再见';
+    const translation = '[00:01]Hello\n[00:03]Bye';
+    const karaoke = '[500,1000]你(500,500)好(1000,500)\n[offset:500]';
+    const romanization = '[00:01]Ni hao';
+    const xml = (content: string) => `<QrcInfos><LyricInfo LyricContent="${content.replace(/\n/g, '&#10;')}" /></QrcInfos>`;
+    const raw = parseLyrics(mergeLyricTracks({ main, translation, karaoke, romanization }));
+    expect(raw[0].words?.map(({ start }) => start)).toEqual([1, 1.5]);
+    expect(raw[1].words).toBeUndefined();
+    const wrapped = mergeLyricTracks({ main: xml(main), translation: xml(translation), karaoke: xml(karaoke), romanization });
+    expect(parseLyrics(wrapped)).toEqual(raw);
+    expect(parseLyrics(mergeLyricTracks({ main, karaoke: '<QrcInfos><LyricInfo LyricContent="[00:02]损坏' })))
+      .toEqual(parseLyrics(main));
+    expect(parseLyrics('[00:01]LyricContent="字面值" />')[0].text).toBe('LyricContent="字面值" />');
+  });
+
   it('Enhanced LRC 前缀和零时长标点保留文字，没有源时长时不伪造末词演唱速度', () => {
     const row = parseLyrics('[00:01]前缀<00:01.20>你<00:01.50>，<00:01.50>好')[0];
     expect(row.words?.map((word) => word.text).join('')).toBe('前缀你，好');

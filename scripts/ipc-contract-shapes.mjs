@@ -104,6 +104,7 @@ export function checkCommandShapes(rustSource, commandSource, typeSource, names)
   const models = [
     ['DownloadMetadataInput', 'input'], ['DownloadedFile', 'output'],
     ['DownloadMetaEntry', 'output'], ['ResolvedPlayback', 'output'],
+    ['DownloadSummary', 'output'], ['PlatformPlaylistSong', 'output'],
     ['RecommendationJob', 'output'], ['LibrarySnapshot', 'input'], ['LibraryDelta', 'input'],
     ['LlmConfigInput', 'input'], ['LlmConfigView', 'output'], ['LocalServerInfo', 'output'],
     ['RuntimeInfo', 'output'],

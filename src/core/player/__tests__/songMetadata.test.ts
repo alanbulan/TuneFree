@@ -190,10 +190,12 @@ describe("resolved lyric binding", () => {
     const runtime = createRuntime(old);
     runtime.refs.lyricMismatchNoticedKey.current = 'kuwo:original-id';
     const next = applyParsedMetadata(runtime, old, old, { url: 'https://audio.test/new.mp3', pic: '', lrc: '', resolvedSource: 'qq', resolvedId: 'new' });
-    expect(next.lrc).toBe(''); expect(runtime.refs.queue.current[0].lrc).toBe('');
+    expect(next.lrc).toBe(''); expect(runtime.refs.queue.current[0]).toBe(old);
     expect(runtime.refs.lyricMismatchNoticedKey.current).toBeNull();
     expect(updateLyrics(runtime, old, { source: 'qq', id: 'new' }, '[00:01]新录音')).toBe(true);
     expect(runtime.refs.currentSong.current?.lrc).toBe('[00:01]新录音');
+    expect(runtime.refs.queue.current[0]).toBe(old);
+    expect(runtime.commitQueue).not.toHaveBeenCalled();
   });
 
   it('相同录音绑定仍按文本与质量补充，错误时标不能覆盖正确轨', () => {

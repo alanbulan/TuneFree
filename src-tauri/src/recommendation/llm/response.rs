@@ -128,8 +128,6 @@ fn candidate_from_item(item: RecommendationItem) -> Candidate {
         profile_score: 0.0,
         artist_match: 0.0,
         source_preference: 0.0,
-        recent_penalty: 0.0,
-        dismiss_penalty: 0.0,
         quality_bonus: 0.0,
         freshness_bonus: 0.0,
         diversity_seed_score: 0.0,

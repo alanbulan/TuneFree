@@ -94,10 +94,29 @@ const tfBuildRequestBody = (settings, headers) => {
   return tfToBytes(body);
 };
 
+let tfStrictUtf8;
+const tfResponseText = (raw, allowGb18030) => {
+  if (!allowGb18030) return tfStringFromBytes(raw, 'utf-8');
+  try {
+    if (!tfStrictUtf8) tfStrictUtf8 = new TextDecoder('utf-8', { fatal: true });
+    return tfStrictUtf8.decode(raw);
+  } catch {
+    const text = tfStringFromBytes(raw, 'utf-8');
+    try {
+      const alternate = new TextDecoder('gb18030').decode(raw);
+      const artifacts = (value) => (value.match(/�/g) || []).length;
+      return artifacts(alternate) < artifacts(text) ? alternate : text;
+    } catch {
+      return text;
+    }
+  }
+};
+
 /* 把 Rust 源代理的信封还原成洛雪 request 的回调响应。 */
-const tfBuildResponse = (envelope) => {
-  const raw = tfDecodeBase64(envelope.bodyBase64 || '');
-  const text = tfStringFromBytes(raw, 'utf-8');
+const tfBuildResponse = (envelope, allowGb18030) => {
+  const bytes = tfDecodeBase64(envelope.bodyBase64 || '');
+  const raw = new TFBuffer(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const text = tfResponseText(raw, allowGb18030);
   const contentType = tfHeaderValue(envelope.headers, 'content-type');
   let body = text;
   if (/json/i.test(contentType) || /^\s*[\[{]/.test(text)) {
@@ -118,7 +137,7 @@ const tfBuildResponse = (envelope) => {
     statusMessage: envelope.statusText,
     headers,
     body,
-    raw: new TFBuffer(raw),
+    raw,
   };
 };
 
@@ -132,7 +151,7 @@ const tfSettle = (callId, error, envelope) => {
     entry.reject(failure);
     return;
   }
-  const response = tfBuildResponse(envelope || {});
+  const response = tfBuildResponse(envelope || {}, entry.allowGb18030);
   if (entry.callback) entry.callback(null, response);
   entry.resolve(response);
 };
@@ -152,7 +171,11 @@ const tfRequest = (url, options, callback) => {
   tfCallSeq += 1;
   const callId = 'lx-call-' + tfCallSeq;
   const promise = new Promise((resolve, reject) => {
-    tfPending[callId] = { callback: typeof callback === 'function' ? callback : null, resolve, reject };
+    tfPending[callId] = {
+      callback: typeof callback === 'function' ? callback : null,
+      allowGb18030: settings.fallbackEncoding === 'gb18030',
+      resolve, reject,
+    };
   });
   // 脚本多数只传回调；这里吞掉无人处理的拒绝，避免噪音。
   promise.catch(() => {});

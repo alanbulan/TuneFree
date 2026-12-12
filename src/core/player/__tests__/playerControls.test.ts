@@ -25,7 +25,7 @@ const harness = (current = song('a')) => {
     logPlaybackEvent: vi.fn(), resetPlaybackState: vi.fn(),
   } as unknown as RecommendationPlayback;
   const resolver = { preloadNextSong: vi.fn(), getParsedSongCacheKey: vi.fn(() => 'current-account') } as unknown as SongResolver;
-  const recovery = { evictActiveParsedSong: vi.fn() } as unknown as ReturnType<typeof usePlaybackRecovery>;
+  const recovery = { evictActiveParsedSong: vi.fn(), retryCachedSongResolution: vi.fn() } as unknown as ReturnType<typeof usePlaybackRecovery>;
   const mount = () => renderHook(() => usePlaybackControls(double.runtime, audio, resolver, recommendation, recovery));
   return { ...double, audioLifecycle: audio, recommendation, resolver, recovery, mount };
 };
@@ -36,7 +36,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('播放控制的真实状态边界', () => {
   it('账号切换后继续播放重新解析，禁止复用旧会话链接', async () => {
     const h = harness(); h.audio.src = 'https://audio.test/previous-account.mp3';
-    h.refs.activeParsedCacheKey.current = 'previous-account';
+    h.refs.attempt.current.candidate = { cacheKey: 'previous-account', url: h.audio.src };
     const { result } = h.mount();
     await act(() => result.current.resumePlayback());
     expect(h.refs.playSong.current).toHaveBeenCalledWith(song('a'));
@@ -46,18 +46,16 @@ describe('播放控制的真实状态边界', () => {
     const h = harness(); h.audio.src = 'https://audio.test/a.mp3';
     const { result } = h.mount();
     act(() => result.current.pausePlayback());
-    expect(h.refs.playRequestId.current).toBe(1);
     expect(h.audio.pause).toHaveBeenCalledOnce();
     expect(h.audioLifecycle.updateMediaSession).toHaveBeenCalledWith(song('a'), 'paused');
     await act(() => result.current.resumePlayback());
     expect(h.audio.play).toHaveBeenCalledOnce();
     expect(h.setIsPlaying).toHaveBeenLastCalledWith(true);
     expect(h.setIsLoading).toHaveBeenLastCalledWith(false);
-    expect(h.resolver.preloadNextSong).toHaveBeenCalledWith(song('a'));
     expect(h.audioLifecycle.syncPlaybackTime).toHaveBeenCalledWith(true);
   });
 
-  it('解析歌曲期间暂停会中止 playAbort、阻止事后起播，且再次播放仍可正常起播', async () => {
+  it('解析期间再点播放键会暂停，迟到的结果不起播，主动恢复后只播放一次', async () => {
     const h = harness();
     const firstResolve = deferred<{ parsed: { url: string; lrc: string; pic: string; resolvedSource: string } | null; cacheKey: string | null }>();
     const signals: AbortSignal[] = [];
@@ -67,7 +65,7 @@ describe('播放控制的真实状态边界', () => {
         ? firstResolve.promise
         : Promise.resolve({
             parsed: { url: 'https://audio.test/a.mp3', lrc: '', pic: '', resolvedSource: 'netease' },
-            cacheKey: 'k2',
+            cacheKey: 'current-account',
           });
     });
     const resolver = { ...h.resolver, resolveParsedSong } as unknown as SongResolver;
@@ -88,9 +86,10 @@ describe('播放控制的真实状态边界', () => {
     expect(signals).toHaveLength(1);
     expect(signals[0]?.aborted).toBe(false);
 
-    act(() => result.current.pausePlayback());
+    act(() => result.current.togglePlay());
     expect(signals[0]?.aborted).toBe(true);
-    expect(h.refs.playAbort.current).toBeNull();
+    expect(resolveParsedSong).toHaveBeenCalledOnce();
+    expect(h.refs.playSong.current).not.toHaveBeenCalled();
 
     // 即使旧解析最终返回了链接，暂停后也绝不会起播。
     firstResolve.resolve({
@@ -135,7 +134,7 @@ describe('播放控制的真实状态边界', () => {
     const h = harness();
     h.audio.src = 'https://audio.test/fallback.mp3';
     h.refs.activeQuality.current = '128k';
-    h.refs.activeParsedCacheKey.current = 'current-account';
+    h.refs.attempt.current.candidate = { cacheKey: 'current-account', url: h.audio.src };
     const origin = { source: 'netease', kind: 'source', quality: '128k' } as const;
     h.refs.mediaOrigin.current = origin;
     const controls = h.mount().result;
@@ -189,7 +188,7 @@ describe('播放控制的真实状态边界', () => {
     const h = harness(); h.audio.src = 'https://audio.test/a.mp3';
     const pending = deferred<void>(); h.audio.play.mockReturnValueOnce(pending.promise);
     const { result } = h.mount();
-    const run = result.current.resumePlayback(); await Promise.resolve(); h.refs.playRequestId.current += 1;
+    const run = result.current.resumePlayback(); await Promise.resolve(); h.refs.attempt.current.controller?.abort();
     if (settle === 'resolve') pending.resolve(); else pending.reject(new Error('过期响应'));
     await act(() => run);
     expect(h.setIsPlaying).not.toHaveBeenCalled();
@@ -202,23 +201,26 @@ describe('播放恢复阶梯', () => {
     const h = harness();
     const { result } = renderHook(() => usePlaybackRecovery(h.runtime, h.recommendation));
     expect(result.current.retryCachedSongResolution(song('a'), '320k')).toBe(false);
-    h.refs.activeParsedCacheKey.current = 'netease:a:320k:3';
-    h.refs.parsedSongCache.current.set('netease:a:320k:3', { data: {} as never, expiresAt: Infinity });
-    h.audio.src = 'https://cdn.test/a.mp3';
+    const url = 'https://cdn.test/a.mp3';
+    h.refs.attempt.current.candidate = { cacheKey: 'netease:a:320k:3', url };
+    h.refs.parsedSongCache.current.set('netease:a:320k:3', { data: { url, lrc: '', pic: '', resolvedSource: 'netease' }, expiresAt: Infinity });
+    h.audio.src = 'blob:prepared';
     expect(result.current.retryCachedSongResolution(song('a'), '320k')).toBe(true);
-    expect(h.refs.refreshedResolutions.current.get('netease:a:320k')).toEqual(['https://cdn.test/a.mp3']);
+    expect(h.refs.attempt.current.rejectedUrls).toEqual([url]);
     expect(h.refs.parsedSongCache.current.has('netease:a:320k:3')).toBe(false);
-    expect(h.refs.playSong.current).toHaveBeenCalledWith(song('a'), '320k');
-    h.refs.activeParsedCacheKey.current = 'netease:a:320k:4'; h.audio.src = window.location.href;
+    expect(h.refs.playSong.current).toHaveBeenCalledWith(song('a'), '320k', 'retryRefresh');
+    h.refs.attempt.current.candidate = { cacheKey: 'netease:a:320k:4', url: 'https://cdn.test/old' };
+    h.refs.parsedSongCache.current.set('netease:a:320k:4', { data: { url: 'newer', lrc: '', pic: '', resolvedSource: 'netease' }, expiresAt: Infinity });
     expect(result.current.retryCachedSongResolution(song('a'), '320k')).toBe(true);
-    expect(h.refs.refreshedResolutions.current.get('netease:a:320k')).toEqual(['https://cdn.test/a.mp3', '']);
-    h.refs.activeParsedCacheKey.current = 'netease:a:320k:5';
+    expect(h.refs.attempt.current.rejectedUrls).toEqual([url, 'https://cdn.test/old']);
+    expect(h.refs.parsedSongCache.current.get('netease:a:320k:4')?.data.url).toBe('newer');
+    h.refs.attempt.current.candidate = { cacheKey: 'netease:a:320k:5', url };
     expect(MAX_URL_REFRESHES).toBe(2);
     expect(result.current.retryCachedSongResolution(song('a'), '320k')).toBe(false);
-    h.refs.activeParsedCacheKey.current = 'netease:ab:flac:3';
+    h.refs.attempt.current.candidate = { cacheKey: 'netease:ab:flac:3', url };
     expect(result.current.retryCachedSongResolution(song('a'), 'flac')).toBe(false);
     result.current.evictActiveParsedSong();
-    expect(h.refs.activeParsedCacheKey.current).toBeNull();
+    expect(h.refs.attempt.current.candidate).toBeNull();
   });
 
   it('推荐播放失败跳过同一批次失败项', () => {
@@ -278,28 +280,30 @@ describe('播放恢复阶梯', () => {
     const { result } = renderHook(() => usePlaybackRecovery(h.runtime, h.recommendation));
     const request = { song: first, quality: '320k' as const, trigger: 'mediaError' as const,
       canRetryWithoutCors: true, onGiveUp: vi.fn() };
+    h.refs.attempt.current.controller = new AbortController();
+    h.refs.attempt.current.candidate = { cacheKey: 'netease:a:320k:0', url: 'https://cdn.test/0' };
     result.current.runRecovery(request);
     expect(h.refs.forceNoCorsPlayback.current).toBe(true);
     // 兼容模式已启用后，真实调用方不会再给出 canRetryWithoutCors
     const afterCors = { ...request, canRetryWithoutCors: false };
     for (let refresh = 1; refresh <= MAX_URL_REFRESHES; refresh += 1) {
-      h.refs.activeParsedCacheKey.current = `netease:a:320k:${refresh}`;
+      h.refs.attempt.current.candidate = { cacheKey: `netease:a:320k:${refresh}`, url: `https://cdn.test/${refresh}` };
       result.current.runRecovery(afterCors);
-      expect(h.refs.playSong.current).toHaveBeenLastCalledWith(first, '320k');
+      expect(h.refs.playSong.current).toHaveBeenLastCalledWith(first, '320k', 'retryRefresh');
       expect(h.refs.recoveryStage.current).toBe('initial');
     }
-    h.refs.activeParsedCacheKey.current = 'netease:a:320k:9';
+    h.refs.attempt.current.candidate = { cacheKey: 'netease:a:320k:9', url: 'https://cdn.test/9' };
     result.current.runRecovery(afterCors);
-    expect(h.refs.playSong.current).toHaveBeenLastCalledWith(first, '128k');
+    expect(h.refs.playSong.current).toHaveBeenLastCalledWith(first, '128k', 'downgradeQuality');
     // 降级只作用于这一首，不改写用户保存的音质偏好。
     expect(h.refs.audioQuality.current).toBe('320k');
     expect(h.runtime.setAudioQuality).not.toHaveBeenCalled();
     expect(h.recommendation.logPlaybackEvent).not.toHaveBeenCalled();
-    result.current.runRecovery(afterCors);
+    result.current.runRecovery({ ...afterCors, trigger: 'missingUrl' });
     expect(h.refs.playSong.current).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'b' }));
     expect(h.recommendation.showPlayerNotice).toHaveBeenLastCalledWith(expect.any(String), 'warning', 'songSkipped');
     expect(h.runtime.markSongUnplayable).toHaveBeenLastCalledWith(first, true);
-    result.current.runRecovery(afterCors);
+    result.current.runRecovery({ ...afterCors, trigger: 'missingUrl' });
     expect(request.onGiveUp).toHaveBeenCalledExactlyOnceWith(undefined);
     expect(h.runtime.markSongUnplayable).toHaveBeenCalledTimes(2);
     expect(h.refs.recoveryStage.current).toBe('initial');

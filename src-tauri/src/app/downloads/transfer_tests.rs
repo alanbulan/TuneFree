@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::error::ErrorCode;
+use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 async fn test_http_response(
@@ -51,7 +52,7 @@ fn assert_no_partial_file(file_path: &Path) {
         .into_iter()
         .flatten()
         .flatten()
-        .any(|entry| entry.file_name().to_string_lossy().contains(".partial-"));
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(".part"));
     assert!(!has_partial);
 }
 
@@ -98,46 +99,29 @@ fn download_task_registry_registers_cancels_and_finishes_tasks() {
 }
 
 #[test]
-fn download_task_registry_tracks_active_partials() {
+fn cancellation_can_arrive_before_registration_but_must_not_interrupt_commit() {
     let registry = DownloadTaskRegistry::default();
-    let partial = PathBuf::from("track.mp3.partial-1");
-    assert!(registry.active_partial_snapshot().is_empty());
-    registry.track_partial(&partial);
-    assert!(registry.active_partial_snapshot().contains(&partial));
-    registry.untrack_partial(&partial);
-    assert!(registry.active_partial_snapshot().is_empty());
+    assert!(!registry.cancel("early"));
+    assert_eq!(
+        registry.register("early").unwrap_err().code,
+        ErrorCode::Cancelled
+    );
+    let retry = registry.register("retry").unwrap();
+    retry.begin_commit().unwrap();
+    assert!(!registry.cancel("retry"));
+    assert!(!retry.is_cancelled());
+    let active = registry.register("later").unwrap();
+    assert!(registry.cancel("later"));
+    assert_eq!(
+        active.begin_commit().unwrap_err().code,
+        ErrorCode::Cancelled
+    );
 }
 
-/// 最高危的回归点：清理陈旧 partial 时必须跳过在途下载持有的临时文件，
-/// 否则 Windows 上删除被占用的临时文件会让最终 rename 失败、下载静默丢失。
-#[test]
-fn stale_cleanup_skips_partials_owned_by_running_downloads() {
-    use super::super::path::{cleanup_stale_partials_at, STALE_PARTIAL_MAX_AGE};
-
-    let dir = temp_download_path("registry-cleanup")
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    std::fs::create_dir_all(&dir).unwrap();
-    let running = dir.join("running.mp3.partial-1");
-    let abandoned = dir.join("abandoned.mp3.partial-2");
-    std::fs::write(&running, b"in flight").unwrap();
-    std::fs::write(&abandoned, b"crashed").unwrap();
-
-    let registry = DownloadTaskRegistry::default();
-    registry.track_partial(&running);
-    // 把"现在"推到远未来，让所有文件都满足陈旧条件，只留活跃集合这一道防线。
-    let future = std::time::SystemTime::now() + STALE_PARTIAL_MAX_AGE + Duration::from_secs(60);
-    cleanup_stale_partials_at(&dir, &registry.active_partial_snapshot(), future);
-
-    assert!(running.exists(), "在途下载的 partial 不得被清理");
-    assert!(!abandoned.exists(), "陈旧的 partial 应被清理");
-
-    // 下载结束、解除跟踪后，同一个文件才允许被回收。
-    registry.untrack_partial(&running);
-    cleanup_stale_partials_at(&dir, &registry.active_partial_snapshot(), future);
-    assert!(!running.exists());
-    let _ = std::fs::remove_dir_all(dir);
+fn stage(path: &Path) -> StagedDownload {
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    StagedDownload::create(dir, path.file_name().unwrap().to_str().unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -145,13 +129,11 @@ async fn failed_download_keeps_the_previously_downloaded_file_intact() {
     let file_path = temp_download_path("keep-old-file");
     std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
     std::fs::write(&file_path, b"previous audio").unwrap();
-    let partial_path = super::super::path::partial_path_for(&file_path).unwrap();
 
     let response = test_http_response(None, b"too-large".to_vec(), Duration::ZERO).await;
     let error = persist_download_response(
         response,
-        &file_path,
-        &partial_path,
+        stage(&file_path),
         Duration::from_secs(1),
         4,
         &DownloadCancellation::default(),
@@ -167,17 +149,16 @@ async fn failed_download_keeps_the_previously_downloaded_file_intact() {
 }
 
 #[tokio::test]
-async fn successful_download_replaces_an_existing_file_atomically() {
+async fn successful_download_never_replaces_an_existing_file() {
     let file_path = temp_download_path("replace-file");
     std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
     std::fs::write(&file_path, b"previous audio").unwrap();
-    let partial_path = super::super::path::partial_path_for(&file_path).unwrap();
+    let staged = stage(&file_path);
 
     let response = test_http_response(Some(5), b"audio".to_vec(), Duration::ZERO).await;
-    persist_download_response(
+    let (published, name) = persist_download_response(
         response,
-        &file_path,
-        &partial_path,
+        staged,
         Duration::from_secs(1),
         16,
         &DownloadCancellation::default(),
@@ -186,7 +167,9 @@ async fn successful_download_replaces_an_existing_file_atomically() {
     .await
     .unwrap();
 
-    assert_eq!(std::fs::read(&file_path).unwrap(), b"audio");
+    assert_eq!(std::fs::read(&file_path).unwrap(), b"previous audio");
+    assert_eq!(name, "track (1).mp3");
+    assert_eq!(std::fs::read(published).unwrap(), b"audio");
     assert_no_partial_file(&file_path);
     let _ = std::fs::remove_dir_all(file_path.parent().unwrap());
 }
@@ -194,13 +177,11 @@ async fn successful_download_replaces_an_existing_file_atomically() {
 #[tokio::test]
 async fn persist_download_response_writes_and_renames_the_partial_file() {
     let file_path = temp_download_path("success");
-    let partial_path = super::super::path::partial_path_for(&file_path).unwrap();
     let response = test_http_response(Some(5), b"audio".to_vec(), Duration::ZERO).await;
     let mut progress = Vec::new();
     persist_download_response(
         response,
-        &file_path,
-        &partial_path,
+        stage(&file_path),
         Duration::from_secs(1),
         16,
         &DownloadCancellation::default(),
@@ -225,11 +206,9 @@ async fn assert_failed_download_cleanup(
     expected_code: ErrorCode,
 ) {
     let file_path = temp_download_path(test_name);
-    let partial_path = super::super::path::partial_path_for(&file_path).unwrap();
     let error = persist_download_response(
         response,
-        &file_path,
-        &partial_path,
+        stage(&file_path),
         timeout,
         max_bytes,
         cancellation,

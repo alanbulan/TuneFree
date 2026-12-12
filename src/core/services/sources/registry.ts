@@ -8,12 +8,10 @@ import {
   providerHandles,
   providerLists,
   providerSearches,
-  getProviderPlaybackUrl,
   type MusicProvider,
   type ResolvedPlaybackUrl,
   type SourceResolveRequest,
 } from './types';
-import type { ParsedSongFull } from '../resolver';
 import { BUILTIN_PROVIDERS } from './builtin';
 import { SourceMediaError } from './playbackVerification';
 import { getPlaybackGeneration, invalidatePlayback } from './generation';
@@ -35,6 +33,7 @@ import {
 } from './registryBudget';
 
 export { DIRECT_URL_PER_SOURCE_TIMEOUT_MS, DIRECT_URL_TOTAL_TIMEOUT_MS };
+export { subscribeSourceGeneration } from './generation';
 
 /**
  * 通用解析器：**平台能力的唯一来源**。
@@ -127,13 +126,6 @@ export const providersFor = (
   return [...custom, ...builtins].sort((left, right) => orderOf(left) - orderOf(right));
 };
 
-const requireValidUrl = (candidate: string | null | undefined): string | null => {
-  if (!candidate) return null;
-  const normalized = normalizeMusicUrl(candidate);
-  if (!normalized) throw new Error('返回的播放地址无效');
-  return normalized;
-};
-
 const comparableUrl = (url: string): string => {
   const stable = stableMusicUrl(url) || url;
   try {
@@ -143,19 +135,18 @@ const comparableUrl = (url: string): string => {
   }
 };
 
-/** 该地址是否是播放器刚刚播放失败的那个（两边都按最终交给播放器的形式比较）。 */
 export const isRejectedUrl = (
   request: Pick<SourceResolveRequest, 'rejectedUrls'>,
   url: string,
 ): boolean => {
   if (!request.rejectedUrls?.length) return false;
-  const target = comparableUrl(normalizeMusicUrl(url) || url);
-  return request.rejectedUrls.some((rejected) => comparableUrl(normalizeMusicUrl(rejected) || rejected) === target);
+  const target = comparableUrl(url);
+  return request.rejectedUrls.some((rejected) => comparableUrl(rejected) === target);
 };
 
 /** 返回了刚刚播放失败的地址按解析失败处理：计入熔断，并让链路继续尝试下一个音源。 */
-const rejectFailedUrl = (request: SourceResolveRequest, url: string | null | undefined): void => {
-  if (url && isRejectedUrl(request, url)) throw new Error('返回的播放地址刚刚播放失败');
+const rejectFailedUrl = (request: SourceResolveRequest, url: string): void => {
+  if (isRejectedUrl(request, url)) throw new Error('返回的播放地址刚刚播放失败');
 };
 
 /**
@@ -193,16 +184,26 @@ const runProvider = async <T>(
   }
 };
 
-const verifiedProviderUrl = async (
+export const verifiedProviderUrl = async (
   provider: MusicProvider, request: SourceResolveRequest,
 ): Promise<ResolvedPlaybackUrl | null> => {
-  const stream = await getProviderPlaybackUrl(provider, request);
-  if (!stream) return null;
-  const url = requireValidUrl(stream.url);
-  if (!url) return null;
+  let quality = request.quality;
+  const { verifyMedia, rejectedUrls, signal } = request;
+  const input: SourceResolveRequest = { ...request, onResolvedQuality: (value) => { quality = value; } };
+  if (provider.kind === 'lx' && verifyMedia && rejectedUrls?.length) {
+    input.verifyMedia = async (url, duration, callSignal) => {
+      rejectFailedUrl(request, url);
+      return verifyMedia(url, duration, callSignal);
+    };
+  }
+  const candidate = await provider.getUrl?.(input);
+  if (signal?.aborted) throw abortReasonError(signal);
+  if (!candidate) return null;
+  const url = stableMusicUrl(candidate);
+  if (!url) throw new Error('返回的播放地址无效');
   rejectFailedUrl(request, url);
-  if (provider.kind !== 'lx') await request.verifyMedia?.(url, request.durationSeconds, request.signal);
-  return { ...stream, url };
+  if (provider.kind !== 'lx') await verifyMedia?.(url, request.durationSeconds, signal);
+  return { url, quality };
 };
 
 /** Keep the URL and quality from the same successful attempt, including preload. */
@@ -249,9 +250,6 @@ export const resolveDirectPlayback = async (
   }
 };
 
-export const resolveDirectUrl = async (request: SourceResolveRequest): Promise<string | null> =>
-  (await resolveDirectPlayback(request))?.url ?? null;
-
 /** 同身份歌词按自定义优先接力；普通 LRC 不阻断后续真实逐字或翻译补全。 */
 export const resolveLyrics = async (request: SourceResolveRequest): Promise<string> => {
   let best = '';
@@ -277,25 +275,6 @@ export const resolvePic = async (request: SourceResolveRequest): Promise<string>
     }
   }
   return '';
-};
-
-/** 整曲解析：交给第一个声明了 `resolveFull` 的 provider，否则返回 null 走通用链路。 */
-export const resolveFull = async (
-  request: SourceResolveRequest,
-): Promise<ParsedSongFull | null> => {
-  for (const provider of providersFor(request.platform, 'url')) {
-    if (!provider.resolveFull) continue;
-    const parsed = await runProvider(provider, request.platform, 'full', request, async () => {
-      const full = await provider.resolveFull!(request);
-      if (!full?.url) return full;
-      const valid = requireValidUrl(full.url)!;
-      rejectFailedUrl(request, valid);
-      await request.verifyMedia?.(valid, request.durationSeconds, request.signal);
-      return { ...full, url: valid };
-    });
-    if (parsed) return parsed;
-  }
-  return null;
 };
 
 // ---------------------------------------------------------------- 搜索 / 榜单
@@ -381,14 +360,6 @@ export const topListPlatforms = (): string[] => {
   }
   return [...seen];
 };
-
-/** 聚合搜索的平台分组：core 一直参与，extended 恒定参与。 */
-export const aggregatePlatforms = (includeExtended: boolean): string[] =>
-  liveSearchPlatforms().filter((platform) => {
-    const provider = searchProviderFor(platform);
-    const tier = provider?.searchTier ?? 'core';
-    return tier === 'core' || (tier === 'extended' && includeExtended);
-  });
 
 /** 该平台的解析是否依赖 GD 音乐台的公开接口（界面提示用）。 */
 export const usesGDStudioQuota = (platform: string): boolean =>

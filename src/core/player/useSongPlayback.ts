@@ -7,6 +7,7 @@ import type { PlaybackRecovery } from "./usePlaybackRecovery";
 import type { PlayerRuntime } from "./usePlayerRuntime";
 import type { RecommendationPlayback } from "./useRecommendationPlayback";
 import type { SongResolver } from "./useSongResolver";
+import type { PlaybackRetry } from './playbackAttempt';
 
 export const useSongPlayback = (
   runtime: PlayerRuntime,
@@ -21,8 +22,8 @@ export const useSongPlayback = (
     dependenciesRef.current = { runtime, audio, controls, recovery, recommendation, resolver };
   }, [runtime, audio, controls, recovery, recommendation, resolver]);
   const playSong = useCallback(
-    (song: Song, forceQuality?: AudioQuality) =>
-      executeSongPlayback(dependenciesRef.current, song, forceQuality),
+    (song: Song, forceQuality?: AudioQuality, retry?: PlaybackRetry) =>
+      executeSongPlayback(dependenciesRef.current, song, forceQuality, retry),
     [],
   );
   useLayoutEffect(() => {

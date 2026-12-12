@@ -1,5 +1,5 @@
 import { isTauri } from '../../core/ipc';
-import { SELF_HOSTED_PROXY } from '../../core/services/config';
+import { localMediaUrl } from '../../core/services/config';
 import { getImgReferrerPolicy } from '../../core/services/api';
 
 export interface CoverPalette {
@@ -36,7 +36,7 @@ export const resolveCoverExtractionUrl = (src: string): string => {
     const parsed = new URL(src);
     if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') return src;
     if (isProxyCoveredHost(parsed.hostname)) {
-      return `${SELF_HOSTED_PROXY}${encodeURIComponent(src)}`;
+      return localMediaUrl(src);
     }
   } catch {
     return src;

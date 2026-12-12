@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { useLibrary } from '../../core/contexts/LibraryContext';
+import { useFavoriteAction } from '../hooks/useFavoriteAction';
 import {
   usePlayerActions,
   usePlayerNowPlaying,
@@ -7,7 +7,6 @@ import {
 } from '../../core/contexts/PlayerContext';
 import type { DesktopView } from '../types';
 import { isMacPlatform } from '../utils/platform';
-import { useToast } from './ToastHost';
 
 export type ShortcutAction =
   | { type: 'toggle-play' }
@@ -83,8 +82,7 @@ export function DesktopShortcuts({ onViewChange }: DesktopShortcutsProps) {
   const { currentSong } = usePlayerNowPlaying();
   const { currentTime, duration, getPlaybackClock } = usePlayerProgress();
   const { togglePlay, seek, playPrev, playNext } = usePlayerActions();
-  const { toggleFavorite, isFavorite } = useLibrary();
-  const { showToast } = useToast();
+  const { handleFavorite } = useFavoriteAction();
 
   const latestRef = useRef({
     currentSong,
@@ -95,9 +93,7 @@ export function DesktopShortcuts({ onViewChange }: DesktopShortcutsProps) {
     seek,
     playPrev,
     playNext,
-    toggleFavorite,
-    isFavorite,
-    showToast,
+    handleFavorite,
     onViewChange,
   });
 
@@ -111,9 +107,7 @@ export function DesktopShortcuts({ onViewChange }: DesktopShortcutsProps) {
       seek,
       playPrev,
       playNext,
-      toggleFavorite,
-      isFavorite,
-      showToast,
+      handleFavorite,
       onViewChange,
     };
   });
@@ -155,14 +149,7 @@ export function DesktopShortcuts({ onViewChange }: DesktopShortcutsProps) {
         }
         return;
       }
-      const song = state.currentSong;
-      if (!song) return;
-      const wasFavorite = state.isFavorite(song.id, song.source);
-      if (!state.toggleFavorite(song)) return;
-      state.showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-        label: '撤销',
-        onClick: () => state.toggleFavorite(song),
-      });
+      state.handleFavorite(state.currentSong);
     };
 
     document.addEventListener('keydown', handleKeyDown);

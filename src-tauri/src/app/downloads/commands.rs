@@ -4,11 +4,11 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::app::error::{CommandError, CommandResult, ErrorCode};
 
+use super::files::{audio_file, changed, directory_id, entry_id};
 use super::meta::{read_downloads_json, write_downloads_json, DownloadMetaEntry};
 use super::path::{
     canonicalize_dir, clear_approved_download_dir, display_path, resolve_default_download_dir,
-    resolve_safe_download_dir, sanitize_filename, save_approved_download_dir,
-    verified_existing_download_path, AUDIO_FILE_EXTENSIONS,
+    resolve_safe_download_dir, save_approved_download_dir,
 };
 use super::DownloadMetaStore;
 
@@ -35,64 +35,78 @@ pub(crate) struct ResolvedPlayback {
     quality: String,
 }
 
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadSummary {
+    count: usize,
+    size: u64,
+    index_size: u64,
+}
+
 fn scan_download_dir_blocking<R: Runtime>(
     app_handle: &tauri::AppHandle<R>,
     store: &DownloadMetaStore,
-) -> CommandResult<Vec<DownloadMetaEntry>> {
+    mut list: Option<&mut Vec<DownloadMetaEntry>>,
+) -> CommandResult<DownloadSummary> {
+    let version = store.version();
     let dir = resolve_safe_download_dir(app_handle)?;
-    store.with_lock(|| {
-        let mut entries = read_downloads_json(&dir)?;
-        let before = entries.len();
-        let mut kept = Vec::with_capacity(before);
-        for mut entry in entries.drain(..) {
-            // One resolution per entry: it both validates that the file still
-            // lives inside the download directory and yields its size.
-            let path =
-                match verified_existing_download_path(&dir, &entry.filename, AUDIO_FILE_EXTENSIONS)
-                {
-                    Ok(path) => path,
-                    Err(error)
-                        if matches!(
-                            error.code,
-                            ErrorCode::NotFound | ErrorCode::InvalidArgument
-                        ) =>
-                    {
-                        continue
-                    }
-                    Err(error) => return Err(error),
-                };
-            if let Ok(meta) = std::fs::metadata(path) {
-                entry.size = meta.len();
+    let root = directory_id(&dir, version)?;
+    let index = store.snapshot(&dir)?;
+    let mut summary = DownloadSummary {
+        index_size: index.stamp.map_or(0, |stamp| stamp.size),
+        ..Default::default()
+    };
+    let mut missing = Vec::new();
+    for (position, entry) in index.entries.iter().enumerate() {
+        match audio_file(&dir, &entry.filename) {
+            Ok((_, stamp)) => {
+                summary.count += 1;
+                summary.size = summary.size.saturating_add(stamp.size);
+                if let Some(entries) = &mut list {
+                    entries.push(DownloadMetaEntry {
+                        entry_id: entry_id(root, entry, stamp),
+                        size: stamp.size,
+                        ..entry.clone()
+                    });
+                }
             }
-            kept.push(entry);
+            Err(error) if error.code == ErrorCode::NotFound => {
+                if list.is_some() {
+                    missing.push(position);
+                }
+            }
+            Err(error) if error.code == ErrorCode::InvalidArgument => continue,
+            Err(error) => return Err(error),
         }
-
-        // Entries removed means files were deleted externally; persist the pruned list.
-        if kept.len() != before {
-            write_downloads_json(&dir, &kept)?;
-            store.invalidate();
-        }
-
-        kept.sort_by(|a, b| {
-            b.create_time
-                .partial_cmp(&a.create_time)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        Ok(kept)
-    })
+    }
+    if root != directory_id(&dir, version)? {
+        return Err(changed());
+    }
+    store.finish_scan(&index, version, &missing)?;
+    Ok(summary)
 }
 
 async fn scan_download_dir_inner<R: Runtime>(
     app_handle: tauri::AppHandle<R>,
 ) -> CommandResult<Vec<DownloadMetaEntry>> {
     let store = DownloadMetaStore::resolve(&app_handle);
-    run_downloads_blocking(move || scan_download_dir_blocking(&app_handle, &store)).await
+    run_downloads_blocking(move || {
+        let mut entries = Vec::new();
+        scan_download_dir_blocking(&app_handle, &store, Some(&mut entries))?;
+        entries.sort_by(|older, newer| newer.create_time.total_cmp(&older.create_time));
+        Ok(entries)
+    })
+    .await
 }
 
-/// Scans the download directory and returns all downloads with metadata.
-///
-/// Pure read operation: it never deletes partial files (cleanup only runs
-/// when a download starts).
+#[tauri::command]
+pub(crate) async fn get_download_summary(
+    app_handle: tauri::AppHandle,
+) -> CommandResult<DownloadSummary> {
+    let store = DownloadMetaStore::resolve(&app_handle);
+    run_downloads_blocking(move || scan_download_dir_blocking(&app_handle, &store, None)).await
+}
+
 #[tauri::command]
 pub(crate) async fn scan_download_dir(
     app_handle: tauri::AppHandle,
@@ -104,26 +118,28 @@ fn delete_download_file_blocking<R: Runtime>(
     app_handle: &tauri::AppHandle<R>,
     store: &DownloadMetaStore,
     filename: &str,
+    expected: &str,
 ) -> CommandResult<()> {
-    let dir = resolve_safe_download_dir(app_handle)?;
-    let safe_filename = sanitize_filename(filename, None, AUDIO_FILE_EXTENSIONS)?;
-
     store.with_lock(|| {
+        let dir = resolve_safe_download_dir(app_handle)?;
+        let root = directory_id(&dir, store.version())?;
         let mut entries = read_downloads_json(&dir)?;
-        match verified_existing_download_path(&dir, &safe_filename, AUDIO_FILE_EXTENSIONS) {
-            Ok(file_path) => std::fs::remove_file(&file_path)
-                .map_err(|e| CommandError::io(format!("删除文件失败: {}", e)))?,
-            Err(error) if error.code == ErrorCode::NotFound => {}
-            Err(error) => return Err(error),
+        let mut matches = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.filename == filename);
+        let (position, entry) = matches.next().ok_or_else(changed)?;
+        let (file_path, stamp) = audio_file(&dir, filename)?;
+        if matches.next().is_some() || entry_id(root, entry, stamp) != expected {
+            return Err(changed());
         }
-
-        let before = entries.len();
-        entries.retain(|e| e.filename != safe_filename);
-        if entries.len() != before {
-            write_downloads_json(&dir, &entries)?;
-            store.invalidate();
+        if root != directory_id(&dir, store.version())? {
+            return Err(changed());
         }
-        Ok(())
+        stamp.remove(&file_path)?;
+        entries.remove(position);
+        store.invalidate();
+        write_downloads_json(&dir, &entries)
     })
 }
 
@@ -134,10 +150,13 @@ mod tests;
 async fn delete_download_file_inner<R: Runtime>(
     app_handle: tauri::AppHandle<R>,
     filename: String,
+    entry_id: String,
 ) -> CommandResult<()> {
     let store = DownloadMetaStore::resolve(&app_handle);
-    run_downloads_blocking(move || delete_download_file_blocking(&app_handle, &store, &filename))
-        .await
+    run_downloads_blocking(move || {
+        delete_download_file_blocking(&app_handle, &store, &filename, &entry_id)
+    })
+    .await
 }
 
 /// Deletes a downloaded file and removes its metadata entry.
@@ -145,8 +164,9 @@ async fn delete_download_file_inner<R: Runtime>(
 pub(crate) async fn delete_download_file(
     app_handle: tauri::AppHandle,
     filename: String,
+    entry_id: String,
 ) -> CommandResult<()> {
-    delete_download_file_inner(app_handle, filename).await
+    delete_download_file_inner(app_handle, filename, entry_id).await
 }
 
 fn resolve_local_playback_blocking<R: Runtime>(
@@ -155,6 +175,7 @@ fn resolve_local_playback_blocking<R: Runtime>(
     song_id: &str,
     source: &str,
     quality: Option<String>,
+    excluded_paths: &[String],
 ) -> CommandResult<Option<ResolvedPlayback>> {
     let dir = resolve_safe_download_dir(app_handle)?;
     let mut matches = store.matching_entries(&dir, song_id, source)?;
@@ -168,17 +189,19 @@ fn resolve_local_playback_blocking<R: Runtime>(
     }
 
     for entry in matches {
-        if let Ok(file_path) =
-            verified_existing_download_path(&dir, &entry.filename, AUDIO_FILE_EXTENSIONS)
-        {
+        if let Ok((file_path, _)) = audio_file(&dir, &entry.filename) {
+            let filepath = file_path.to_string_lossy().into_owned();
+            if excluded_paths.contains(&filepath) {
+                continue;
+            }
             app_handle
                 .asset_protocol_scope()
                 .allow_file(&file_path)
                 .map_err(|e| CommandError::internal(format!("授权本地音频播放失败: {}", e)))?;
             return Ok(Some(ResolvedPlayback {
-                filepath: file_path.to_string_lossy().to_string(),
-                song: entry.song.clone(),
-                quality: entry.quality.clone(),
+                filepath,
+                song: entry.song,
+                quality: entry.quality,
             }));
         }
     }
@@ -191,10 +214,18 @@ async fn resolve_local_playback_inner<R: Runtime>(
     song_id: String,
     source: String,
     quality: Option<String>,
+    excluded_paths: Option<Vec<String>>,
 ) -> CommandResult<Option<ResolvedPlayback>> {
     let store = DownloadMetaStore::resolve(&app_handle);
     run_downloads_blocking(move || {
-        resolve_local_playback_blocking(&app_handle, &store, &song_id, &source, quality)
+        resolve_local_playback_blocking(
+            &app_handle,
+            &store,
+            &song_id,
+            &source,
+            quality,
+            excluded_paths.as_deref().unwrap_or_default(),
+        )
     })
     .await
 }
@@ -209,8 +240,9 @@ pub(crate) async fn resolve_local_playback(
     song_id: String,
     source: String,
     quality: Option<String>,
+    excluded_paths: Option<Vec<String>>,
 ) -> CommandResult<Option<ResolvedPlayback>> {
-    resolve_local_playback_inner(app_handle, song_id, source, quality).await
+    resolve_local_playback_inner(app_handle, song_id, source, quality, excluded_paths).await
 }
 
 /// Opens the effective download directory in the OS file explorer.
@@ -249,21 +281,6 @@ async fn get_download_dir_inner<R: Runtime>(
 #[tauri::command]
 pub(crate) async fn get_download_dir(app_handle: tauri::AppHandle) -> CommandResult<String> {
     get_download_dir_inner(app_handle).await
-}
-
-fn get_default_download_dir_inner<R: Runtime>(
-    app_handle: tauri::AppHandle<R>,
-) -> CommandResult<String> {
-    resolve_default_download_dir(&app_handle).map(|dir| display_path(&dir))
-}
-
-/// Returns the default download directory without creating it.
-///
-/// Portable installs (portable.txt next to the exe) resolve to the exe
-/// directory; installed builds resolve to `<OS downloads>/TuneFree`.
-#[tauri::command]
-pub(crate) fn get_default_download_dir(app_handle: tauri::AppHandle) -> CommandResult<String> {
-    get_default_download_dir_inner(app_handle)
 }
 
 async fn reset_download_dir_inner<R: Runtime>(

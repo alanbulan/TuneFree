@@ -44,12 +44,8 @@ pub fn track_key_parts(source: &str, id: &str) -> String {
     format!("{}:{}", escape(source), escape(id))
 }
 
-pub fn song_identity(song: &RecSong) -> String {
-    format!(
-        "{}:{}",
-        normalize_text(&song.name),
-        normalize_text(&song.artist)
-    )
+pub fn song_identity(song: &RecSong) -> (String, String) {
+    (normalize_text(&song.name), normalize_text(&song.artist))
 }
 
 pub fn normalize_text(input: &str) -> String {
@@ -82,6 +78,14 @@ pub fn split_tokens(input: &str) -> Vec<String> {
 }
 
 pub fn upsert_track(conn: &Connection, song: &RecSong) -> rusqlite::Result<String> {
+    save_track(conn, song, false)
+}
+
+pub(super) fn upsert_library_track(conn: &Connection, song: &RecSong) -> rusqlite::Result<String> {
+    save_track(conn, song, true)
+}
+
+fn save_track(conn: &Connection, song: &RecSong, library: bool) -> rusqlite::Result<String> {
     let key = track_key(song);
     let source_id = id_to_string(&song.id);
     let now = now_ms();
@@ -107,9 +111,10 @@ pub fn upsert_track(conn: &Connection, song: &RecSong) -> rusqlite::Result<Strin
             normalized_name = excluded.normalized_name,
             normalized_artist = excluded.normalized_artist,
             last_seen_at = excluded.last_seen_at
+        WHERE ?14 OR NOT EXISTS (SELECT 1 FROM library_membership WHERE track_key = excluded.track_key)
         "#,
     )?;
-    stmt.execute(params![
+    let changed = stmt.execute(params![
         key,
         song.source,
         source_id,
@@ -123,7 +128,12 @@ pub fn upsert_track(conn: &Connection, song: &RecSong) -> rusqlite::Result<Strin
         normalize_text(&song.name),
         normalize_text(&song.artist),
         now,
+        library,
     ])?;
+    if changed == 0 {
+        conn.prepare_cached("UPDATE tracks SET last_seen_at = ?2 WHERE track_key = ?1")?
+            .execute(params![key, now])?;
+    }
 
     Ok(key)
 }
@@ -179,21 +189,6 @@ pub fn get_tracks<'a>(
         }
     }
     Ok(tracks)
-}
-
-pub fn load_recent_tracks(
-    conn: &Connection,
-    limit: usize,
-) -> rusqlite::Result<Vec<(String, RecSong, i64)>> {
-    let mut stmt =
-        conn.prepare_cached("SELECT * FROM tracks ORDER BY last_seen_at DESC LIMIT ?1")?;
-    let rows = stmt.query_map([limit as i64], |row| {
-        let key: String = row.get("track_key")?;
-        let last_seen_at: i64 = row.get("last_seen_at")?;
-        Ok((key, song_from_row(row)?, last_seen_at))
-    })?;
-
-    rows.collect()
 }
 
 pub fn extract_profile_tokens(song: &RecSong, quality: Option<&str>) -> Vec<(String, f64)> {

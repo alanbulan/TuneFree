@@ -10,9 +10,7 @@ impl RecommendationService {
         let job = prepared.job;
         let launched = {
             let mut cancel = self.cloud_cancel.lock();
-            if self.clearing.load(Ordering::SeqCst) {
-                return Err(CommandError::cancelled("推荐数据正在清理"));
-            }
+            self.ensure_not_clearing()?;
             let cancel_rx = {
                 let mut jobs = self.recommendation_jobs.lock();
                 if self.recommendation_generation.load(Ordering::SeqCst) != prepared.generation {
@@ -57,12 +55,17 @@ impl RecommendationService {
         };
 
         if let Some((task, cancel_rx, now)) = launched {
-            if let Err(error) = task.conn.lock().execute(
+            let conn = task.conn.lock();
+            if self.recommendation_generation.load(Ordering::SeqCst) != prepared.generation {
+                return Err(CommandError::cancelled("推荐请求已过期"));
+            }
+            if let Err(error) = conn.execute(
                 "UPDATE recommendation_refresh_state SET cloud_attempted_at = MAX(cloud_attempted_at, ?1) WHERE id = 1",
                 [now],
             ) {
                 log::warn!("保存云端推荐尝试时间失败: {}", error);
             }
+            drop(conn);
             tauri::async_runtime::spawn(run_cloud_job(task, cancel_rx));
         }
         Ok(job)

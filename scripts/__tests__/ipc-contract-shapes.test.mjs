@@ -19,7 +19,12 @@ const check = (commandText = commands, typeText = types, rustText = rust) =>
 
 describe('IPC 参数和数据结构门禁', () => {
   it('检查真实代码，并排除 Tauri 注入的窗口和 State 参数', () => {
-    expect(check()).toBe(15);
+    expect(check()).toBe(17);
+  });
+  it('拒绝无身份的下载条目、错误的摘要或歌曲时长', () => {
+    expect(() => check(commands, types.replace('entryId: string;', ''))).toThrow(/字段不一致/);
+    expect(() => check(commands, types.replace('indexSize: number;', 'indexSize: string;'))).toThrow(/indexSize 不一致/);
+    expect(() => check(commands, types.replace('durationSeconds?: number | null;', ''))).toThrow(/字段不一致/);
   });
   it('参数名称或返回类型漂移时失败', () => {
     expect(() => check(commands.replace('taskId: string; metadata:', 'task_id: string; metadata:'))).toThrow(/字段不一致/);

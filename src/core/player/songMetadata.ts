@@ -37,17 +37,13 @@ export const notifyLyricTimelineMismatch = (
   return true;
 };
 
-/**
- * Apply a freshly fetched lyric to the current song and its queue entry.
- * Returns false when the response is stale or not an improvement over what is already shown.
- */
 export const updateLyrics = (
   runtime: PlayerRuntime,
   song: Song,
   binding: ResolvedLyricBinding | undefined,
   lrc: string,
 ): boolean => {
-  const { commitCurrentSong, commitQueue, refs } = runtime;
+  const { commitCurrentSong, refs } = runtime;
   if (!isSameLyricBinding(refs.lyricBindings.current.get(getSongKey(song)), binding)) return false;
   const current = refs.currentSong.current;
   const duration = (refs.audio.current ? getFiniteAudioDuration(refs.audio.current) : 0)
@@ -55,17 +51,24 @@ export const updateLyrics = (
   if (!current || !isSameSong(current, song) ||
       !shouldUseLyricCandidate(current.lrc, lrc, duration)) return false;
   commitCurrentSong({ ...current, lrc });
-  commitQueue((previous) => {
-    let changed = false;
-    const nextQueue = previous.map((queuedSong) => {
-      if (!isSameSong(queuedSong, song) ||
-          !shouldUseLyricCandidate(queuedSong.lrc, lrc, duration)) return queuedSong;
-      changed = true;
-      return { ...queuedSong, lrc };
-    });
-    return changed ? nextQueue : previous;
-  });
   return true;
+};
+
+export const queueEntry = (song: Song): Song => {
+  if (song.url === undefined && song.lrc === undefined && song.lyricBundle === undefined) return song;
+  const { url: _url, lrc: _lrc, lyricBundle: _bundle, ...stable } = song;
+  return stable;
+};
+
+export const storeQueueCover = (runtime: Pick<PlayerRuntime, 'commitQueue'>, song: Song, pic: string) => {
+  runtime.commitQueue((previous) => {
+    const index = previous.findIndex((item) => isSameSong(item, song));
+    const entry = previous[index];
+    if (!entry || entry.pic) return previous;
+    const updated = previous.slice();
+    updated[index] = { ...entry, pic };
+    return updated;
+  });
 };
 
 export const getLyricRequest = (
@@ -108,7 +111,7 @@ export const applyParsedMetadata = (
     ? !isSameLyricBinding(previousBinding, lyricBinding)
     : parsed.resolvedSource !== song.source ||
       (parsed.resolvedId !== undefined && String(parsed.resolvedId) !== String(song.id));
-  runtime.refs.lyricBindings.current.set(getSongKey(song), lyricBinding);
+  if (!previousBinding || changedRecording) runtime.refs.lyricBindings.current.set(getSongKey(song), lyricBinding);
   const patch: Partial<Song> = {};
   if (parsed.url) patch.url = parsed.url;
   if (parsed.pic && !current.pic) patch.pic = parsed.pic;
@@ -122,15 +125,7 @@ export const applyParsedMetadata = (
   if (Object.keys(patch).length > 0) {
     fullSong = { ...current, ...patch };
     runtime.commitCurrentSong(fullSong);
-    runtime.commitQueue((previous) => {
-      let changed = false;
-      const nextQueue = previous.map((queuedSong) => {
-        if (!isSameSong(queuedSong, song)) return queuedSong;
-        changed = true;
-        return { ...queuedSong, ...patch };
-      });
-      return changed ? nextQueue : previous;
-    });
+    if (patch.pic) storeQueueCover(runtime, song, patch.pic);
   }
   return fullSong;
 };
@@ -142,6 +137,5 @@ export const updateCover = (
   if (!pic || !current || !isSameSong(current, song) || current.pic ||
     !isSameLyricBinding(runtime.refs.lyricBindings.current.get(getSongKey(song)), binding)) return;
   runtime.commitCurrentSong({ ...current, pic });
-  runtime.commitQueue((previous) => previous.map((item) =>
-    isSameSong(item, song) && !item.pic ? { ...item, pic } : item));
+  storeQueueCover(runtime, song, pic);
 };

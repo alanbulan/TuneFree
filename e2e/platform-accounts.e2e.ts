@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 import { routePlayableAudio } from './playableAudio';
 
-async function nativeFixture(page: Page, theme: 'light' | 'dark', seeded = false) {
-  await page.addInitScript(({ theme, seeded }) => {
+async function nativeFixture(page: Page, theme: 'light' | 'dark', seeded = false, pauseFirstRead = false) {
+  await page.addInitScript(({ theme, seeded, pauseFirstRead }) => {
     localStorage.setItem('tunefree_theme_mode', theme);
     const accounts: Record<string, unknown> = {};
-    const commands: { command: string; platform?: string; playlistId?: string }[] = [];
+    const commands: { command: string; platform?: string; playlistId?: string; taskId?: string }[] = [];
+    let pending: { taskId: string; complete: () => void } | undefined;
     Object.defineProperty(window, '__accountFixtureCommands', { value: commands });
     Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { value: { unregisterListener: () => {} } });
     const profile = (platform: string) => ({ platform, userId: '123', nickname: platform === 'netease' ? '账号回归测试' : `${platform} 测试账号`,
@@ -18,7 +19,7 @@ async function nativeFixture(page: Page, theme: 'light' | 'dark', seeded = false
       unregisterCallback: () => {},
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       invoke: async (command: string, args: Record<string, string>) => {
-        commands.push({ command, platform: args?.platform, playlistId: args?.playlistId });
+        commands.push({ command, platform: args?.platform, playlistId: args?.playlistId, taskId: args?.taskId });
         if (command === 'get_local_server_info') return { port: 43210, token: 'test-fixture' };
         if (command === 'list_platform_accounts') return Object.values(accounts);
         if (command === 'start_platform_login') return { platform: args.platform, attemptId: 'fixture', startedAt: Date.now() };
@@ -28,16 +29,28 @@ async function nativeFixture(page: Page, theme: 'light' | 'dark', seeded = false
         if (command === 'logout_platform_account') { delete accounts[args.platform]; return; }
         if (command === 'list_platform_playlists') return accounts[args.platform] ? Array.from({ length: seeded ? 23 : 1 }, (_, index) => ({ id: `playlist-${index}`,
           name: seeded ? `我的平台歌单 ${index + 1}` : '我的平台歌单', coverUrl: null, trackCount: 120, kind: index % 2 ? 'collected' : 'created' })) : [];
-        if (command === 'import_platform_playlist') return { name: seeded ? `我的平台歌单 ${Number(args.playlistId.split('-')[1]) + 1}` : '我的平台歌单', songs: songs(args.platform, 120) };
+        if (command === 'cancel_platform_playlist' && pending && pending.taskId === args.taskId) {
+          pending.complete();
+          pending = undefined;
+          return true;
+        }
+        if (command === 'import_platform_playlist') {
+          if (pauseFirstRead) {
+            pauseFirstRead = false;
+            await new Promise<void>((complete) => { pending = { taskId: args.taskId, complete }; });
+          }
+          return { name: seeded ? `我的平台歌单 ${Number(args.playlistId.split('-')[1]) + 1}` : '我的平台歌单', songs: songs(args.platform, 120) };
+        }
         if (command === 'preview_platform_playlist') return { name: '预览歌单', total: 120, page: Number(args.page), pageSize: 20,
           songs: songs(args.platform, 20, (Number(args.page) - 1) * 20) };
         if (command === 'resolve_platform_account_url') return { url: 'https://account-audio.test/sample.wav', quality: '128k', state: 'connected', message: null };
+        if (command === 'get_llm_config') return { localRecommendationEnabled: false, enabled: false };
         if (command === 'get_latest_recommendation_job') return null;
         if (command.startsWith('plugin:event|')) return 1;
         return null;
       },
     } });
-  }, { theme, seeded });
+  }, { theme, seeded, pauseFirstRead });
   await page.route('https://account-avatars.test/**', (route) => route.fulfill({
     contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="32" fill="#ff3151"/><circle cx="32" cy="25" r="12" fill="white"/><path d="M12 57a20 20 0 0 1 40 0" fill="white"/></svg>',
   }));
@@ -192,6 +205,29 @@ for (const theme of ['light', 'dark'] as const) {
     expect(await page.pageErrors()).toEqual([]);
   });
 }
+
+test('a stopped account read cannot select or save songs and a fresh task can retry', async ({ page }) => {
+  await nativeFixture(page, 'light', true, true);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '账号', exact: true }).click();
+  await page.getByRole('button', { name: '预览 我的平台歌单 1', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '我的平台歌单 1' });
+  const selectAll = dialog.getByRole('button', { name: '选择全部 120 首' });
+  await selectAll.click();
+  await dialog.getByRole('button', { name: '取消读取' }).click();
+  await expect(dialog.getByText('已选 0 首', { exact: true })).toBeVisible();
+  await selectAll.click();
+  await dialog.getByRole('button', { name: '导入所选（120）' }).click();
+  await expect(dialog).toHaveCount(0);
+  const calls = await page.evaluate(() => (window as unknown as { __accountFixtureCommands: { command: string; taskId?: string }[] })
+    .__accountFixtureCommands.filter(({ command }) => ['import_platform_playlist', 'cancel_platform_playlist'].includes(command)));
+  expect(calls.map(({ command }) => command)).toEqual(['import_platform_playlist', 'cancel_platform_playlist', 'import_platform_playlist']);
+  expect(calls[0].taskId).toEqual(expect.any(String));
+  expect(calls[1].taskId).toBe(calls[0].taskId);
+  expect(calls[2].taskId).not.toBe(calls[0].taskId);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('tunefree_library') || '{}').playlists?.map((list: {songs: unknown[]}) => list.songs.length))).toEqual([120]);
+  expect(await page.pageErrors()).toEqual([]);
+});
 
 test('browser preview explains native login requirement', async ({ page }) => {
   await page.goto('/');

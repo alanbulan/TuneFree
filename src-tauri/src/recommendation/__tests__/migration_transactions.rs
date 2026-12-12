@@ -6,7 +6,11 @@ use super::*;
 
 type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 
-const MIGRATIONS: [Migration; 7] = [
+const MIGRATIONS: [Migration; 8] = [
+    (
+        LIBRARY_PROFILE_MIGRATION_VERSION,
+        run_library_profile_migration_v9,
+    ),
     (TRACK_KEY_MIGRATION_VERSION, run_track_key_migration_v8),
     (
         DERIVED_DATA_MIGRATION_VERSION,
@@ -143,5 +147,5 @@ fn already_applied_versions_leave_saved_values_and_timestamps_unchanged() {
             },
         )
         .unwrap();
-    assert_eq!(unchanged, (7, 1, 1, "similar_click".into(), 99.0, 8000, 0));
+    assert_eq!(unchanged, (8, 1, 1, "similar_click".into(), 99.0, 8000, 0));
 }

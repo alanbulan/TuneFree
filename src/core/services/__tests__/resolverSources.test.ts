@@ -3,11 +3,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // 与 resolver.test.ts 相同的隔离方式：屏蔽平台模块，只验证解析编排。
 vi.mock('../netease', () => ({ searchNetease: vi.fn(), fetchNeteaseLyrics: vi.fn() }));
 vi.mock('../qq', () => ({ searchQQ: vi.fn(), fetchQQLyrics: vi.fn(), qqMusicuFetch: vi.fn() }));
-vi.mock('../kuwo', () => ({ searchKuwo: vi.fn(), fetchKuwoLyrics: vi.fn(), batchFetchKuwoCovers: vi.fn() }));
+vi.mock('../kuwo', () => ({ searchKuwo: vi.fn(), fetchKuwoLyrics: vi.fn() }));
 vi.mock('../kugou', () => ({ searchKugou: vi.fn() }));
 vi.mock('../migu', () => ({ searchMigu: vi.fn() }));
 
-import { fetchFallbackLyrics, getLyrics, getSongPlaybackUrl, getSongUrl, parseSongFull } from '../resolver';
+import { getLyrics, getSongPlaybackUrl, parseSongFull } from '../resolver';
+import { fetchNativeLyrics } from '../sources/nativeLyrics';
 import { fetchNeteaseLyrics, searchNetease } from '../netease';
 import { searchQQ } from '../qq';
 import { searchKuwo } from '../kuwo';
@@ -71,11 +72,11 @@ describe('自定义音源接入解析链路', () => {
   it('命中自定义音源后立即返回，不再请求内置接口', async () => {
     register('netease', { getUrl: async () => 'https://custom.test/a.mp3' });
 
-    await expect(getSongUrl(1, 'netease', '320k', songMeta)).resolves.toBe('https://custom.test/a.mp3');
+    await expect(getSongPlaybackUrl(1, 'netease', '320k', songMeta)).resolves.toEqual({ url: 'https://custom.test/a.mp3', quality: '320k' });
     expect(fetchMock).not.toHaveBeenCalled();
 
     // 其它平台没有自定义音源，仍走内置解析。
-    await expect(getSongUrl(2, 'qq', '320k', songMeta)).resolves.toBe('https://native.test/x.mp3');
+    await expect(getSongPlaybackUrl(2, 'qq', '320k', songMeta)).resolves.toEqual({ url: 'https://native.test/x.mp3', quality: '320k' });
     expect(fetchMock).toHaveBeenCalled();
   });
 
@@ -89,7 +90,7 @@ describe('自定义音源接入解析链路', () => {
       { id: 'qq-1', name: '江南', artist: '林俊杰', album: '', source: 'qq' },
     ]);
 
-    await expect(getSongUrl(1, 'netease', '320k', songMeta)).resolves.toBe('https://native.test/x.mp3');
+    await expect(getSongPlaybackUrl(1, 'netease', '320k', songMeta)).resolves.toEqual({ url: 'https://native.test/x.mp3', quality: '320k' });
     // 同平台可用时，不再跨平台匹配其他版本。
     const requested = fetchMock.mock.calls.map((call) => String(call[0]));
     expect(requested.some((url) => url.includes('platform=netease'))).toBe(true);
@@ -207,7 +208,7 @@ describe('自定义音源接入解析链路', () => {
       getUrl: async () => 'http://127.0.0.1:3002/api/secret',
       nameMatch: true,
     });
-    await expect(getSongUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
+    await expect(getSongPlaybackUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
   });
 
   it('按歌名匹配兜底：缺 id 时使用开启该能力的音源，并保留原曲目身份', async () => {
@@ -235,7 +236,7 @@ describe('自定义音源接入解析链路', () => {
     const byName = vi.fn(async () => 'https://custom.test/by-name.mp3');
     register('kugou', { getUrl: byName, nameMatch: true });
 
-    await expect(getSongUrl('42', 'netease', '320k', songMeta, {
+    await expect(getSongPlaybackUrl('42', 'netease', '320k', songMeta, {
       rejectedUrls: ['https://custom.test/by-name.mp3'],
     })).resolves.toBeNull();
     expect(byName).toHaveBeenCalled();
@@ -251,7 +252,7 @@ describe('自定义音源接入解析链路', () => {
   it('按歌名匹配兜底：失败、抛错与无候选都不影响最终结果', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
     register('kugou', { getUrl: async () => null, nameMatch: true });
-    await expect(getSongUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
+    await expect(getSongPlaybackUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
 
     register('kugou', {
       getUrl: async () => {
@@ -259,20 +260,20 @@ describe('自定义音源接入解析链路', () => {
       },
       nameMatch: true,
     });
-    await expect(getSongUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
+    await expect(getSongPlaybackUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
 
     register('kugou', { getUrl: async () => 'https://custom.test/by-name.mp3' });
-    await expect(getSongUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
+    await expect(getSongPlaybackUrl('42', 'netease', '320k', songMeta)).resolves.toBeNull();
 
     setCustomProviders([]);
-    await expect(getSongUrl('42', 'netease', '320k', { ...songMeta, name: '' })).resolves.toBeNull();
+    await expect(getSongPlaybackUrl('42', 'netease', '320k', { ...songMeta, name: '' })).resolves.toBeNull();
   });
 
   it('跨源兜底：只有启用了 kg / mg 自定义音源时才去搜这两个平台', async () => {
     // 让内置解析先失败，才会走到跨源兜底。
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
     // 没有自定义音源：兜底不去搜索酷狗/咪咕
-    await expect(getSongUrl('42', 'qq', '320k', songMeta)).resolves.toBeNull();
+    await expect(getSongPlaybackUrl('42', 'qq', '320k', songMeta)).resolves.toBeNull();
     expect(searchKugou).not.toHaveBeenCalled();
     expect(searchMigu).not.toHaveBeenCalled();
 
@@ -281,7 +282,7 @@ describe('自定义音源接入解析链路', () => {
     ]);
     register('kugou', { getUrl: async (request) => (request.platform === 'kugou' ? 'https://custom.test/kg.mp3' : null) });
 
-    await expect(getSongUrl('42', 'qq', '320k', songMeta)).resolves.toBe('https://custom.test/kg.mp3');
+    await expect(getSongPlaybackUrl('42', 'qq', '320k', songMeta)).resolves.toEqual({ url: 'https://custom.test/kg.mp3', quality: '320k' });
     expect(searchKugou).toHaveBeenCalled();
     // 咪咕没有启用自定义音源，仍然不会被搜索
     expect(searchMigu).not.toHaveBeenCalled();
@@ -306,8 +307,8 @@ describe('自定义音源接入解析链路', () => {
   it('歌词缓存命中时不再触发平台请求', async () => {
     vi.mocked(fetchNeteaseLyrics).mockResolvedValue('[00:00]歌词');
 
-    await expect(fetchFallbackLyrics(7, 'netease')).resolves.toBe('[00:00]歌词');
-    await expect(fetchFallbackLyrics(7, 'netease')).resolves.toBe('[00:00]歌词');
+    await expect(fetchNativeLyrics(7, 'netease')).resolves.toBe('[00:00]歌词');
+    await expect(fetchNativeLyrics(7, 'netease')).resolves.toBe('[00:00]歌词');
     expect(fetchNeteaseLyrics).toHaveBeenCalledTimes(1);
   });
 });

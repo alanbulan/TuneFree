@@ -17,7 +17,6 @@ const providerCapabilities = (provider: MusicProvider): string[] => {
   if (provider.getUrl) caps.push('url');
   if (provider.getLyrics) caps.push('lyrics');
   if (provider.getPic) caps.push('pic');
-  if (provider.resolveFull) caps.push('full');
   if (provider.search) caps.push('search');
   if (provider.topLists) caps.push('topLists');
   return caps;
@@ -37,7 +36,6 @@ export const buildProviderSignatures = (entries: readonly ProviderEntryLike[]): 
       provider.priority ?? null,
       provider.lyricsPriority ?? null,
       provider.fallback ?? null,
-      provider.searchTier ?? null,
       Boolean(provider.gdStudioQuota),
       provider.capabilitySignature ?? null,
     ]);

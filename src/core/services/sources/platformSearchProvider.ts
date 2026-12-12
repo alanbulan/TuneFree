@@ -18,7 +18,6 @@ export const platformSearchProvider: MusicProvider = {
   platforms: [],
   searchPlatforms: ['kugou', 'migu'],
   priority: 30,
-  searchTier: 'extended',
   fallback: 'with-custom',
 
   search: async (keyword, platform, page, limit, signal) => {

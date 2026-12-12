@@ -23,7 +23,7 @@ import { stripRuntimeSongFields } from '../../core/services/songStorage';
 import { logRecommendationEvent } from '../../core/services/recommendation';
 import type { AudioQuality, Song } from '../../core/types';
 import { useToast } from '../components/ToastHost';
-import { writeCachedDownloadDir } from '../utils/downloadDirCache';
+import { changeDownloadDirectory } from './useDownloadDirectory';
 import { DownloadContext, type UseSongDownloadResult } from './downloadContextValue';
 
 export { useSongDownload } from './downloadContextValue';
@@ -53,11 +53,11 @@ export const isDownloadProgressForTask = (
   taskId: string | null,
 ): boolean => !!taskId && payload.taskId === taskId;
 
-export const canContinueDownloadTask = (
-  taskId: string,
-  activeTaskId: string | null,
-  cancellationRequested: boolean,
-): boolean => activeTaskId === taskId && !cancellationRequested;
+interface DownloadTask {
+  id: string;
+  controller: AbortController;
+  phase: 'resolving' | 'transferring' | 'cancelling';
+}
 
 /** How a failed download should be surfaced to the user. */
 export interface DownloadFailurePresentation {
@@ -110,8 +110,24 @@ export function DownloadProvider({ children }: PropsWithChildren) {
   const [downloadQuality, setDownloadQuality] = useState<AudioQuality | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
-  const activeTaskIdRef = useRef<string | null>(null);
-  const cancellationRequestedRef = useRef(false);
+  const activeTask = useRef<DownloadTask | null>(null);
+
+  const finish = useCallback((task: DownloadTask) => {
+    if (activeTask.current !== task) return;
+    activeTask.current = null;
+    setDownloadQuality(null);
+    setDownloadProgress(null);
+    setIsCancelling(false);
+  }, []);
+
+  useEffect(() => () => {
+    const task = activeTask.current;
+    activeTask.current = null;
+    task?.controller.abort();
+    if (task?.phase === 'transferring') {
+      void invokeCommand('cancel_download', { taskId: task.id }).catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -120,7 +136,7 @@ export function DownloadProvider({ children }: PropsWithChildren) {
     let unlisten: UnlistenFn | undefined;
 
     void listenEvent('download-progress', (payload) => {
-      if (lifecycle.cancelled || !isDownloadProgressForTask(payload, activeTaskIdRef.current)) return;
+      if (lifecycle.cancelled || !isDownloadProgressForTask(payload, activeTask.current?.id ?? null)) return;
       setDownloadProgress(payload.progress);
     }).then((unlistenFn) => {
       if (lifecycle.cancelled) unlistenFn();
@@ -135,9 +151,7 @@ export function DownloadProvider({ children }: PropsWithChildren) {
 
   const reselectDownloadDir = useCallback(async () => {
     try {
-      const directory = await invokeCommand('select_download_dir');
-      if (!directory) return;
-      writeCachedDownloadDir(directory);
+      if (!await changeDownloadDirectory('select')) return;
       showToast('下载目录已更新，请重新下载', 'success');
     } catch (error: unknown) {
       showToast(toIpcError(error).message, 'error');
@@ -160,38 +174,40 @@ export function DownloadProvider({ children }: PropsWithChildren) {
   );
 
   const cancelDownload = useCallback(async () => {
-    const taskId = activeTaskIdRef.current;
-    if (!taskId || cancellationRequestedRef.current) return;
-
-    cancellationRequestedRef.current = true;
-    setIsCancelling(true);
-
-    if (!isTauri()) return;
-
-    try {
-      await invokeCommand('cancel_download', { taskId });
-    } catch (error) {
-      console.error('取消下载失败', error);
+    const task = activeTask.current;
+    if (!task || task.phase === 'cancelling') return;
+    if (task.phase === 'resolving') {
+      task.controller.abort();
+      finish(task);
+      return;
     }
-  }, []);
+
+    task.phase = 'cancelling';
+    setIsCancelling(true);
+    try {
+      if (await invokeCommand('cancel_download', { taskId: task.id })) return;
+    } catch (error) {
+      if (activeTask.current === task) showToast(toIpcError(error).message, 'error');
+    }
+    if (activeTask.current === task) {
+      task.phase = 'transferring';
+      setIsCancelling(false);
+    }
+  }, [finish, showToast]);
 
   const handleDownload = useCallback(
     async (song: Song, quality: AudioQuality) => {
-      if (activeTaskIdRef.current) return;
+      if (activeTask.current) return;
 
-      const taskId = createDownloadTaskId();
-      activeTaskIdRef.current = taskId;
-      cancellationRequestedRef.current = false;
+      const task: DownloadTask = { id: createDownloadTaskId(), controller: new AbortController(), phase: 'resolving' };
+      activeTask.current = task;
       setDownloadQuality(quality);
       setDownloadProgress(0);
-      setIsCancelling(false);
       try {
-        const stream = await getSongPlaybackUrl(song.id, song.source, quality, song, { verifyMedia: verifySourceMedia });
-        if (!canContinueDownloadTask(
-          taskId,
-          activeTaskIdRef.current,
-          cancellationRequestedRef.current,
-        )) return;
+        const stream = await getSongPlaybackUrl(song.id, song.source, quality, song, {
+          signal: task.controller.signal, verifyMedia: verifySourceMedia,
+        });
+        if (activeTask.current !== task) return;
         if (!stream) {
           showToast('无法获取下载地址', 'error');
           return;
@@ -208,29 +224,24 @@ export function DownloadProvider({ children }: PropsWithChildren) {
           return;
         }
 
-        // 下载目录由后端唯一持有，前端不再传路径。
+        task.phase = 'transferring';
         await invokeCommand('download_song_to_local', {
           url,
           filename,
-          taskId,
+          taskId: task.id,
           metadata: { song: { ...stripRuntimeSongFields(song), lrc: song.lrc, lyricBundle: song.lyricBundle }, quality: storedQuality },
         });
+        if (activeTask.current !== task) return;
         notifyOfflineChanged();
         void logRecommendationEvent({ eventType: 'download', song, quality: storedQuality, context: 'download' }).catch(() => {});
         showToast('下载成功，已保存至本地下载目录', 'success');
       } catch (err: unknown) {
-        reportDownloadFailure(err);
+        if (activeTask.current === task) reportDownloadFailure(err);
       } finally {
-        if (activeTaskIdRef.current === taskId) {
-          activeTaskIdRef.current = null;
-          cancellationRequestedRef.current = false;
-          setDownloadQuality(null);
-          setDownloadProgress(null);
-          setIsCancelling(false);
-        }
+        finish(task);
       }
     },
-    [reportDownloadFailure, showToast],
+    [finish, reportDownloadFailure, showToast],
   );
 
   const value = useMemo<UseSongDownloadResult>(() => ({

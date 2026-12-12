@@ -2,6 +2,7 @@
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Song } from '../../../core/types';
+import { deferred } from '../../../core/__tests__/deferred';
 import LyricSyncBridge from '../LyricSyncBridge';
 
 interface EmittedEvent {
@@ -12,6 +13,7 @@ interface EmittedEvent {
 
 const bridge = vi.hoisted(() => ({
   currentSong: null as Song | null,
+  recordingKey: undefined as string | undefined,
   isPlaying: false,
   currentTime: 0,
   duration: 0,
@@ -23,6 +25,7 @@ const bridge = vi.hoisted(() => ({
 
 const ipc = vi.hoisted(() => ({
   fail: false,
+  songDelivery: undefined as Promise<void> | undefined,
   emitted: [] as EmittedEvent[],
   listeners: new Map<string, (payload: unknown) => void>(),
 }));
@@ -30,6 +33,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock('../../../core/contexts/PlayerContext', () => ({
   usePlayerNowPlaying: () => ({
     currentSong: bridge.currentSong,
+    recordingKey: bridge.recordingKey,
     isPlaying: bridge.isPlaying,
     isLoading: false,
     isNearEnd: false,
@@ -55,6 +59,7 @@ vi.mock('../../../core/ipc', () => ({
   emitEventTo: (target: string, event: string, payload: Record<string, unknown>) => {
     if (ipc.fail) return Promise.reject(new Error('窗口已关闭'));
     ipc.emitted.push({ target, event, payload });
+    if (event === 'lyric-song' && ipc.songDelivery) return ipc.songDelivery;
     return Promise.resolve();
   },
   listenEvent: (event: string, handler: (payload: unknown) => void) => {
@@ -101,11 +106,13 @@ const applyState = async (rerender: (ui: React.ReactElement) => void) => {
 describe('LyricSyncBridge 事件拆分', () => {
   beforeEach(() => {
     ipc.fail = false;
+    ipc.songDelivery = undefined;
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
     ipc.emitted.length = 0;
     ipc.listeners.clear();
     bridge.currentSong = song('a', '[00:01.00]第一句');
+    bridge.recordingKey = undefined;
     bridge.isPlaying = true;
     bridge.currentTime = 0;
     bridge.duration = 200;
@@ -168,6 +175,28 @@ describe('LyricSyncBridge 事件拆分', () => {
 
     expect(payloadsOf('lyric-song')).toHaveLength(1);
     expect(payloadsOf('lyric-song')[0].lrc).toContain('第二句');
+  });
+
+  it('同一首队列歌曲切换录音时，快照和心跳使用新录音键', async () => {
+    const { rerender } = await renderBridge();
+    ipc.emitted.length = 0;
+    bridge.recordingKey = 'qq:alternate';
+    await applyState(rerender);
+    expect(ipc.emitted.map(item => [item.event, item.payload.trackKey])).toEqual([
+      ['lyric-song', 'qq:alternate'], ['lyric-tick', 'qq:alternate'],
+    ]);
+  });
+
+  it('清空当前曲目时，快照和心跳同步清空上次录音身份', async () => {
+    bridge.recordingKey = 'qq:alternate';
+    const { rerender } = await renderBridge();
+    ipc.emitted.length = 0;
+    bridge.currentSong = null;
+    await applyState(rerender);
+    expect(payloadsOf('lyric-song')).toEqual([expect.objectContaining({
+      trackKey: '', title: '', artist: '', source: '', id: '', lrc: null,
+    })]);
+    expect(payloadsOf('lyric-tick')).toEqual([expect.objectContaining({ trackKey: '' })]);
   });
 
   it('500ms 内的连续进度更新被节流掉', async () => {
@@ -244,8 +273,38 @@ describe('LyricSyncBridge 事件拆分', () => {
     vi.setSystemTime(1_700_000_000_000 + 5000);
     bridge.currentTime = 42;
     await applyState(rerender);
+    ipc.listeners.get('desktop-lyric-ready')?.(undefined);
+    await flush();
 
     expect(ipc.emitted).toHaveLength(0);
+  });
+
+  it('关闭后不补发途中快照的心跳，反复开关不累积定时器和监听', async () => {
+    bridge.getPlaybackClock = () => ({ currentTime: 0, playbackRate: 1, advancing: true });
+    const delivery = deferred<void>();
+    ipc.songDelivery = delivery.promise;
+    const { rerender } = await renderBridge();
+    const staleReady = ipc.listeners.get('desktop-lyric-ready');
+    bridge.showDesktopLyric = false;
+    await applyState(rerender);
+    ipc.emitted.length = 0;
+    staleReady?.(undefined);
+    await act(async () => delivery.resolve());
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(ipc.emitted).toEqual([]);
+    const hiddenListeners = ipc.listeners.size;
+    for (let cycle = 0; cycle < 20; cycle++) {
+      bridge.showDesktopLyric = true;
+      await applyState(rerender);
+      expect(ipc.emitted.map(item => item.event)).toEqual(['lyric-song', 'lyric-tick']);
+      bridge.showDesktopLyric = false;
+      await applyState(rerender);
+      ipc.emitted.length = 0;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(ipc.emitted).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(ipc.listeners.size).toBe(hiddenListeners);
+    }
   });
 
   it('卸载后不再持有 desktop-lyric-ready 监听', async () => {

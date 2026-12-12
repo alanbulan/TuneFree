@@ -183,13 +183,16 @@ async fn network_error_message_is_generic_and_hides_host_and_port() {
 
 #[test]
 fn dev_origins_are_debug_only() {
-    let origins = allowed_origins();
+    let dev_url = url::Url::parse("http://127.0.0.1:3291/library").unwrap();
+    let origins = allowed_origins(Some(&dev_url));
 
     assert!(origins.contains(&HeaderValue::from_static("tauri://localhost")));
     assert!(origins.contains(&HeaderValue::from_static("http://tauri.localhost")));
-    let has_dev_origin = origins.contains(&HeaderValue::from_static("http://127.0.0.1:3101"));
+    let has_dev_origin = origins.contains(&HeaderValue::from_static("http://127.0.0.1:3291"));
     assert_eq!(has_dev_origin, cfg!(debug_assertions));
-    assert_eq!(origins.len(), if cfg!(debug_assertions) { 4 } else { 2 });
+    assert_eq!(origins.len(), if cfg!(debug_assertions) { 3 } else { 2 });
+    let remote = url::Url::parse("https://example.org/").unwrap();
+    assert_eq!(allowed_origins(Some(&remote)), allowed_origins(None));
 }
 
 /// A running local server plus the handles needed to shut it down again.

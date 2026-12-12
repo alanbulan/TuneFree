@@ -327,6 +327,19 @@ describe('lxProvider', () => {
     expect(sandbox.calls.map(({ action }) => action)).toEqual(['lyric', 'pic']);
   });
 
+  it('脚本的 XML 逐字轨不能吞掉独立的原文、翻译、罗马音和无逐字覆盖的行', async () => {
+    const sandbox = createSandboxStub(() => urlOutcome({
+      lyric: '[00:01]你好\n[00:03]再见', tlyric: '[00:01]Hello\n[00:03]Goodbye', rlyric: '[00:01]Ni hao',
+      qrc: '<QrcInfos><LyricInfo LyricContent="[1000,1000]你(1000,500)好(1500,500)" /></QrcInfos>',
+    }));
+    const provider = createProvider(sandbox, { actions: ['lyric'] });
+    const result = await provider.getLyrics!(request());
+    expect(parseLyrics(result)).toMatchObject([
+      { text: '你好', translation: 'Hello', romanization: 'Ni hao', words: [{ start: 1 }, { start: 1.5 }] },
+      { text: '再见', translation: 'Goodbye' },
+    ]);
+  });
+
   it.each(['klyric', 'mrc'])('保留 %s 字段提供的逐字歌词', async (field) => {
     const sandbox = createSandboxStub(() => urlOutcome({ lyric: '[00:01]歌曲', [field]: '[1000,1000]歌(0,1000)' }));
     const provider = createProvider(sandbox, { actions: ['lyric'] });
@@ -424,14 +437,12 @@ describe('lxProvider', () => {
       priority: 10,
       lyricsPriority: 20,
       fallback: true,
-      searchTier: 'extended',
       gdStudioQuota: true,
     });
     expect(builtin).toMatchObject({
       priority: 10,
       lyricsPriority: 20,
       fallback: true,
-      searchTier: 'extended',
       gdStudioQuota: true,
       searchPlatforms: ['joox'],
     });
@@ -440,7 +451,6 @@ describe('lxProvider', () => {
     expect(plain.priority).toBeUndefined();
     expect(plain.gdStudioQuota).toBeUndefined();
     expect(plain.fallback).toBeUndefined();
-    expect(plain.searchTier).toBeUndefined();
   });
 
   it('封面：声明了 pic 时返回地址，显式失败则抛错以计入熔断', async () => {

@@ -49,10 +49,8 @@ vi.mock('../../../core/contexts/PlayerContext', () => ({
 }));
 
 vi.mock('../../../core/contexts/LibraryContext', () => ({
-  useLibrary: () => ({
-    isFavorite: mocks.isFavorite,
-    toggleFavorite: mocks.toggleFavorite,
-  }),
+  useLibraryData: () => ({ isFavorite: mocks.isFavorite }),
+  useLibraryActions: () => ({ toggleFavorite: mocks.toggleFavorite }),
 }));
 
 vi.mock('../ToastHost', () => ({

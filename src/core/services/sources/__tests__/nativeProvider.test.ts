@@ -23,6 +23,29 @@ describe('nativeProvider', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('只有真实酷我 ID 参与封面查询，不同来源同 ID 不共用封面', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('https://img.test/9.jpg'));
+    const request = { id: 9, platform: 'kuwo', quality: '320k' };
+    expect(await nativeProvider.getPic!(request)).toBe('https://img.test/9.jpg');
+    expect(await nativeProvider.getPic!({ ...request, platform: 'qq' })).toBe('');
+    expect(await nativeProvider.getPic!({ ...request, id: 'temp_song' })).toBe('');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('原生解析返回源地址，播放器再按媒体用途决定代理', async () => {
+    const url = 'http://media.kuwo.cn/song.flac';
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ url })));
+    expect(await nativeProvider.getUrl!({ platform: 'kuwo', id: 9, quality: 'flac' })).toBe(url);
+  });
+
+  it('取消后的歌曲不再发歌词请求', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(nativeProvider.getLyrics!({ platform: 'kuwo', id: 9, quality: '320k', signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('支持平台返回规范化后的地址', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ url: 'https://cdn.test/a.mp3', quality: '128k' })));
     const onResolvedQuality = vi.fn();

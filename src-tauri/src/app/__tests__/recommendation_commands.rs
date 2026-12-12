@@ -24,10 +24,11 @@ async fn commands_use_managed_state_and_cover_the_library_feedback_and_configura
         LibrarySnapshot {
             favorites: vec![song.clone()],
             playlists: vec![],
-            queue: vec![],
-            current_song: None,
-            delta: None
-        }
+            delta: None,
+        },
+        "command-test".into(),
+        1,
+        None,
     )
     .await
     .unwrap());
@@ -53,17 +54,13 @@ async fn commands_use_managed_state_and_cover_the_library_feedback_and_configura
         })
         .unwrap();
     assert_eq!(
-        get_recommendation_job(app.state(), job.job_id.clone())
+        get_latest_recommendation_job(app.state())
             .await
             .unwrap()
             .unwrap()
             .job_id,
         job.job_id
     );
-    assert!(get_latest_recommendation_job(app.state())
-        .await
-        .unwrap()
-        .is_some());
     assert!(refresh_recommendations(app.state())
         .await
         .unwrap()
@@ -76,17 +73,14 @@ async fn commands_use_managed_state_and_cover_the_library_feedback_and_configura
         app.state(),
         RecommendationFeedback {
             request_id: job.job_id,
-            song: song.clone(),
-            action: "play".into(),
+            song,
+            action: "dismiss".into(),
             recommendation_source: "local".into(),
             context: None,
         },
     )
     .await
     .unwrap();
-    dismiss_recommendation(app.state(), song, Some("不喜欢".into()))
-        .await
-        .unwrap();
     rebuild_recommendation_index(app.state()).await.unwrap();
     verify_configuration_commands(&app).await;
 }

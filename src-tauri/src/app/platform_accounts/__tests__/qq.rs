@@ -3,11 +3,12 @@ use super::*;
 #[test]
 fn preserves_music_identity_album_mid_and_media_mid() {
     let song = parse_song(
-        &json!({"mid":"SONGMID","id":123,"name":"fixture","singer":[{"name":"artist"}],
+        &json!({"mid":"SONGMID","id":123,"name":"fixture","interval":62,"singer":[{"name":"artist"}],
         "album":{"name":"album","mid":"ALBUMMID"},"file":{"media_mid":"MEDIAMID"}}),
     )
     .unwrap();
     assert_eq!(song.id, "SONGMID");
+    assert_eq!(song.duration_seconds, Some(62.0));
     assert_eq!(song.lyric_id.as_deref(), Some("123"));
     assert_eq!(song.str_media_mid.as_deref(), Some("MEDIAMID"));
     assert!(song.pic.unwrap().contains("ALBUMMID"));

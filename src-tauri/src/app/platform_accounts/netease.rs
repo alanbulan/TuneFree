@@ -2,7 +2,7 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-use super::{http, model::*};
+use super::{http, model::*, playlist_read::PlaylistRead};
 use crate::app::error::{CommandError, CommandResult};
 
 const PAGE_SIZE: usize = 100;
@@ -147,6 +147,9 @@ pub(super) fn parse_song(song: &Value) -> CommandResult<PlatformPlaylistSong> {
         name: song["name"].as_str().ok_or_else(invalid_response)?.into(),
         artist,
         album: album["name"].as_str().unwrap_or_default().into(),
+        duration_seconds: positive_duration(&song["dt"])
+            .or_else(|| positive_duration(&song["duration"]))
+            .map(|millis| millis / 1000.0),
         pic: image_url(&album["picUrl"]),
         lyric_id: None,
         str_media_mid: None,
@@ -171,60 +174,77 @@ pub(super) fn order_songs(
         .collect()
 }
 
-pub(super) async fn import(
-    client: &Client,
+fn missing_song_ids(ids: &[String], songs: &[PlatformPlaylistSong]) -> CommandResult<Vec<u64>> {
+    let mut existing: HashSet<_> = songs.iter().map(|song| song.id.as_str()).collect();
+    ids.iter()
+        .filter(|id| existing.insert(id.as_str()))
+        .map(|id| numeric_id(id)?.parse().map_err(|_| invalid_response()))
+        .collect()
+}
+
+pub(super) async fn read_playlist(
+    read: &mut PlaylistRead<'_>,
     session: &Session,
     id: &str,
-) -> CommandResult<PlatformPlaylistImport> {
+    page: Option<usize>,
+) -> CommandResult<PlatformPlaylistPreview> {
     numeric_id(id)?;
-    let data = http::netease_get(
-        client,
-        &session.cookie,
-        "/api/v6/playlist/detail",
-        &[("id", id.into()), ("n", "1000".into())],
-    )
-    .await?;
+    let offset = page.map(preview_offset).transpose()?.unwrap_or_default();
+    let limit = if page.is_some() {
+        PREVIEW_PAGE_SIZE
+    } else {
+        1000
+    };
+    let data = read
+        .request(http::netease_get(
+            read.client,
+            &session.cookie,
+            "/api/v6/playlist/detail",
+            &[("id", id.into()), ("n", limit.to_string())],
+        ))
+        .await?;
     let playlist = &data["playlist"];
     let name = playlist["name"]
         .as_str()
         .ok_or_else(invalid_response)?
         .to_string();
-    let ids = playlist["trackIds"]
+    let tracks = playlist["trackIds"]
+        .as_array()
+        .ok_or_else(invalid_response)?;
+    let total = tracks.len();
+    if total > 10_000 || integer(&playlist["trackCount"]) != Some(total) {
+        return Err(invalid_response());
+    }
+    let page_size = if page.is_some() {
+        PREVIEW_PAGE_SIZE
+    } else {
+        total
+    };
+    let ids = tracks
+        .iter()
+        .skip(offset)
+        .take(page_size)
+        .map(|item| value_string(&item["id"]).ok_or_else(invalid_response))
+        .collect::<CommandResult<Vec<_>>>()?;
+    let wanted: HashSet<_> = ids.iter().collect();
+    let mut songs = playlist["tracks"]
         .as_array()
         .ok_or_else(invalid_response)?
         .iter()
-        .map(|item| value_string(&item["id"]).ok_or_else(invalid_response))
-        .collect::<CommandResult<Vec<_>>>()?;
-    if ids.len() > 10_000 || playlist["trackCount"].as_u64() != Some(ids.len() as u64) {
-        return Err(invalid_response());
-    }
-    for id in &ids {
-        numeric_id(id)?;
-    }
-    let tracks = playlist["tracks"].as_array().ok_or_else(invalid_response)?;
-    let mut songs = tracks
-        .iter()
+        .filter(|song| value_string(&song["id"]).is_some_and(|id| wanted.contains(&id)))
         .map(parse_song)
         .collect::<CommandResult<Vec<_>>>()?;
-    let existing: HashSet<_> = songs.iter().map(|song| song.id.clone()).collect();
-    let missing = ids
-        .iter()
-        .filter(|id| !existing.contains(*id))
-        .collect::<Vec<_>>();
-    for batch in missing.chunks(PAGE_SIZE) {
-        let encoded = serde_json::to_string(
-            &batch
-                .iter()
-                .map(|id| json!({ "id": id.parse::<u64>().unwrap_or(0) }))
-                .collect::<Vec<_>>(),
-        )?;
-        let data = http::netease_get(
-            client,
-            &session.cookie,
-            "/api/v3/song/detail",
-            &[("c", encoded)],
-        )
-        .await?;
+    for batch in missing_song_ids(&ids, &songs)?.chunks(PAGE_SIZE) {
+        let encoded =
+            serde_json::to_string(&batch.iter().map(|id| json!({"id":id})).collect::<Vec<_>>())?;
+        let data = read
+            .request(http::netease_get(
+                read.client,
+                &session.cookie,
+                "/api/v3/song/detail",
+                &[("c", encoded)],
+            ))
+            .await?;
         let tracks = data["songs"].as_array().ok_or_else(invalid_response)?;
         songs.extend(
             tracks
@@ -233,9 +253,24 @@ pub(super) async fn import(
                 .collect::<CommandResult<Vec<_>>>()?,
         );
     }
-    Ok(PlatformPlaylistImport {
+    Ok(PlatformPlaylistPreview {
         name,
         songs: order_songs(&ids, songs)?,
+        total,
+        page: page.unwrap_or(1),
+        page_size,
+    })
+}
+
+pub(super) async fn import(
+    read: &mut PlaylistRead<'_>,
+    session: &Session,
+    id: &str,
+) -> CommandResult<PlatformPlaylistImport> {
+    let full = read_playlist(read, session, id, None).await?;
+    Ok(PlatformPlaylistImport {
+        name: full.name,
+        songs: full.songs,
     })
 }
 

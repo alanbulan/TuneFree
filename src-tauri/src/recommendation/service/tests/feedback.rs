@@ -95,7 +95,10 @@ fn dismissal_retries_with_the_same_request_are_idempotent() {
         recommendation_source: "hybrid".into(),
         context: Some("home".into()),
     };
-    assert!(record_recommendation_feedback(&mut conn, &feedback).unwrap());
+    assert_eq!(
+        record_recommendation_feedback(&mut conn, &feedback).unwrap(),
+        Some("dismiss")
+    );
     let before: f64 = conn
         .query_row(
             "SELECT value FROM user_profile WHERE key = 'artist:歌手'",
@@ -103,7 +106,11 @@ fn dismissal_retries_with_the_same_request_are_idempotent() {
             |row| row.get(0),
         )
         .unwrap();
-    assert!(!record_recommendation_feedback(&mut conn, &feedback).unwrap());
+    conn.execute_batch("CREATE TRIGGER reject_repeated_track BEFORE UPDATE ON tracks BEGIN SELECT RAISE(ABORT, 'already recorded'); END;").unwrap();
+    assert_eq!(
+        record_recommendation_feedback(&mut conn, &feedback).unwrap(),
+        None
+    );
     let counts: (i64, i64, f64) = conn.query_row(
         "SELECT (SELECT COUNT(*) FROM recommendation_feedback), (SELECT COUNT(*) FROM play_events WHERE event_type = 'dismiss'), (SELECT value FROM user_profile WHERE key = 'artist:歌手')",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

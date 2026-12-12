@@ -2,10 +2,9 @@ import { Download, Pause, Play } from 'lucide-react';
 import type { AccountPlatform, PlatformAccount, PlatformPlaylist } from '../../../../core/ipc';
 import type { Song } from '../../../../core/types';
 import { usePlayerActions, usePlayerNowPlaying } from '../../../../core/contexts/PlayerContext';
-import { useLibrary } from '../../../../core/contexts/LibraryContext';
+import { useFavoriteAction } from '../../../hooks/useFavoriteAction';
 import DesktopModal from '../../../components/DesktopModal';
 import SongTable from '../../../components/SongTable';
-import { useToast } from '../../../components/ToastHost';
 import LibraryPagination from '../components/LibraryPagination';
 import { usePlaylistPreview } from './usePlaylistPreview';
 
@@ -21,8 +20,7 @@ interface Props {
 export default function PlaylistPreview({ account, playlist, busy, onClose, onImport, markExpired }: Props) {
   const { togglePlay } = usePlayerActions();
   const { currentSong, isPlaying } = usePlayerNowPlaying();
-  const { toggleFavorite, isFavorite } = useLibrary();
-  const { showToast } = useToast();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
   const model = usePlaylistPreview(account, playlist, markExpired);
   const { page, result, error, loading, songs, chosen } = model;
   const disabled = busy || model.working || loading || !!error || account.state === 'expired';
@@ -57,13 +55,10 @@ export default function PlaylistPreview({ account, playlist, busy, onClose, onIm
         : error ? <div className="account-playlist-error"><p className="account-error" role="alert">{error}</p>
           <button type="button" className="soft-button" onClick={model.retry}>重新读取歌曲</button></div>
           : <SongTable songs={songs} currentSong={currentSong} isPlaying={isPlaying} emptyText="这份歌单没有可读取的歌曲。"
-            onPlay={(song) => { if (!disabled) void model.playAll(song); }} isFavorite={(song) => isFavorite(song.id, song.source)}
+            onPlay={(song) => { if (!disabled) void model.playAll(song); }} isFavorite={isFavorite}
             selection={{ isSelected: model.isSelected, onToggle: model.toggleSong, disabled }}
             scrollMode="page"
-            onFavorite={(song) => {
-              const wasFavorite = isFavorite(song.id, song.source);
-              if (toggleFavorite(song)) showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success');
-            }} />}
+            onFavorite={(song) => { if (!disabled) handleFavorite(song); }} />}
     </div>
     {result && <LibraryPagination label="歌曲" page={page} total={result.total} pageSize={result.pageSize} disabled={loading || model.working} onChange={model.setPage} />}
   </DesktopModal>;

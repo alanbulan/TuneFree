@@ -3,6 +3,14 @@ import { firstSuccessfulWithConcurrency } from '../resolverMatch';
 import { deferred } from '../../__tests__/deferred';
 
 describe('候选并发调度', () => {
+  it('进入调度前已经取消，不再启动候选，也不吞掉取消原因', async () => {
+    const controller = new AbortController();
+    const reason = new Error('下载已停止');
+    controller.abort(reason);
+    const worker = vi.fn().mockResolvedValue('迟到的结果');
+    await expect(firstSuccessfulWithConcurrency([1, 2], 2, 1000, worker, controller.signal)).rejects.toBe(reason);
+    expect(worker).not.toHaveBeenCalled();
+  });
   it('失败任务释放名额，全部失败返回空而非悬挂', async () => {
     const worker = vi.fn().mockRejectedValue(new Error('不可用'));
     expect(await firstSuccessfulWithConcurrency([1, 2, 3], 1, 1000, worker)).toBeNull(); expect(worker.mock.calls.map((c) => c[0])).toEqual([1, 2, 3]);

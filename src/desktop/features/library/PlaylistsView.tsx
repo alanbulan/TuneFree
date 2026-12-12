@@ -1,39 +1,29 @@
 import { useMemo, useState } from 'react';
 import { ExternalLinkIcon, PlusIcon } from '../../../core/components/Icons';
-import { useLibrary } from '../../../core/contexts/LibraryContext';
+import { useLibraryActions, useLibraryData } from '../../../core/contexts/LibraryContext';
 import { usePlayerActions, usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
-import { importPlaylist, getPlaylistImportErrorMessage,
-  PLAYLIST_IMPORT_SOURCES } from '../../../core/services/playlistImport';
-import type { Playlist, Song } from '../../../core/types';
+import type { Playlist } from '../../../core/types';
+import { useFavoriteAction } from '../../hooks/useFavoriteAction';
 import { useDesktopDialog } from '../../components/DialogHost';
 import { useToast } from '../../components/ToastHost';
 import { PlaylistCard, PlaylistDetail, PlaylistImportModal } from './PlaylistViewParts';
 import MotionPanel from '../../components/MotionPanel';
 
 export default function PlaylistsView() {
-  const { playlists, createPlaylist, deletePlaylist, renamePlaylist, removeFromPlaylist,
-    reorderPlaylistSongs, isFavorite, toggleFavorite } = useLibrary();
+  const { playlists } = useLibraryData();
+  const { createPlaylist, deletePlaylist, renamePlaylist, removeFromPlaylist, reorderPlaylistSongs } = useLibraryActions();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
   const { playQueue } = usePlayerActions();
   const { currentSong, isPlaying } = usePlayerNowPlaying();
   const { confirmDialog, promptDialog } = useDesktopDialog();
   const { showToast } = useToast();
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [importSource, setImportSource] = useState<string>(PLAYLIST_IMPORT_SOURCES[0].value);
-  const [importInput, setImportInput] = useState('');
-  const [isImportingPlaylist, setIsImportingPlaylist] = useState(false);
   const selectedPlaylist = useMemo(
     () => playlists.find((playlist) => playlist.id === selectedPlaylistId) || null,
     [playlists, selectedPlaylistId],
   );
 
-  const handleFavorite = (song: Song) => {
-    const wasFavorite = isFavorite(song.id, song.source);
-    if (!toggleFavorite(song)) return;
-    showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-      label: '撤销', onClick: () => toggleFavorite(song),
-    });
-  };
   const handleCreatePlaylist = async () => {
     const input = await promptDialog({
       title: '新建歌单',
@@ -45,19 +35,6 @@ export default function PlaylistsView() {
     if (!name) return;
     if (!createPlaylist(name)) return;
     showToast(`已创建「${name}」`, 'success');
-  };
-  const handleImportPlaylist = async () => {
-    if (isImportingPlaylist || !importInput.trim()) return;
-    setIsImportingPlaylist(true);
-    try {
-      const payload = await importPlaylist(importSource, importInput);
-      if (!createPlaylist(payload.name, payload.songs)) return;
-      setImportInput('');
-      setImportOpen(false);
-      showToast(`已导入「${payload.name}」共 ${payload.songs.length} 首`, 'success');
-    } catch (error) {
-      showToast(getPlaylistImportErrorMessage(error), 'error');
-    } finally { setIsImportingPlaylist(false); }
   };
   const handleRenamePlaylist = async (playlist: Playlist) => {
     const nextName = await promptDialog({ title: '重命名歌单',
@@ -84,7 +61,7 @@ export default function PlaylistsView() {
           onBack={() => setSelectedPlaylistId(null)} onRename={(playlist) => void handleRenamePlaylist(playlist)}
           onDelete={(playlist) => void handleDeletePlaylist(playlist)}
           onPlay={(song) => void playQueue(selectedPlaylist.songs, song)} onFavorite={handleFavorite}
-          isFavorite={(song) => isFavorite(song.id, song.source)}
+          isFavorite={isFavorite}
           onRemove={(song) => removeFromPlaylist(selectedPlaylist.id, song.id, song.source)}
           onReorder={(from, to) => { reorderPlaylistSongs(selectedPlaylist.id, from, to); }} />
       ) : (
@@ -112,17 +89,7 @@ export default function PlaylistsView() {
           </div>
         </section>
       )}
-      {importOpen && (
-        <PlaylistImportModal
-          importSource={importSource}
-          onImportSourceChange={setImportSource}
-          importInput={importInput}
-          onImportInputChange={setImportInput}
-          isImporting={isImportingPlaylist}
-          onImport={() => void handleImportPlaylist()}
-          onClose={() => { if (!isImportingPlaylist) setImportOpen(false); }}
-        />
-      )}
+      {importOpen && <PlaylistImportModal onSave={createPlaylist} onClose={() => setImportOpen(false)} />}
     </MotionPanel>
   );
 }

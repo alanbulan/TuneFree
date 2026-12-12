@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exportLibraryData, getStoredJson, getStoredValue, normalizeSongArray, parseLibraryImport, removeStoredValue } from '../libraryData';
-import { LIBRARY_KEY, persistLibrary } from '../libraryStorage';
+import { LIBRARY_KEY, LIBRARY_SAVE_ERROR, loadLibrary } from '../libraryStorage';
 import { loadStoredCurrentSong, persistCurrentSong } from '../playerPersistence';
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
@@ -29,11 +29,13 @@ describe('存储边界失败', () => {
 
   it('序列化失败不覆盖已有曲库和播放记录', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    localStorage.setItem(LIBRARY_KEY, '旧曲库');
+    const before = '{"favorites":[],"playlists":[]}';
+    localStorage.setItem(LIBRARY_KEY, before);
+    const library = loadLibrary();
     const song = { id: '1', source: 'qq', name: '歌', artist: '', album: '' };
     const stringify = vi.spyOn(JSON, 'stringify').mockImplementationOnce(() => { throw new TypeError('循环引用'); });
-    expect(persistLibrary({ favorites: [song], playlists: [] })).toBe(false);
-    expect(localStorage.getItem(LIBRARY_KEY)).toBe('旧曲库');
+    expect(library.save({ favorites: [song], playlists: [] })).toBe(LIBRARY_SAVE_ERROR);
+    expect(localStorage.getItem(LIBRARY_KEY)).toBe(before);
     stringify.mockImplementationOnce(() => { throw new TypeError('循环引用'); });
     expect(() => persistCurrentSong(song)).not.toThrow();
     expect(localStorage.getItem('tunefree_current_song')).toBeNull();

@@ -1,6 +1,7 @@
 /** Isolated production lyric renderer profiling with deterministic event/clock fixtures. */
 import { chromium } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
+import { profileLyrics, validateLyricSample } from './lyric-profile-fixture.mjs';
 
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
 const results = [], errors = [];
@@ -42,27 +43,69 @@ try {
     await page.goto(`${baseURL}/desktop-lyric/index.html`);
     await page.getByRole('region', { name: '桌面歌词控制区域' }).waitFor();
     await page.waitForTimeout(200);
-    await page.evaluate(({ mode }) => {
-      const line = Array.from({ length: 100 }, (_, i) => `[${String(Math.floor(i * 10 / 60)).padStart(2, '0')}:${String(i * 10 % 60).padStart(2, '0')}]歌词第${i + 1}行`).join('\n');
-      const words = Array.from({ length: 100 }, (_, i) => `[${i * 10000},10000](0,3000,0)歌词(${3000},3000,0)测试(${6000},4000,0)第${i + 1}行`).join('\n');
-      window.__sendLyricFixture('lyric-song', { trackKey: 'qq:profile', id: 'profile', source: 'qq', title: '本地歌词测试', artist: '模拟数据', lrc: mode === 'karaoke' ? words : line });
-      window.__sendLyricFixture('lyric-tick', { trackKey: 'qq:profile', currentTime: 120, isPlaying: true, playbackRate: 1, lyricDisplayMode: mode, lyricOffsetSeconds: 0 });
-    }, { mode });
-    await page.waitForTimeout(1000);
+    await page.evaluate(({ mode, lrc }) => {
+      const trackKey = 'qq:profile';
+      window.__sendLyricFixture('lyric-song', { trackKey, id: 'profile', source: 'qq', title: '本地歌词测试', artist: '模拟数据', lrc, duration: 200 });
+      window.__tick = (currentTime, isPlaying) => window.__sendLyricFixture('lyric-tick', {
+        trackKey, currentTime, isPlaying, sentAt: Date.now(), playbackRate: 1, lyricDisplayMode: mode, lyricOffsetSeconds: 0,
+      });
+      window.__tick(120, false);
+    }, { mode, lrc: profileLyrics(mode) });
+    const current = page.locator('.desktop-lyric-current-line');
+    await current.filter({ hasText: '第61行' }).waitFor();
     const client = await page.context().newCDPSession(page);
     await client.send('Performance.enable');
     const metrics = async () => Object.fromEntries((await client.send('Performance.getMetrics')).metrics.map((entry) => [entry.name, entry.value]));
     const before = await metrics();
     const initial = await page.evaluate(() => ({ ...window.__lyricPerformance }));
-    await page.waitForTimeout(durationMs);
+    const observed = await page.evaluate(async (duration) => {
+      const ticks = [], lines = [], words = new Set();
+      let progressChanges = 0, previousWord, previousProgress;
+      const start = performance.now();
+      const beat = () => {
+        const elapsed = performance.now() - start;
+        ticks.push(elapsed);
+        window.__tick(120 + elapsed / 1000, true);
+      };
+      beat();
+      const heartbeat = setInterval(beat, 500);
+      const observer = setInterval(() => {
+        const line = document.querySelector('.desktop-lyric-current-line');
+        const number = Number(line?.textContent.match(/第(\d+)行/)?.[1]);
+        if (number && lines.at(-1) !== number) lines.push(number);
+        const word = line?.querySelector('.karaoke-word.active');
+        if (!word) return;
+        const progress = parseFloat(word.style.getPropertyValue('--word-progress'));
+        if (word === previousWord && progress > previousProgress) progressChanges += 1;
+        previousProgress = progress;
+        previousWord = word;
+        words.add(`${number}:${word.textContent}`);
+      }, 100);
+      await new Promise((resolve) => setTimeout(resolve, duration));
+      clearInterval(heartbeat);
+      clearInterval(observer);
+      return { ticks, lines, activeWords: words.size, progressChanges, durationMs: performance.now() - start };
+    }, durationMs);
     const after = await metrics();
     const final = await page.evaluate(() => ({ ...window.__lyricPerformance }));
-    const sample = { mode, durationMs,
+    const sample = { mode, ...observed,
       work: Object.fromEntries(['TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration', 'LayoutCount'].map((key) => [key, after[key] - before[key]])),
       counters: Object.fromEntries(Object.keys(final).map((key) => [key, final[key] - initial[key]])),
       visibleWords: await page.locator('.karaoke-word').count(),
       currentText: await page.locator('.desktop-lyric-current-line').innerText(),
       dom: await client.send('Memory.getDOMCounters') };
+    validateLyricSample(sample);
+    await page.evaluate(() => window.__tick(121.5, false));
+    await current.filter({ hasText: '第61行' }).waitFor();
+    const paused = await current.innerHTML();
+    await page.waitForTimeout(650);
+    if (paused !== await current.innerHTML()) throw new Error('暂停后歌词仍在推进');
+    await page.evaluate(() => window.__tick(121.5, true));
+    await current.filter({ hasText: '第62行' }).waitFor({ timeout: 2000 });
+    await page.waitForTimeout(750);
+    const stopped = await current.innerHTML();
+    await page.waitForTimeout(1500);
+    if (stopped !== await current.innerHTML()) throw new Error('心跳停止后歌词仍在推进');
     results.push(sample); console.log(JSON.stringify(sample));
     await page.close();
   }

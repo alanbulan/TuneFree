@@ -12,6 +12,7 @@ import { searchQQ, getQQTopLists, getQQTopListDetail } from '../qq';
 import { searchKuwo, getKuwoTopLists, getKuwoTopListDetail } from '../kuwo';
 import { searchKugou } from '../kugou';
 import { searchMigu } from '../migu';
+import { deferred } from '../../__tests__/deferred';
 
 const song: Song = { id: '1', source: 'netease', name: '歌曲', artist: '歌手', album: '' };
 beforeEach(() => {
@@ -46,6 +47,38 @@ it('榜单和详情分发至所选平台，Joox 搜索沿用 GD 接口', async (
 afterEach(() => vi.restoreAllMocks());
 
 describe('聚合搜索', () => {
+  it('每个非空来源只发布一批，末批复用最终结果，慢源仍按平台顺序交错', async () => {
+    const slow = deferred<Song[]>();
+    const page = (source: string) => Array.from({ length: 30 }, (_, index) => ({ ...song, source, id: index }));
+    vi.mocked(searchNetease).mockReturnValueOnce(slow.promise);
+    vi.mocked(searchQQ).mockResolvedValueOnce(page('qq'));
+    vi.mocked(searchKuwo).mockResolvedValueOnce(page('kuwo'));
+    const batches: Song[][] = [];
+    const request = searchAggregate('歌曲', 2, { onPartial: (songs) => batches.push(songs) });
+    await vi.waitFor(() => expect(batches.map((batch) => batch.length)).toEqual([30, 60]));
+    slow.resolve(page('netease'));
+    const songs = await request;
+    expect(songs).toBe(batches[2]);
+    expect(songs.slice(0, 4).map((item) => item.source)).toEqual(['netease', 'qq', 'kuwo', 'netease']);
+    expect(batches.map((batch) => batch.length)).toEqual([30, 60, 90]);
+    expect(searchMigu).toHaveBeenCalledOnce();
+    expect(searchKugou).toHaveBeenCalledOnce();
+  });
+
+  it('最后一个来源失败仅更新提示，不重新合并或隐藏成功结果', async () => {
+    const slow = deferred<Song[]>();
+    vi.mocked(searchNetease).mockResolvedValueOnce([song]);
+    vi.mocked(searchQQ).mockReturnValueOnce(slow.promise);
+    const onPartial = vi.fn();
+    const request = searchAggregate('歌曲', 1, { onPartial });
+    await vi.waitFor(() => expect(onPartial).toHaveBeenCalledWith([song], []));
+    slow.reject(new Error('offline'));
+    const songs = await request;
+    expect(onPartial).toHaveBeenLastCalledWith([song], ['qq']);
+    expect(onPartial.mock.lastCall![0]).toBe(onPartial.mock.calls[0][0]);
+    expect(songs).toBe(onPartial.mock.calls[0][0]);
+  });
+
   it('快源先展示结果，慢源完成后保留已有结果和失败信息', async () => {
     let finish: (songs: Song[]) => void = () => {};
     vi.mocked(searchNetease).mockResolvedValue([song]);
@@ -65,6 +98,8 @@ describe('聚合搜索', () => {
     vi.mocked(searchNetease).mockRejectedValue(new Error('failed'));
     vi.mocked(searchQQ).mockRejectedValue(new Error('failed'));
     vi.mocked(searchKuwo).mockRejectedValue(new Error('failed'));
+    vi.mocked(searchKugou).mockRejectedValue(new Error('failed'));
+    vi.mocked(searchMigu).mockRejectedValue(new Error('failed'));
     await expect(searchAggregate('故障')).rejects.toThrow('所有搜索音源');
   });
 

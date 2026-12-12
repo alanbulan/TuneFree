@@ -51,6 +51,10 @@
 - 移除 `DesktopLibrary` 不读取返回值的聚合 `useLibrary()` 订阅；Provider 由应用根创建，各子页自行读取需要的切片。
 - 将推荐数据库的基础结构和版本 2–5 的数据迁移拆成五份 `2026-11-15_NNN_用途.sql`；日期标为整理日期，保留数据库原数字版本与后台重建流程。迁移测试移到相邻 `__tests__/`，新增事务回滚与已升级数据库的重复启动回归。规则见[迁移目录说明](../src-tauri/src/recommendation/migrations/README.md)。
 
+## 2026-12-12 播放、曲库与原生边界
+
+播放候选由 `src/core/services/resolver.ts` 选择，`src/core/player/playbackAttempt.ts` 保存一次请求的意图和失败记录。不要从已转换的音频地址反推来源。曲库由 `src/core/contexts/libraryStorage.ts` 持久化，提交后 `useLibraryStore.ts` 才发布版本和增量。推荐数据库不是曲库备份。下载的临时文件、成品身份和条目授权由 Rust `app/downloads/` 管理。IPC 检查同时核对生产调用、命令、结构和权限。详见[当前实现和回归条件](refactor-acceptance-2026-12-12.md)。
+
 ## 后续维护重点
 
 2026-11-16 推荐与歌词修复新增根级任务状态源；推荐调度、状态和快照有效性拆分至 `service/jobs/`，新增版本 6 的独立日期 SQL。歌词身份、质量、词格式和免费接口分别由相邻模块负责，删除原首页独有 watcher；详见[修复与验收记录](./recommendation-lyrics-reliability.md)。

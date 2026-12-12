@@ -52,6 +52,56 @@ pub fn clear_library_profile(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+pub(super) fn apply_memberships(
+    conn: &Connection,
+    keys: &[String],
+    direction: f64,
+) -> rusqlite::Result<()> {
+    for batch in keys.chunks(catalog::TRACK_LOOKUP_CHUNK_SIZE) {
+        let places = std::iter::repeat_n("?", batch.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        apply_member_batch(
+            conn,
+            &format!("WHERE m.track_key IN ({places})"),
+            batch,
+            direction,
+        )?;
+    }
+    if direction < 0.0 {
+        conn.execute(
+            "DELETE FROM library_profile WHERE value BETWEEN -1e-8 AND 1e-8",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn rebuild_library_profile(conn: &Connection) -> rusqlite::Result<()> {
+    clear_library_profile(conn)?;
+    apply_member_batch(conn, "", &[], 1.0)
+}
+
+fn apply_member_batch(
+    conn: &Connection,
+    filter: &str,
+    keys: &[String],
+    direction: f64,
+) -> rusqlite::Result<()> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT t.*, SUM(CASE m.container_type WHEN 'favorite' THEN 1.5 WHEN 'playlist' THEN 0.6 ELSE 0.0 END)
+         AS membership_weight FROM library_membership m JOIN tracks t ON t.track_key = m.track_key
+         {filter} GROUP BY m.track_key"
+    ))?;
+    let mut rows = statement.query(rusqlite::params_from_iter(keys))?;
+    while let Some(row) = rows.next()? {
+        let song = catalog::song_from_row(row)?;
+        let weight: f64 = row.get("membership_weight")?;
+        add_library_profile_for_song(conn, &song, direction * weight, None)?;
+    }
+    Ok(())
+}
+
 fn apply_profile_delta_at(
     conn: &Connection,
     song: &RecSong,
@@ -190,16 +240,6 @@ pub fn prune_profile(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn prune_library_profile(conn: &Connection) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare_cached(
-        "DELETE FROM library_profile WHERE key NOT IN (
-            SELECT key FROM library_profile WHERE ABS(value) >= 0.05 ORDER BY ABS(value) DESC LIMIT 500
-        )",
-    )?;
-    stmt.execute([])?;
-    Ok(())
-}
-
 pub fn top_profile_tokens(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<ProfileToken>> {
     let now = catalog::now_ms();
     let user_tokens = {
@@ -214,8 +254,15 @@ pub fn top_profile_tokens(conn: &Connection, limit: usize) -> rusqlite::Result<V
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let library_tokens = {
-        let mut stmt = conn.prepare_cached("SELECT key, value FROM library_profile")?;
-        let rows = stmt.query_map([], |row| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT key, value FROM library_profile WHERE key IN (
+                SELECT key FROM user_profile UNION
+                SELECT key FROM (SELECT key FROM library_profile ORDER BY value DESC, key LIMIT ?1)
+             )",
+        )?;
+        let fetch_limit =
+            i64::try_from(limit.saturating_add(user_tokens.len())).unwrap_or(i64::MAX);
+        let rows = stmt.query_map([fetch_limit], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -332,6 +379,27 @@ mod tests {
             .find(|token| token.key == "artist:旧偏好")
             .unwrap();
         assert!((old.value - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn top_tokens_include_library_tails_promoted_by_events_and_skip_penalized_leaders() {
+        let conn = connection();
+        conn.execute_batch(
+            "INSERT INTO library_profile VALUES
+              ('artist:one',10,1), ('artist:two',9,1), ('artist:three',8,1),
+              ('artist:four',7,1), ('artist:five',6,1), ('artist:six',5,1);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO user_profile VALUES ('artist:one',-20,?1), ('artist:six',9,?1)",
+            [catalog::now_ms()],
+        )
+        .unwrap();
+        let tokens = top_profile_tokens(&conn, 2).unwrap();
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(tokens[0].key, "artist:six");
+        assert!((tokens[0].value - 14.0).abs() < 0.01);
+        assert_eq!(tokens[1].key, "artist:two");
     }
 
     #[test]

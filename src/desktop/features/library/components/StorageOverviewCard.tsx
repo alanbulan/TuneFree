@@ -83,7 +83,7 @@ export default function StorageOverviewCard({
       <div className="storage-overview-header">
         <div>
           <h3>存储概览</h3>
-          <p>本地歌曲、推荐数据和 JSON 备份占用汇总</p>
+          <p>本地歌曲、推荐数据和曲库快照大小</p>
         </div>
       </div>
 

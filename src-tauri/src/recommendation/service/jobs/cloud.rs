@@ -264,18 +264,22 @@ fn filter_merged_candidates(
     task: &CloudJobTask,
     discovered: Vec<discovery::DiscoveredSong>,
 ) -> Vec<RecommendationItem> {
-    let merged = merge_discovery_candidates(
+    let exclusions =
+        exclusions::RecommendationExclusions::load(&task.conn.lock(), task.query.seed.as_ref());
+    let exclusions = match exclusions {
+        Ok(exclusions) => exclusions,
+        Err(error) => {
+            log::warn!("过滤云端推荐候选失败，已丢弃候选: {}", error);
+            return Vec::new();
+        }
+    };
+    merge_discovery_candidates(
         task.local.clone(),
         discovered,
         &task.request_id,
         task.candidate_window,
-        task.query.seed.as_ref(),
-    );
-    let guard = task.conn.lock();
-    exclusions::filter_items(&guard, merged).unwrap_or_else(|error| {
-        log::warn!("过滤云端推荐候选失败，已丢弃候选: {}", error);
-        Vec::new()
-    })
+        &exclusions,
+    )
 }
 
 fn persist_success(task: &CloudJobTask, items: Vec<RecommendationItem>) {

@@ -21,13 +21,16 @@ fn service_defers_database_access_and_runs_local_jobs_after_initialization() {
         .is_ok());
     let item = song("qq", "1", "测试歌曲", "歌手");
     service
-        .sync_library(LibrarySnapshot {
-            favorites: vec![item.clone()],
-            playlists: vec![],
-            queue: vec![],
-            current_song: None,
-            delta: None,
-        })
+        .sync_library(
+            LibrarySnapshot {
+                favorites: vec![item.clone()],
+                playlists: vec![],
+                delta: None,
+            },
+            "test".into(),
+            0,
+            None,
+        )
         .unwrap();
     let job = service
         .start_recommendation_job(RecommendationQuery {
@@ -59,13 +62,16 @@ fn service_applies_feedback_and_events_atomically_and_dismisses_across_sources()
     let item = song("qq", "1", "歌曲", "歌手");
     let alternate = song("netease", "2", "歌曲", "歌手");
     service
-        .sync_library(LibrarySnapshot {
-            favorites: vec![item.clone(), alternate.clone()],
-            playlists: vec![],
-            queue: vec![],
-            current_song: None,
-            delta: None,
-        })
+        .sync_library(
+            LibrarySnapshot {
+                favorites: vec![item.clone(), alternate.clone()],
+                playlists: vec![],
+                delta: None,
+            },
+            "test".into(),
+            0,
+            None,
+        )
         .unwrap();
     let event = RecommendationEvent {
         event_type: "play_start".into(),
@@ -108,7 +114,13 @@ fn service_applies_feedback_and_events_atomically_and_dismisses_across_sources()
         })
         .unwrap();
     service
-        .dismiss(item.clone(), Some("不喜欢".into()))
+        .save_feedback(RecommendationFeedback {
+            request_id: job.job_id.clone(),
+            song: item.clone(),
+            action: "dismiss".into(),
+            recommendation_source: "local".into(),
+            context: Some("home".into()),
+        })
         .unwrap();
     assert!(service
         .get_recommendation_job(job.job_id)
@@ -130,13 +142,15 @@ fn library_deltas_and_disabled_recommendations_preserve_saved_preferences() {
     let snapshot = LibrarySnapshot {
         favorites: vec![item.clone()],
         playlists: vec![],
-        queue: vec![],
-        current_song: None,
         delta: None,
     };
-    assert!(service.sync_library(snapshot.clone()).unwrap());
+    assert!(service
+        .sync_library(snapshot.clone(), "test".into(), 0, None)
+        .unwrap());
     let generation = service.recommendation_generation.load(Ordering::SeqCst);
-    assert!(service.sync_library(snapshot.clone()).unwrap());
+    assert!(service
+        .sync_library(snapshot.clone(), "test".into(), 0, None)
+        .unwrap());
     assert_eq!(
         service.recommendation_generation.load(Ordering::SeqCst),
         generation
@@ -152,10 +166,16 @@ fn library_deltas_and_disabled_recommendations_preserve_saved_preferences() {
         }],
     };
     service
-        .sync_library(LibrarySnapshot {
-            delta: Some(delta),
-            ..snapshot.clone()
-        })
+        .sync_library(
+            LibrarySnapshot {
+                delta: Some(delta),
+                favorites: vec![],
+                playlists: vec![],
+            },
+            "test".into(),
+            1,
+            Some(0),
+        )
         .unwrap();
     let conn = service.conn_handle().unwrap();
     let count: i64 = conn
@@ -168,7 +188,9 @@ fn library_deltas_and_disabled_recommendations_preserve_saved_preferences() {
     conn.lock()
         .execute("UPDATE recommendation_settings SET enabled=0", [])
         .unwrap();
-    assert!(!service.sync_library(snapshot).unwrap());
+    assert!(!service
+        .sync_library(snapshot, "test".into(), 2, None)
+        .unwrap());
     assert!(service
         .start_startup_recommendation_job()
         .unwrap()
@@ -192,7 +214,13 @@ fn assert_event_transaction_failures(service: &RecommendationService, event: Rec
         crate::app::error::ErrorCode::Database
     );
     assert!(service
-        .dismiss(item.clone(), None)
+        .save_feedback(RecommendationFeedback {
+            request_id: "blocked".into(),
+            song: item,
+            action: "dismiss".into(),
+            recommendation_source: "local".into(),
+            context: None,
+        })
         .unwrap_err()
         .message
         .contains("事务"));

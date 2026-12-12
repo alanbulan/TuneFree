@@ -59,11 +59,14 @@ impl RecommendationService {
         self.publish_recommendation_job(prepared)
     }
 
+    fn preparation_generation(&self) -> CommandResult<u64> {
+        let _publication_guard = self.cloud_cancel.lock();
+        self.ensure_not_clearing()?;
+        Ok(self.recommendation_generation.load(Ordering::SeqCst))
+    }
+
     fn prepare_recommendation_job(&self, query: RecommendationQuery) -> CommandResult<PreparedJob> {
-        let generation = {
-            let _publication_guard = self.cloud_cancel.lock();
-            self.recommendation_generation.load(Ordering::SeqCst)
-        };
+        let generation = self.preparation_generation()?;
         let conn = self.conn_handle()?;
         let context = recommendation_context(&query);
         let persisted = self.latest_cloud_recommendation_job(&context);
@@ -178,11 +181,8 @@ impl RecommendationService {
     pub(super) fn start_startup_recommendation_job(
         &self,
     ) -> CommandResult<Option<RecommendationJob>> {
-        self.db_handle()?;
-        if !self.is_recommendation_enabled() {
-            return Ok(None);
-        }
-        self.start_recommendation_job(home_query()).map(Some)
+        let job = self.start_recommendation_job(home_query())?;
+        Ok((!matches!(job.status, RecommendationJobStatus::Disabled)).then_some(job))
     }
 
     /// 主动刷新重算本地并请求云端；已有任务复用，请求冷却仍生效。
@@ -196,6 +196,7 @@ impl RecommendationService {
         }
         {
             let _publication_guard = self.cloud_cancel.lock();
+            self.ensure_not_clearing()?;
             self.cloud_refresh_requested.store(true, Ordering::SeqCst);
         }
         let job = self.start_recommendation_job(home_query())?;
@@ -220,7 +221,8 @@ impl RecommendationService {
             .or_else(|| self.latest_cloud_recommendation_job("home")))
     }
 
-    pub fn get_recommendation_job(&self, job_id: String) -> Option<RecommendationJob> {
+    #[cfg(test)]
+    pub(crate) fn get_recommendation_job(&self, job_id: String) -> Option<RecommendationJob> {
         self.prune_recommendation_jobs();
         self.recommendation_jobs.lock().get(&job_id).cloned()
     }
@@ -253,7 +255,7 @@ impl RecommendationService {
         let Ok(conn) = self.conn_handle() else {
             return false;
         };
-        let enabled = llm_config::load_recommendation_enabled(&conn.lock()).unwrap_or(true);
+        let enabled = llm_config::load_recommendation_enabled(&conn.lock()).unwrap_or(false);
         enabled
     }
 

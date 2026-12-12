@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashSet;
 
-use super::{cookies, http, model::*};
+use super::{cookies, http, model::*, playlist_read::PlaylistRead};
 use crate::app::error::{CommandError, CommandResult};
 
 pub(super) fn request_id() -> CommandResult<String> {
@@ -182,31 +182,64 @@ pub(super) async fn playlists(
     Ok(result)
 }
 
+fn duration_seconds(row: &Value) -> Option<f64> {
+    for key in ["song_duration", "DURATION", "songTimeMinutes"] {
+        if let Some(seconds) = positive_duration(&row[key]) {
+            return Some(seconds);
+        }
+        if let Some(text) = row[key].as_str() {
+            let mut parts = text.trim().split(':');
+            let Some(first) = parts.next().and_then(|part| part.parse::<u32>().ok()) else {
+                continue;
+            };
+            let mut seconds = f64::from(first);
+            let mut count = 1;
+            for part in parts {
+                count += 1;
+                let Some(value) = part
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| (0.0..60.0).contains(value))
+                else {
+                    count = 0;
+                    break;
+                };
+                seconds = seconds * 60.0 + value;
+            }
+            if (2..=3).contains(&count) && seconds > 0.0 {
+                return Some(seconds);
+            }
+        }
+    }
+    None
+}
+
 pub(super) async fn preview(
-    client: &Client,
+    read: &mut PlaylistRead<'_>,
     session: &Session,
     id: &str,
     page: usize,
 ) -> CommandResult<PlatformPlaylistPreview> {
     numeric_id(id)?;
     let offset = preview_offset(page)?;
-    let data = request(
-        client,
-        &session.cookie,
-        &[
-            ("op", "getlistinfo".into()),
-            ("pid", id.into()),
-            ("pn", (page - 1).to_string()),
-            ("rn", PREVIEW_PAGE_SIZE.to_string()),
-            ("encode", "utf8".into()),
-            ("keyset", "pl2012".into()),
-            ("identity", "kuwo".into()),
-            ("pcmp4", "1".into()),
-            ("vipver", "MUSIC_9.0.5.0_W1".into()),
-            ("newver", "1".into()),
-        ],
-    )
-    .await?;
+    let data = read
+        .request(request(
+            read.client,
+            &session.cookie,
+            &[
+                ("op", "getlistinfo".into()),
+                ("pid", id.into()),
+                ("pn", (page - 1).to_string()),
+                ("rn", PREVIEW_PAGE_SIZE.to_string()),
+                ("encode", "utf8".into()),
+                ("keyset", "pl2012".into()),
+                ("identity", "kuwo".into()),
+                ("pcmp4", "1".into()),
+                ("vipver", "MUSIC_9.0.5.0_W1".into()),
+                ("newver", "1".into()),
+            ],
+        ))
+        .await?;
     let total = integer(&data["total"])
         .filter(|total| *total <= 10_000)
         .ok_or_else(invalid_response)?;
@@ -230,6 +263,7 @@ pub(super) async fn preview(
                     .unwrap_or_default()
                     .replace('&', ", "),
                 album: row["album"].as_str().unwrap_or_default().into(),
+                duration_seconds: duration_seconds(row),
                 pic: image_url(&row["pic"]),
                 lyric_id: None,
                 str_media_mid: None,
@@ -246,16 +280,19 @@ pub(super) async fn preview(
 }
 
 pub(super) async fn import(
-    client: &Client,
+    read: &mut PlaylistRead<'_>,
     session: &Session,
     id: &str,
 ) -> CommandResult<PlatformPlaylistImport> {
-    let first = preview(client, session, id, 1).await?;
+    let first = preview(read, session, id, 1).await?;
     let total = first.total;
     let mut songs = first.songs;
     let mut seen: HashSet<_> = songs.iter().map(|song| song.id.clone()).collect();
+    if seen.len() != songs.len() {
+        return Err(invalid_response());
+    }
     for page in 2..=total.div_ceil(PREVIEW_PAGE_SIZE) {
-        let next = preview(client, session, id, page).await?;
+        let next = preview(read, session, id, page).await?;
         if next.total != total || next.name != first.name {
             return Err(invalid_response());
         }

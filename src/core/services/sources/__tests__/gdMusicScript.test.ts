@@ -20,7 +20,10 @@ const formOf = (payload: SourceProxyPayload) =>
   new URLSearchParams(Buffer.from(payload.bodyBase64, 'base64').toString('utf8'));
 
 /** 运行真实 Worker 片段与内置脚本，只替换 HTTP 上游。 */
-const createHarness = (upstream: (payload: SourceProxyPayload) => SourceProxyEnvelope | Promise<SourceProxyEnvelope>) => {
+const createHarness = (
+  upstream: (payload: SourceProxyPayload) => SourceProxyEnvelope | Promise<SourceProxyEnvelope>,
+  globals: Record<string, unknown> = {},
+) => {
   const requests: SourceProxyPayload[] = [];
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   let receive!: (event: { data: HostToSandboxMessage }) => void;
@@ -30,6 +33,7 @@ const createHarness = (upstream: (payload: SourceProxyPayload) => SourceProxyEnv
   const context = createContext({
     console: { log() {}, info() {}, warn() {}, error() {} },
     TextEncoder, TextDecoder, atob, btoa, crypto: globalThis.crypto, Date,
+    ...globals,
     fetch: () => { throw new Error('禁止直接 fetch'); },
     XMLHttpRequest: function XMLHttpRequest() { throw new Error('禁止直接 XHR'); },
     importScripts: () => { throw new Error('禁止 importScripts'); },
@@ -168,11 +172,57 @@ describe('GD 内置脚本与真实 LX 运行时', () => {
     expect(harness.requests.filter((request) => request.method === 'POST').map(formOf).map((form) => form.get('types'))).toEqual(['lyric']);
   });
 
+  it('正常 UTF-8 搜索响应只解码和解析一次，不尝试备用字符集', async () => {
+    const text = JSON.stringify([{ id: '42', name: '歌曲', artist: ['歌手'], source: 'joox' }]);
+    const decodes: string[] = [];
+    const parse = vi.fn(JSON.parse);
+    const harness = createHarness(timedUpstream(text), {
+      TextDecoder: class extends TextDecoder {
+        override decode(...args: Parameters<TextDecoder['decode']>) {
+          decodes.push(this.encoding);
+          return super.decode(...args);
+        }
+      },
+      JSON: { parse, stringify: JSON.stringify },
+    });
+    await expect(harness.invoke('joox', 'search', { keyword: '歌曲' }))
+      .resolves.toMatchObject([{ id: '42', name: '歌曲', artist: '歌手' }]);
+    expect(harness.requests.map(({ method }) => method)).toEqual(['GET', 'POST']);
+    expect(decodes).toEqual(['utf-8', 'utf-8']);
+    expect(parse.mock.calls.filter(([input]) => input === text)).toHaveLength(1);
+  });
+
+  it.each(['plain text', JSON.stringify('{"url":"https://cdn.test/not-an-object"}'), '{broken'])(
+    '不把纯文本、JSON 字符串或损坏对象识别为音频响应 %s', async (text) => {
+      const harness = createHarness((payload) => payload.url.endsWith('/time')
+        ? envelope('1789380000') : { ...envelope(text), headers: { 'Content-Type': 'application/json' } });
+      await expect(harness.invoke('wy', 'musicUrl')).rejects.toThrow('未返回可用音频');
+    });
+
   it('从原始字节解码 GB18030，避免运行时 UTF-8 预解码造成歌词乱码', async () => {
     const raw = Buffer.concat([Buffer.from('{"lyric":"[00:01]'), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from('"}')]);
     const harness = createHarness((payload) => payload.url.endsWith('/time')
       ? envelope('1789380000') : { ...envelope(''), bodyBase64: raw.toString('base64') });
     expect(await harness.provider('wy').getLyrics!({ platform: 'netease', id: '123', quality: '320k' })).toBe('[00:01]中文');
+  });
+
+  it('合法 UTF-8 中的替换字符不能触发 GB18030 误判', async () => {
+    const harness = createHarness(timedUpstream({ lyric: '[00:01]��' }));
+    await expect(harness.invoke('wy', 'lyric')).resolves.toMatchObject({ lyric: '[00:01]��' });
+  });
+
+  it('备用字符集不可用时保留原有 UTF-8 解码结果', async () => {
+    const raw = Buffer.concat([Buffer.from('{"lyric":"[00:01]'), Buffer.from([0xff]), Buffer.from('"}')]);
+    const harness = createHarness((payload) => payload.url.endsWith('/time')
+      ? envelope('1789380000') : { ...envelope(''), bodyBase64: raw.toString('base64') }, {
+      TextDecoder: class extends TextDecoder {
+        constructor(label?: string, options?: TextDecoderOptions) {
+          if (label === 'gb18030') throw new Error('unsupported');
+          super(label, options);
+        }
+      },
+    });
+    await expect(harness.invoke('wy', 'lyric')).resolves.toMatchObject({ lyric: '[00:01]�' });
   });
 
   it('封面直链与 JOOX 模板不请求 GD；没有 picId 时不误用歌曲 ID', async () => {

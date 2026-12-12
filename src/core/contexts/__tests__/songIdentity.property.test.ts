@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { propertyConfig } from '../../__tests__/propertyConfig';
 import { getSongKey, isSameSong } from '../../types';
 import { normalizeSongArray } from '../libraryData';
-import { evictParsedCacheForSong, getSongQualityKey } from '../../player/playerUtils';
+import { evictFailedCandidate, getSongQualityKey } from '../../player/playerUtils';
 import type { ParsedSongCacheEntry } from '../../player/types';
 import fixtures from '../../../../test-fixtures/song-keys.json';
 
@@ -30,8 +30,8 @@ it('evicting one identity cannot evict an id with that identity as its prefix', 
       data: { url: 'https://audio.test/fixture', pic: '', lrc: '', resolvedSource: 'qq' }, expiresAt: 1,
     };
     const cache = new Map(keys.map(key => [`${key}:1`, entry]));
-    evictParsedCacheForSong(cache, song);
-    expect([...cache.keys()]).toEqual([`${keys[2]}:1`]);
+    evictFailedCandidate(cache, { cacheKey: `${keys[0]}:1`, url: 'https://audio.test/fixture' });
+    expect([...cache.keys()]).toEqual([`${keys[1]}:1`, `${keys[2]}:1`]);
   }), propertyConfig);
 });
 

@@ -13,6 +13,7 @@ import type {
   ContextSongSuggestion,
   DownloadedFileResult,
   DownloadMetadataInput,
+  DownloadSummary,
   LibrarySnapshot,
   ListeningPortrait,
   ListeningPortraitState,
@@ -44,9 +45,10 @@ export interface CommandMap {
   };
   cancel_download: { args: { taskId: string }; result: boolean };
   scan_download_dir: { args: void; result: OfflineDownloadMeta[] };
-  delete_download_file: { args: { filename: string }; result: void };
+  get_download_summary: { args: void; result: DownloadSummary };
+  delete_download_file: { args: { filename: string; entryId: string }; result: void };
   resolve_local_playback: {
-    args: { songId: string; source: string; quality?: string };
+    args: { songId: string; source: string; quality?: string; excludedPaths?: string[] };
     result: ResolvedPlayback | null;
   };
   relay_player_control: {
@@ -56,11 +58,10 @@ export interface CommandMap {
   open_external_url: { args: { url: string }; result: void };
   open_download_dir: { args: void; result: void };
   get_download_dir: { args: void; result: string };
-  get_default_download_dir: { args: void; result: string };
   reset_download_dir: { args: void; result: string };
   select_download_dir: { args: void; result: string | null };
   check_for_update: { args: void; result: AvailableUpdate | null };
-  download_and_install_update: { args: void; result: void };
+  download_and_install_update: { args: { version: string }; result: void };
   get_local_server_info: { args: void; result: LocalServerInfo };
   get_runtime_info: { args: void; result: RuntimeInfo };
   mark_frontend_ready: { args: void; result: void };
@@ -71,26 +72,18 @@ export interface CommandMap {
   get_listening_portrait: { args: void; result: ListeningPortraitState };
   generate_listening_portrait: { args: void; result: ListeningPortrait };
   sync_recommendation_library: {
-    args: { snapshot: LibrarySnapshot };
+    args: { snapshot: LibrarySnapshot; session: string; version: number; baseVersion?: number };
     result: boolean;
   };
   get_similar_songs: {
     args: { song: Song; limit?: number };
     result: RecommendationItem[];
   };
-  get_recommendation_job: {
-    args: { jobId: string };
-    result: RecommendationJob | null;
-  };
   get_latest_recommendation_job: {
     args: void;
     result: RecommendationJob | null;
   };
   refresh_recommendations: { args: void; result: RecommendationJob | null };
-  dismiss_recommendation: {
-    args: { song: Song; reason?: string };
-    result: void;
-  };
   save_recommendation_feedback: {
     args: { feedback: RecommendationFeedback };
     result: void;
@@ -124,8 +117,9 @@ export interface CommandMap {
   refresh_platform_account: { args: { platform: string }; result: PlatformAccount };
   logout_platform_account: { args: { platform: string }; result: void };
   list_platform_playlists: { args: { platform: string }; result: PlatformPlaylist[] };
-  import_platform_playlist: { args: { platform: string; playlistId: string }; result: PlatformPlaylistImport };
-  preview_platform_playlist: { args: { platform: string; playlistId: string; page: number }; result: PlatformPlaylistPreview };
+  import_platform_playlist: { args: { platform: string; playlistId: string; taskId?: string }; result: PlatformPlaylistImport };
+  preview_platform_playlist: { args: { platform: string; playlistId: string; page: number; taskId?: string }; result: PlatformPlaylistPreview };
+  cancel_platform_playlist: { args: { taskId: string }; result: boolean };
   resolve_platform_account_url: {
     args: { platform: string; songId: string; quality: string; mediaMid?: string; rejectedUrls?: string[] };
     result: PlatformAccountPlayback;
@@ -134,7 +128,7 @@ export interface CommandMap {
 
 export async function invokeCommand<K extends keyof CommandMap>(
   command: K,
-  args?: CommandMap[K]["args"],
+  ...[args]: CommandMap[K]["args"] extends void ? [] : [CommandMap[K]["args"]]
 ): Promise<CommandMap[K]["result"]> {
   try {
     return await invoke<CommandMap[K]["result"]>(

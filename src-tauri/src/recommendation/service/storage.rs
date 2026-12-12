@@ -31,6 +31,8 @@ impl RecommendationService {
 
     pub fn save_llm_config(&self, config: LlmConfigInput) -> CommandResult<()> {
         let conn = self.conn_handle()?;
+        let mut sync = self.library_sync.lock();
+        let disabled = config.local_recommendation_enabled == Some(false);
         llm_config::save_config_unlocked(&conn, config, |tx| {
             self.portrait_generation.fetch_add(1, Ordering::SeqCst);
             tx.execute(
@@ -41,8 +43,11 @@ impl RecommendationService {
             .map_err(|error| CommandError::from_sqlite("清理听歌画像缓存失败", error))
         })?;
         self.cancel_inflight_llm_commands();
-        *self.initial_sync_error.lock() = None;
-        self.initial_library_synced.store(false, Ordering::SeqCst);
+        if disabled {
+            *sync = library::LibrarySync::default();
+            *self.initial_sync_error.lock() = None;
+            self.initial_library_synced.store(false, Ordering::SeqCst);
+        }
         self.invalidate_and_schedule_refresh("推荐配置更新");
         Ok(())
     }
@@ -117,6 +122,7 @@ impl RecommendationService {
         let flight_key = (normalized.clone(), limit);
         self.context_search_flight
             .execute(flight_key, move || async move {
+                self.ensure_not_clearing()?;
                 let request_id = format!("context-{}", catalog::now_ms());
                 let result =
                     llm::build_context_songs(conn, &provider, &normalized, limit, &request_id)
@@ -143,13 +149,14 @@ impl RecommendationService {
 
     pub fn clear_data(&self) -> CommandResult<RecommendationMaintenanceStats> {
         let conn_handle = self.conn_handle()?;
-        self.cancel_inflight_llm_commands();
 
         // `cloud_cancel` 只保护纯内存状态：先标记 clearing、作废在途任务并立刻释锁，
         // 避免在持锁期间执行 SQLite 清理 I/O。
         let cancelled_jobs = {
             let cancel = self.cloud_cancel.lock();
-            self.clearing.store(true, Ordering::SeqCst);
+            if self.clearing.swap(true, Ordering::SeqCst) {
+                return Err(CommandError::busy("推荐数据正在清理"));
+            }
             let cancelled_jobs = super::jobs::invalidate_recommendation_state(
                 &self.recommendation_generation,
                 &self.recommendation_jobs,
@@ -159,13 +166,15 @@ impl RecommendationService {
             cancelled_jobs
         };
         let clearing_guard = ClearingReset(&self.clearing);
+        self.cancel_inflight_llm_commands();
+        let mut sync = self.library_sync.lock();
 
         let clear_result = {
             let _maintenance_guard = self.maintenance_lock.lock();
             let conn = conn_handle.lock();
             self.portrait_generation.fetch_add(1, Ordering::SeqCst);
             clear_recommendation_storage(&conn)
-                .map(|()| llm_config::load_recommendation_enabled(&conn).unwrap_or(true))
+                .map(|()| llm_config::load_recommendation_enabled(&conn).unwrap_or(false))
         };
         let enabled = match clear_result {
             Ok(enabled) => enabled,
@@ -192,6 +201,7 @@ impl RecommendationService {
             self.last_cloud_refresh_at.store(0, Ordering::SeqCst);
             self.last_preference_changed_at.store(0, Ordering::SeqCst);
             self.cloud_refresh_requested.store(false, Ordering::SeqCst);
+            *sync = library::LibrarySync::default();
             self.initial_library_synced.store(false, Ordering::SeqCst);
             self.weak_signal_count.store(0, Ordering::SeqCst);
             *self.last_llm_error.lock() = None;
@@ -201,9 +211,10 @@ impl RecommendationService {
             self.recommendation_jobs
                 .lock()
                 .insert(job.job_id.clone(), job.clone());
+            super::jobs::emit_state_job(self.app_handle(), &job);
             drop(clearing_guard);
         }
-        super::jobs::emit_state_job(self.app_handle(), &job);
+        drop(sync);
         Ok(self.maintenance_stats())
     }
 
@@ -313,6 +324,7 @@ pub(super) fn clear_recommendation_storage(conn: &Connection) -> rusqlite::Resul
         DELETE FROM recommendation_result_snapshots;
         DELETE FROM dismissed_recommendations;
         DELETE FROM recommendation_feedback;
+        DELETE FROM tracks;
         DELETE FROM llm_recommendation_cache;
         DELETE FROM llm_calls;
         UPDATE recommendation_refresh_state SET preference_changed_at = 0, cloud_attempted_at = 0 WHERE id = 1;

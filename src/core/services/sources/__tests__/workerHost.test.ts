@@ -266,6 +266,22 @@ describe('沙箱运行时（真实片段 + vm）', () => {
     ).toEqual({ kind: 'invoke-result', callId: 'c-cookie', result: 'sid=1; Path=/|Hm_Iuvt_abc=xyz; Path=/' });
   });
 
+  it('旧脚本仍可读取原始二进制和自动解析的 JSON 字符串，默认不切换编码', async () => {
+    const harness = createRuntimeHarness();
+    const response = harness.run(`lx.request('https://api.test/file', {binary: true}).then(
+      ({body, raw}) => [body, Buffer.isBuffer(raw), raw.toString('hex')])`);
+    const binary = Buffer.from([0, 0xd6, 0xd0, 0xce, 0xc4, 0xff]);
+    const json = harness.run(`lx.request('https://api.test/text').then(({body, raw}) => [body, raw.toString()])`);
+    const requests = harness.received.filter((message) => message.kind === 'request');
+    expect(requests).toHaveLength(2);
+    harness.send({ kind: 'reply', callId: requests[1].callId, envelope: envelopeOf('{"a":1}') });
+    harness.send({ kind: 'reply', callId: requests[0].callId, envelope: {
+      status: 200, statusText: 'OK', headers: {}, bodyBase64: binary.toString('base64'),
+    } });
+    await expect(response).resolves.toEqual([binary.toString(), true, '00d6d0cec4ff']);
+    await expect(json).resolves.toEqual(['{"a":1}', JSON.stringify('{"a":1}')]);
+  });
+
   it('响应体按内容类型解析：JSON 自动解析、普通文本保留原文', async () => {
     const harness = createRuntimeHarness(`
       lx.on(lx.EVENT_NAMES.request, () => new Promise((resolve, reject) => {

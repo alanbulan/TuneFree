@@ -1,12 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  API_PREFIX,
-  DEFAULT_PROXIES,
   getLocalServerBase,
-  getLocalServerToken,
   buildLocalServerHeaders,
   LOCAL_SERVER_TOKEN_HEADER,
-  SELF_HOSTED_PROXY,
+  localMediaUrl,
   setLocalServerInfo,
 } from '../config';
 
@@ -19,22 +16,15 @@ describe('local server config', () => {
     setLocalServerInfo({ port: 43123, token: 'abc123' });
 
     expect(getLocalServerBase()).toBe('http://127.0.0.1:43123');
-    expect(API_PREFIX).toBe('http://127.0.0.1:43123');
-    expect(SELF_HOSTED_PROXY).toBe(
-      'http://127.0.0.1:43123/api/cors-proxy?token=abc123&url=',
-    );
-    expect(DEFAULT_PROXIES).toEqual([
-      'http://127.0.0.1:43123/api/cors-proxy?token=abc123&url=',
-    ]);
-    expect(getLocalServerToken()).toBe('abc123');
+    expect(localMediaUrl('song')).toBe('http://127.0.0.1:43123/api/cors-proxy?token=abc123&url=song');
+    expect(buildLocalServerHeaders()).toEqual({ 'x-tunefree-token': 'abc123' });
   });
 
-  it('keeps the `url=` suffix so callers can append an encoded target', () => {
+  it('keeps the complete target in the url query parameter', () => {
     setLocalServerInfo({ port: 43123, token: 'tok' });
 
     const target = 'https://music.163.com/api?a=1&b=2';
-    const finalUrl = SELF_HOSTED_PROXY + encodeURIComponent(target);
-    const parsed = new URL(finalUrl);
+    const parsed = new URL(localMediaUrl(target));
 
     expect(parsed.searchParams.get('token')).toBe('tok');
     expect(parsed.searchParams.get('url')).toBe(target);
@@ -43,14 +33,13 @@ describe('local server config', () => {
   it('URL-encodes the token inside the proxy prefix', () => {
     setLocalServerInfo({ port: 3010, token: 'a&b=c' });
 
-    expect(SELF_HOSTED_PROXY).toBe(
-      'http://127.0.0.1:3010/api/cors-proxy?token=a%26b%3Dc&url=',
+    expect(localMediaUrl('song')).toBe(
+      'http://127.0.0.1:3010/api/cors-proxy?token=a%26b%3Dc&url=song',
     );
   });
 
   it('falls back to an empty token for browser dev environments', () => {
-    expect(getLocalServerToken()).toBe('');
-    expect(SELF_HOSTED_PROXY).toBe('http://127.0.0.1:3002/api/cors-proxy?token=&url=');
+    expect(localMediaUrl('song')).toBe('http://127.0.0.1:3002/api/cors-proxy?token=&url=song');
     expect(buildLocalServerHeaders()).toEqual({});
   });
 

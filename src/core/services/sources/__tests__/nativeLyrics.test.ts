@@ -33,6 +33,24 @@ describe('原生歌词缓存取消与强刷', () => {
     expect(await fetchNativeLyrics(1, 'kuwo', { forceRefresh: true })).toBe('');
     expect(await fetchNativeLyrics(1, 'kuwo')).toBe('[00:01]已恢复'); expect(native).toHaveBeenCalledTimes(3);
   });
+  it('强刷新结果不能被之前成功但迟到的歌词覆盖', async () => {
+    const late = deferred<string>();
+    native.mockReturnValueOnce(late.promise).mockResolvedValueOnce('[00:01]新版');
+    const old = fetchNativeLyrics(1, 'qq');
+    expect(await fetchNativeLyrics(1, 'qq', { forceRefresh: true })).toBe('[00:01]新版');
+    late.resolve('[00:02]旧版');
+    await old;
+    expect(await fetchNativeLyrics(1, 'qq')).toBe('[00:01]新版');
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+  it('原生响应完成后、写入缓存之前的取消仍然有效', async () => {
+    const controller = new AbortController();
+    native.mockResolvedValueOnce('[00:01]不应缓存').mockResolvedValueOnce('[00:01]重新获取');
+    const request = fetchNativeLyrics(1, 'qq', { signal: controller.signal });
+    queueMicrotask(() => controller.abort(new Error('请求已失效')));
+    await expect(request).rejects.toThrow('请求已失效');
+    expect(await fetchNativeLyrics(1, 'qq')).toBe('[00:01]重新获取');
+  });
   it('旧失败请求结束不能清除强刷中的新请求，并发调用复用新请求', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const first = deferred<string>(), latest = deferred<string>();

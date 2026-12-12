@@ -174,7 +174,6 @@ export const rebuildBuiltinScriptProviders = (): void => {
           priority: definition.priority,
           lyricsPriority: definition.lyricsPriority,
           fallback: supportsPlayback ? true : 'with-custom',
-          searchTier: 'extended',
           gdStudioQuota: definition.gdStudioQuota,
           metadataRequiresUrl: definition.metadataRequiresUrl,
           builtin: true,

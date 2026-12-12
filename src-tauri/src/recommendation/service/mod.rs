@@ -18,6 +18,10 @@ mod background_tests;
 #[path = "__tests__/event_transactions.rs"]
 mod event_transaction_tests;
 
+#[cfg(test)]
+#[path = "__tests__/consent.rs"]
+mod consent_tests;
+
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -58,8 +62,6 @@ const DYNAMIC_REFRESH_DEBOUNCE_MS: u64 = 20 * 1000;
 const DYNAMIC_REFRESH_MIN_INTERVAL_MS: i64 = 3 * 60 * 1000;
 const DYNAMIC_REFRESH_RUNNING_RETRY_MS: u64 = 30 * 1000;
 const CLOUD_REFRESH_MIN_INTERVAL_MS: i64 = 3 * 60 * 1000;
-const FAVORITE_PROFILE_WEIGHT: f64 = 1.5;
-const PLAYLIST_PROFILE_WEIGHT: f64 = 0.6;
 const MAINTENANCE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 const MAINTENANCE_POLL_MS: u64 = 60 * 60 * 1000;
 const PLAY_EVENT_RETENTION_MS: i64 = 180 * 24 * 60 * 60 * 1000;
@@ -131,6 +133,7 @@ pub struct RecommendationService {
     last_cloud_refresh_at: Arc<AtomicI64>,
     last_preference_changed_at: Arc<AtomicI64>,
     cloud_refresh_requested: Arc<AtomicBool>,
+    library_sync: Arc<Mutex<library::LibrarySync>>,
     initial_library_synced: Arc<AtomicBool>,
     current_job_id: Arc<Mutex<Option<String>>>,
     recommendation_generation: Arc<AtomicU64>,
@@ -177,6 +180,7 @@ impl RecommendationService {
             last_cloud_refresh_at: Arc::new(AtomicI64::new(0)),
             last_preference_changed_at: Arc::new(AtomicI64::new(0)),
             cloud_refresh_requested: Arc::new(AtomicBool::new(false)),
+            library_sync: Arc::default(),
             initial_library_synced: Arc::new(AtomicBool::new(false)),
             current_job_id: Arc::new(Mutex::new(None)),
             recommendation_generation: Arc::new(AtomicU64::new(1)),
@@ -281,29 +285,38 @@ impl RecommendationService {
         self.context_search_flight.cancel_current();
     }
 
+    fn ensure_not_clearing(&self) -> CommandResult<()> {
+        if self.clearing.load(Ordering::SeqCst) {
+            return Err(CommandError::cancelled("推荐数据正在清理"));
+        }
+        Ok(())
+    }
+
     pub fn log_event(&self, event: RecommendationEvent) -> CommandResult<()> {
         let conn = self.conn_handle()?;
-        let event_type = event.event_type.clone();
         let weight = events::event_weight(&event.event_type);
         {
             let mut conn = conn.lock();
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| CommandError::from_sqlite("开启推荐事件事务失败", error))?;
+            if !recommendation_writes_enabled(&tx)? {
+                return Ok(());
+            }
             let inserted = events::insert_event(&tx, &event)
                 .map_err(|error| CommandError::from_sqlite("写入推荐事件失败", error))?;
             if let Some(song) = &event.song {
                 profile::update_profile_for_song(&tx, song, weight, event.quality.as_deref())
                     .map_err(|error| CommandError::from_sqlite("更新推荐画像失败", error))?;
             }
-            if event_type == "play_start" {
+            if event.event_type == "play_start" {
                 events::update_session_cooccurrence_for_event(&tx, &inserted)
                     .map_err(|error| CommandError::from_sqlite("更新播放共现失败", error))?;
             }
             tx.commit()
                 .map_err(|error| CommandError::from_sqlite("提交推荐事件事务失败", error))?;
         }
-        self.handle_event_signal(&event_type, weight);
+        self.handle_event_signal(&event.event_type, weight);
         Ok(())
     }
 
@@ -330,6 +343,11 @@ impl RecommendationService {
     pub(super) fn cancel_inflight_cloud_job(&self) {
         let _ = self.cloud_cancel.lock().send(true);
     }
+}
+
+fn recommendation_writes_enabled(conn: &Connection) -> CommandResult<bool> {
+    llm_config::load_recommendation_enabled(conn)
+        .map_err(|error| CommandError::from_sqlite("读取推荐开关失败", error))
 }
 
 /// Gate shared by every method that needs the database: before background
@@ -375,7 +393,7 @@ fn open_database_with_fallback(app: &AppRuntime) -> Option<db::RecommendationDat
 }
 
 #[cfg(test)]
-use candidates::{is_seed_song, merge_discovery_candidates};
+use candidates::merge_discovery_candidates;
 #[cfg(test)]
 use feedback::record_recommendation_feedback;
 #[cfg(test)]
@@ -383,7 +401,7 @@ use jobs::cloud::{cloud_job_timeout_ms, with_cancellation};
 #[cfg(test)]
 use jobs::{invalidate_recommendation_state, is_current_generation};
 #[cfg(test)]
-use library::{apply_library_delta, rebuild_cooccurrence_index, sync_library_snapshot};
+use library::{commit_library, rebuild_cooccurrence_index};
 #[cfg(test)]
 use maintenance::run_recommendation_maintenance_at;
 #[cfg(test)]

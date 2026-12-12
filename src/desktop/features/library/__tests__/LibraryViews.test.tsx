@@ -12,7 +12,7 @@ import DownloadsView from '../DownloadsView';
 import DesktopLibrary from '../DesktopLibrary';
 
 const mocks = vi.hoisted(() => ({ play: vi.fn(), toast: vi.fn(), prompt: vi.fn(), confirm: vi.fn(), list: vi.fn(),
-  remove: vi.fn(), invoke: vi.fn(), tauri: true, changed: null as null | (() => void), unsubscribe: vi.fn(),
+  remove: vi.fn(), invoke: vi.fn(), tauri: true, changed: null as null | ((path?: string) => void), unsubscribe: vi.fn(),
   toggleMode: vi.fn(), playMode: 'sequence' as PlayMode }));
 vi.mock('../../../../core/contexts/PlayerContext', () => ({
   usePlayerActions: () => ({ playQueue: mocks.play, playSong: mocks.play, togglePlayMode: mocks.toggleMode }),
@@ -24,7 +24,8 @@ vi.mock('../../../../core/services/recommendation', async (original) => ({ ...aw
 vi.mock('../../../../core/services/playlistImport', async (original) => ({ ...await original<typeof import('../../../../core/services/playlistImport')>(), importPlaylist: vi.fn() }));
 vi.mock('../../../../core/services/offlineDownloads', async (original) => ({ ...await original<typeof import('../../../../core/services/offlineDownloads')>(),
   listOfflineDownloads: mocks.list, deleteOfflineDownload: mocks.remove,
-  subscribeOfflineDownloads: (callback: () => void) => { mocks.changed = callback; return mocks.unsubscribe; } }));
+  notifyOfflineChanged: (path?: string) => mocks.changed?.(path),
+  subscribeOfflineDownloads: (callback: (path?: string) => void) => { mocks.changed = callback; return mocks.unsubscribe; } }));
 vi.mock('../../../components/ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 vi.mock('../../../components/DialogHost', () => ({ useDesktopDialog: () => ({ confirmDialog: mocks.confirm, promptDialog: mocks.prompt }) }));
 
@@ -214,7 +215,7 @@ describe('歌单与收藏页面', () => {
   });
 });
 
-const download = (i: number): OfflineDownloadMeta => ({ filename: `${i}.mp3`, song: { ...song, id: String(i), name: `下载 ${i}`, source: i === 1 ? 'unknown' : 'qq' },
+const download = (i: number): OfflineDownloadMeta => ({ filename: `${i}.mp3`, entryId: `A:${i}`, song: { ...song, id: String(i), name: `下载 ${i}`, source: i === 1 ? 'unknown' : 'qq' },
   quality: i === 1 ? 'flac24bit' : i === 2 ? 'flac' : '320k', createTime: 1000, size: 1024 * i });
 
 describe('下载页面', () => {
@@ -232,10 +233,28 @@ describe('下载页面', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除 下载 10' })); await ready();
     expect(mocks.remove).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '删除 下载 10' })); await ready();
-    expect(mocks.remove).toHaveBeenCalledWith('10.mp3'); expect(mocks.toast).toHaveBeenLastCalledWith('已删除本地文件', 'success');
+    expect(mocks.remove).toHaveBeenCalledWith(items[10]); expect(mocks.toast).toHaveBeenLastCalledWith('已删除本地文件', 'success');
     mocks.list.mockResolvedValueOnce(items.slice(0, 10)); await act(async () => mocks.changed?.());
     expect(screen.getByRole('button', { name: '离线条目下一页' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByText('下载 0')).toBeTruthy();
+  });
+
+  it('更改目录后必须重新确认同名文件，旧目录和扫描结果晚到不覆盖新目录', async () => {
+    const oldPath = deferred<string>(); const oldScan = deferred<OfflineDownloadMeta[]>();
+    const replacement = { ...download(1), filename: '0.mp3', entryId: 'B:0' };
+    mocks.invoke.mockReturnValueOnce(oldPath.promise);
+    mocks.list.mockResolvedValueOnce([download(0)]).mockReturnValueOnce(oldScan.promise);
+    const confirm = deferred<boolean>(); mocks.confirm.mockReturnValueOnce(confirm.promise);
+    render(<DownloadsView />); await ready();
+    fireEvent.click(screen.getByRole('button', { name: '删除 下载 0' }));
+    act(() => mocks.changed?.('D:/New'));
+    expect(screen.queryByText('下载 0')).toBeNull();
+    mocks.list.mockResolvedValueOnce([replacement]); await act(async () => mocks.changed?.());
+    await act(async () => { oldScan.resolve([download(0)]); oldPath.resolve('C:/Music'); confirm.resolve(true); });
+    expect(mocks.remove).not.toHaveBeenCalled(); expect(screen.getByText('D:/New')).toBeTruthy();
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining('重新确认'), 'warning');
+    fireEvent.click(screen.getByRole('button', { name: '删除 下载 1' })); await ready();
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(replacement);
   });
 
   it('目录失效提供重新选择，取消静默，选目录失败不重复嵌套弹窗', async () => {
@@ -245,6 +264,7 @@ describe('下载页面', () => {
     const select = mocks.toast.mock.lastCall![2].onClick;
     mocks.invoke.mockResolvedValueOnce(null); await act(async () => select()); expect(screen.getByText('C:/Music')).toBeTruthy();
     mocks.invoke.mockResolvedValueOnce('D:/New'); await act(async () => select()); expect(screen.getByText('D:/New')).toBeTruthy();
+    expect(mocks.list).toHaveBeenCalledTimes(2);
     mocks.invoke.mockRejectedValueOnce(new IpcError('IO', '选择失败')); await act(async () => select());
     expect(mocks.toast).toHaveBeenLastCalledWith('选择失败', 'error');
     mocks.remove.mockRejectedValueOnce(new IpcError('CANCELLED', '取消')); mocks.toast.mockClear();

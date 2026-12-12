@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../ipc/commands', () => ({ invokeCommand: vi.fn() }));
 vi.mock('../../ipc/env', () => ({ isTauri: () => true }));
 import { invokeCommand } from '../../ipc/commands';
-import { getLlmConfig, listLlmModels, saveLlmConfig, syncRecommendationLibrary, attachRecommendationMeta, refreshRecommendations } from '../recommendation';
+import { getLlmConfig, listLlmModels, saveLlmConfig, syncRecommendationLibrary, attachRecommendationMeta, refreshRecommendations, RECOMMENDATION_CHANGED_EVENT } from '../recommendation';
 import type { LlmConfigView } from '../../ipc/types';
 import { recommendationJob } from '../../__tests__/recommendationFixtures';
 
@@ -48,14 +48,35 @@ describe('推荐配置和稳定数据边界', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('每次保存只发布一个新版本的开关，不公开配置或密钥', async () => {
+    const changed = vi.fn();
+    window.addEventListener(RECOMMENDATION_CHANGED_EVENT, changed);
+    for (const localRecommendationEnabled of [true, false]) {
+      await saveLlmConfig({ localRecommendationEnabled, enabled: false, baseUrl: '', model: '', apiKey: 'test-only' });
+    }
+    window.removeEventListener(RECOMMENDATION_CHANGED_EVENT, changed);
+    expect(changed).toHaveBeenCalledTimes(2);
+    const [first, second] = changed.mock.calls.map(([event]) => event.detail);
+    expect(first).toEqual({ version: expect.any(Number), localRecommendationEnabled: true });
+    expect(second).toEqual({ version: first.version + 1, localRecommendationEnabled: false });
+    expect(invokeCommand).toHaveBeenCalledTimes(2);
+  });
+
   it('同步以后台开关为准，传输时剔除临时地址和歌词', async () => {
     localStorage.setItem(key, 'false');
     vi.mocked(invokeCommand).mockResolvedValue(true);
-    await expect(syncRecommendationLibrary({ favorites: [{ id: '1', source: 'qq', name: '歌',
-      artist: '歌手', album: '', urlId: 'stable', url: 'temporary', lrc: 'large lyrics' }], playlists: [], queue: [] })).resolves.toBe(true);
-    expect(invokeCommand).toHaveBeenCalledWith('sync_recommendation_library', { snapshot: {
+    await expect(syncRecommendationLibrary({ session: 'webview', version: 0, snapshot: { favorites: [{ id: '1', source: 'qq', name: '歌',
+      artist: '歌手', album: '', urlId: 'stable', url: 'temporary', lrc: 'large lyrics' }], playlists: [] } })).resolves.toBe(true);
+    expect(invokeCommand).toHaveBeenCalledWith('sync_recommendation_library', { session: 'webview', version: 0, snapshot: {
       favorites: [{ id: '1', source: 'qq', name: '歌', artist: '歌手', album: '', urlId: 'stable' }],
-      playlists: [], queue: [], currentSong: null,
+      playlists: [],
+    } });
+    const revision = { session: 'webview', version: 1, baseVersion: 0 };
+    const stable = { id: '1', source: 'qq', name: '歌', artist: '歌手', album: '', urlId: 'stable' };
+    const delta = { addedMemberships: [], removedMemberships: [], upsertSongs: [{ ...stable, url: 'temporary', lrc: 'large lyrics' }] };
+    await syncRecommendationLibrary({ ...revision, snapshot: { favorites: [], playlists: [], delta } });
+    expect(invokeCommand).toHaveBeenLastCalledWith('sync_recommendation_library', { ...revision, snapshot: {
+      favorites: [], playlists: [], delta: { ...delta, upsertSongs: [stable] },
     } });
   });
 

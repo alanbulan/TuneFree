@@ -1,6 +1,6 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { parseSongFull } from "../services/api";
-import { getSourceGeneration } from "../services/sources/registry";
+import { getSourceGeneration, subscribeSourceGeneration } from "../services/sources/registry";
 import { verifySourceMedia } from "../services/sources/playbackVerification";
 import { pruneExpiredEntries } from "../utils/boundedCache";
 import { throwIfAborted } from "../services/proxy";
@@ -10,6 +10,7 @@ import { isSameSong } from "../types";
 import type { AudioQuality, Song } from "../types";
 import { getSongQualityKey, isAbortError, PARSED_SONG_CACHE_TTL_MS } from "./playerUtils";
 import { resolveQueueStepIndex } from "./queueNavigation";
+import { storeQueueCover } from './songMetadata';
 import type { ParsedSongResolution } from "./types";
 import type { PlayerRuntime } from "./usePlayerRuntime";
 
@@ -30,10 +31,11 @@ export const useSongResolver = (runtime: PlayerRuntime) => {
   const resolveParsedSong = useCallback(async function resolveCurrentSong(
     song: Song,
     quality: AudioQuality,
-    options?: ResolveOptions,
+    options?: ResolveOptions & { excludedPaths?: string[] },
   ): Promise<ParsedSongResolution> {
     throwIfAborted(options?.signal);
-    const local = await resolveOfflinePlayback(song, quality).catch(() => null);
+    const { excludedPaths, ...online } = options ?? {};
+    const local = await resolveOfflinePlayback(song, quality, excludedPaths);
     throwIfAborted(options?.signal);
     if (local?.url) {
       return {
@@ -47,69 +49,42 @@ export const useSongResolver = (runtime: PlayerRuntime) => {
           resolvedLyricId: song.lyricId || song.id,
         },
         cacheKey: null,
+        filepath: local.filepath,
       };
     }
     const cacheKey = getParsedSongCacheKey(song, quality);
-    if (options?.forceRefresh) parsedSongCacheRef.current.delete(cacheKey);
     pruneExpiredEntries(parsedSongCacheRef.current, 100);
     const cached = parsedSongCacheRef.current.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return { parsed: cached.data, cacheKey };
+    if (cached && cached.expiresAt > Date.now() && !options?.forceRefresh) return { parsed: cached.data, cacheKey };
     if (cached) parsedSongCacheRef.current.delete(cacheKey);
-    try {
-      const parsed = await parseSongFull(song.id, song.source, quality, song,
-        { ...options, deferMetadata: true, verifyMedia: verifySourceMedia });
-      throwIfAborted(options?.signal);
-      // A login/logout during resolution invalidates both script and account URLs.
-      if (getParsedSongCacheKey(song, quality) !== cacheKey) {
-        return resolveCurrentSong(song, quality, options);
-      }
-      if (parsed?.url) {
-        parsedSongCacheRef.current.set(cacheKey, {
-          data: parsed, expiresAt: Date.now() + PARSED_SONG_CACHE_TTL_MS,
-        });
-        pruneExpiredEntries(parsedSongCacheRef.current, 100);
-      } else {
-        parsedSongCacheRef.current.delete(cacheKey);
-      }
-      return { parsed, cacheKey };
-    } catch (error) {
-      // 主动取消不是解析失败，不能污染缓存状态。
-      if (!isAbortError(error)) parsedSongCacheRef.current.delete(cacheKey);
-      throw error;
+    const parsed = await parseSongFull(song.id, song.source, quality, song,
+      { ...online, deferMetadata: true, verifyMedia: verifySourceMedia });
+    throwIfAborted(options?.signal);
+    if (getParsedSongCacheKey(song, quality) !== cacheKey) {
+      return resolveCurrentSong(song, quality, options);
     }
+    if (parsed?.url) {
+      parsedSongCacheRef.current.set(cacheKey, {
+        data: parsed, expiresAt: Date.now() + PARSED_SONG_CACHE_TTL_MS,
+      });
+      pruneExpiredEntries(parsedSongCacheRef.current, 100);
+    }
+    return { parsed, cacheKey };
   }, [getParsedSongCacheKey, parsedSongCacheRef]);
 
-  const applyPreloadPatch = useCallback((nextSong: Song, patch: Partial<Song>) => {
-    commitQueue((previous) => {
-      let changed = false;
-      const nextQueue = previous.map((queuedSong) => {
-        if (!isSameSong(queuedSong, nextSong)) return queuedSong;
-        const hasNewValue = (Object.keys(patch) as (keyof Song)[])
-          .some((key) => queuedSong[key] !== patch[key]);
-        if (!hasNewValue) return queuedSong;
-        changed = true;
-        return { ...queuedSong, ...patch };
-      });
-      // 补丁没带来任何变化时返回原引用，避免无谓的 setState → effect → 再预加载链。
-      return changed ? nextQueue : previous;
-    });
-  }, [commitQueue]);
-
-  const preloadNextSong = useCallback((song: Song) => {
-    const nextIndex = resolveQueueStepIndex(refs, song, 1);
-    if (nextIndex < 0) return;
-    const nextSong = queueRef.current[nextIndex];
-    if (!nextSong || isSameSong(nextSong, song)) return;
-    const quality = audioQualityRef.current;
-    const cacheKey = getParsedSongCacheKey(nextSong, quality);
+  const preloadNextSong = useCallback((song: Song | null, quality = audioQualityRef.current) => {
+    const nextSong = song && queueRef.current[resolveQueueStepIndex(refs, song, 1)];
+    const cacheKey = nextSong && !isSameSong(nextSong, song) ? getParsedSongCacheKey(nextSong, quality) : null;
     if (preloadedResolutionKeyRef.current === cacheKey) return;
-    preloadedResolutionKeyRef.current = cacheKey;
     preloadAbortRef.current?.abort();
+    preloadAbortRef.current = null;
+    preloadedResolutionKeyRef.current = cacheKey;
+    if (!nextSong || !cacheKey) return;
     const controller = new AbortController();
     preloadAbortRef.current = controller;
 
     const releaseKey = () => {
-      if (preloadedResolutionKeyRef.current === cacheKey) {
+      if (preloadAbortRef.current === controller) {
         preloadedResolutionKeyRef.current = null;
       }
     };
@@ -121,10 +96,7 @@ export const useSongResolver = (runtime: PlayerRuntime) => {
           releaseKey();
           return;
         }
-        const patch: Partial<Song> = { url: parsed.url };
-        if (parsed.pic && !nextSong.pic) patch.pic = parsed.pic;
-        if (parsed.lrc) patch.lrc = parsed.lrc;
-        applyPreloadPatch(nextSong, patch);
+        if (parsed.pic && !nextSong.pic) storeQueueCover({ commitQueue }, nextSong, parsed.pic);
       })
       .catch((error) => {
         releaseKey();
@@ -134,7 +106,12 @@ export const useSongResolver = (runtime: PlayerRuntime) => {
       .finally(() => {
         if (preloadAbortRef.current === controller) preloadAbortRef.current = null;
       });
-  }, [applyPreloadPatch, getParsedSongCacheKey, refs, resolveParsedSong, queueRef, audioQualityRef, preloadedResolutionKeyRef, preloadAbortRef]);
+  }, [commitQueue, getParsedSongCacheKey, refs, resolveParsedSong, queueRef, audioQualityRef, preloadedResolutionKeyRef, preloadAbortRef]);
+
+  useEffect(() => subscribeSourceGeneration(() => {
+    parsedSongCacheRef.current.clear();
+    preloadNextSong(refs.audio.current?.paused || refs.playMode.current === 'loop' ? null : refs.currentSong.current);
+  }), [parsedSongCacheRef, preloadNextSong, refs]);
 
   return useMemo(() => ({ getParsedSongCacheKey, resolveParsedSong, preloadNextSong }),
     [getParsedSongCacheKey, preloadNextSong, resolveParsedSong]);

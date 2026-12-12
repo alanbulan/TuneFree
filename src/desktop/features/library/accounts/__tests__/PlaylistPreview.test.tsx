@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({ preview: vi.fn(), import: vi.fn(), play: vi.fn
 vi.mock('../../../../../core/services/platformAccounts', async (original) => ({ ...await original<typeof import('../../../../../core/services/platformAccounts')>(), platformAccounts: { preview: mocks.preview, import: mocks.import } }));
 vi.mock('../../../../../core/contexts/PlayerContext', () => ({ usePlayerActions: () => ({ playQueue: mocks.play, togglePlay: mocks.togglePlay }),
   usePlayerNowPlaying: () => ({ currentSong: mocks.currentSong, isPlaying: mocks.playing }) }));
-vi.mock('../../../../../core/contexts/LibraryContext', () => ({ useLibrary: () => ({ toggleFavorite: mocks.toggle, isFavorite: () => mocks.favorite }) }));
+vi.mock('../../../../../core/contexts/LibraryContext', () => ({ useLibraryData: () => ({ isFavorite: () => mocks.favorite }),
+  useLibraryActions: () => ({ toggleFavorite: mocks.toggle }) }));
 vi.mock('../../../../components/ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 const payload: PlatformPlaylistPreview = { name: 'preview', page: 1, pageSize: 20, total: 21,
   songs: [{ id: 'MID', source: 'qq', name: '音乐', artist: '歌手', album: '专辑', lyricId: '123', strMediaMid: 'MEDIA', pic: null }] };
@@ -30,17 +31,20 @@ it('plays and favorites directly from the shared song table without importing th
   expect(mocks.import).toHaveBeenCalledOnce();
   expect(model.onImport).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '收藏歌曲 音乐' })); expect(mocks.toggle).toHaveBeenCalledWith(song);
-  expect(mocks.toast).toHaveBeenLastCalledWith('已收藏歌曲', 'success');
-  mocks.favorite = true; fireEvent.click(screen.getByRole('button', { name: '收藏歌曲 音乐' })); expect(mocks.toast).toHaveBeenLastCalledWith('已取消收藏', 'success');
+  expect(mocks.toast).toHaveBeenLastCalledWith('已收藏歌曲', 'success', expect.objectContaining({ label: '撤销' }));
+  mocks.toast.mock.lastCall![2].onClick(); expect(mocks.toggle).toHaveBeenCalledTimes(2);
+  mocks.favorite = true; fireEvent.click(screen.getByRole('button', { name: '收藏歌曲 音乐' }));
+  expect(mocks.toast).toHaveBeenLastCalledWith('已取消收藏', 'success', expect.objectContaining({ label: '撤销' }));
   mocks.toggle.mockReturnValueOnce(false); fireEvent.click(screen.getByRole('button', { name: '收藏歌曲 音乐' })); expect(mocks.toast).toHaveBeenCalledTimes(2);
-  fireEvent.click(screen.getByRole('button', { name: '歌曲下一页' })); await settle(); expect(mocks.preview).toHaveBeenLastCalledWith('qq', '42', 2);
+  fireEvent.click(screen.getByRole('button', { name: '歌曲下一页' })); await settle();
+  expect(mocks.preview).toHaveBeenLastCalledWith('qq', '42', 2, expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('button', { name: '导入这个歌单' })); expect(model.onImport).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: '关闭' })); expect(model.onClose).toHaveBeenCalledOnce();
 });
 it('reports failed pages and retries them, ignores stale responses and marks expired accounts', async () => {
   const model = props(); const pending = deferred<PlatformPlaylistPreview>(); mocks.preview.mockReturnValueOnce(pending.promise);
   const view = render(<PlaylistPreview {...model} />); await settle(); expect(screen.getByText('正在读取第 1 页歌曲…')).toBeTruthy();
-  view.unmount(); await act(async () => pending.resolve(payload));
+  view.unmount(); expect(mocks.preview.mock.lastCall![3].aborted).toBe(true); await act(async () => pending.resolve(payload));
   mocks.preview.mockRejectedValueOnce(new Error('网络失败')); render(<PlaylistPreview {...model} />); await settle();
   expect(screen.getByRole('alert').textContent).toBe('网络失败');
   fireEvent.click(screen.getByRole('button', { name: '重新读取歌曲' })); await settle(); expect(screen.getByLabelText('音乐 - 歌手')).toBeTruthy();
@@ -91,7 +95,9 @@ it('can cancel a full playlist read and retry without a late request replacing t
   expect(screen.getByText('正在读取完整歌单…')).toBeTruthy();
   expect((screen.getByRole('button', { name: '歌曲下一页' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '取消读取' }));
+  expect(mocks.import.mock.lastCall![2].aborted).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '播放全部' })); await settle();
+  expect(mocks.import.mock.lastCall![2].aborted).toBe(false);
   expect(mocks.play).toHaveBeenCalledOnce();
   await act(async () => pending.resolve(payload)); expect(mocks.play).toHaveBeenCalledOnce();
 });
@@ -109,6 +115,7 @@ it('does not apply a complete response or playback error after closing the previ
   const pending = deferred<typeof payload>(); mocks.import.mockReturnValueOnce(pending.promise);
   const view = render(<PlaylistPreview {...props()} />); await settle();
   fireEvent.click(screen.getByRole('button', { name: '选择全部 21 首' })); await settle(); view.unmount();
+  expect(mocks.import.mock.lastCall![2].aborted).toBe(true);
   await act(async () => pending.resolve(payload)); expect(mocks.play).not.toHaveBeenCalled();
   const playback = deferred<void>(); mocks.play.mockReturnValueOnce(playback.promise);
   const next = render(<PlaylistPreview {...props()} />); await settle();

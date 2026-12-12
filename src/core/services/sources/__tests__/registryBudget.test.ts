@@ -6,8 +6,7 @@ import {
   DIRECT_URL_PER_SOURCE_TIMEOUT_MS,
   DIRECT_URL_TOTAL_TIMEOUT_MS,
   registerBuiltinProviders,
-  resolveDirectUrl,
-  resolveFull,
+  resolveDirectPlayback,
   resolveLyrics,
   resolvePic,
   setBuiltinScriptProviders,
@@ -51,6 +50,24 @@ describe('FE-3 / FE-4 / FE-5 / SEC-6 注册表预算、熔断与安全拦截', (
     vi.restoreAllMocks();
   });
 
+  it('取消后即使音源返回了地址，也不核验旧媒体或尝试下一音源', async () => {
+    const controller = new AbortController();
+    const verifyMedia = vi.fn(async () => 230);
+    const next = vi.fn(async () => 'https://next.test/song.mp3');
+    registerBuiltinProviders([
+      provider({ id: 'late', platforms: ['kuwo'], getUrl: async () => {
+        controller.abort();
+        return 'https://late.test/song.mp3';
+      } }),
+      provider({ id: 'next', platforms: ['kuwo'], getUrl: next }),
+    ]);
+    await expect(resolveDirectPlayback(request({ signal: controller.signal, verifyMedia, isPreload: true })))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(verifyMedia).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+    expect(getOpenCircuits()).toHaveLength(0);
+  });
+
   it('FE-3：播放直链受 30s 总预算与单源短超时约束；预加载路径保持原样', async () => {
     vi.useFakeTimers();
     const receivedSignals: Array<AbortSignal | undefined> = [];
@@ -64,7 +81,7 @@ describe('FE-3 / FE-4 / FE-5 / SEC-6 注册表预算、熔断与安全拦截', (
     setCustomProviders(['s1', 's2', 's3', 's4'].map((id) => ({ platform: 'kuwo', provider: slow(id) })));
 
     const startedAt = Date.now();
-    const playback = resolveDirectUrl(request());
+    const playback = resolveDirectPlayback(request());
     await vi.advanceTimersByTimeAsync(DIRECT_URL_TOTAL_TIMEOUT_MS);
     await expect(playback).resolves.toBeNull();
     expect(Date.now() - startedAt).toBe(DIRECT_URL_TOTAL_TIMEOUT_MS);
@@ -82,22 +99,22 @@ describe('FE-3 / FE-4 / FE-5 / SEC-6 注册表预算、熔断与安全拦截', (
         getUrl: () => new Promise<string>((resolve) => { finishPreload = resolve; }),
       }),
     }]);
-    const preload = resolveDirectUrl(request({ isPreload: true, verifyMedia }));
+    const preload = resolveDirectPlayback(request({ isPreload: true, verifyMedia }));
     await vi.advanceTimersByTimeAsync(DIRECT_URL_PER_SOURCE_TIMEOUT_MS + 5_000);
     finishPreload('https://preload.test/ok.mp3');
-    await expect(preload).resolves.toBe('https://preload.test/ok.mp3');
+    await expect(preload).resolves.toEqual({ url: 'https://preload.test/ok.mp3', quality: '320k' });
     expect(verifyMedia).toHaveBeenCalledWith('https://preload.test/ok.mp3', undefined, undefined);
 
     // 调用方主动取消立即抛 AbortError；忽略 signal 的 provider 也在超时后退出
-    await expect(resolveDirectUrl(request({ signal: AbortSignal.abort() }))).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(resolveDirectPlayback(request({ signal: AbortSignal.abort() }))).rejects.toMatchObject({ name: 'AbortError' });
     await expect(raceWithSignal(() => Promise.resolve('x'), AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
     setCustomProviders([
       { platform: 'kuwo', provider: provider({ id: 'hang-ignore', platforms: ['kuwo'], getUrl: () => new Promise(() => {}) }) },
       { platform: 'kuwo', provider: provider({ id: 'fallback-ok', platforms: ['kuwo'], getUrl: async () => 'https://ok.test/a.mp3' }) },
     ]);
-    const recovered = resolveDirectUrl(request({ totalTimeoutMs: 5_000, perSourceTimeoutMs: 1_000 }));
+    const recovered = resolveDirectPlayback(request({ totalTimeoutMs: 5_000, perSourceTimeoutMs: 1_000 }));
     await vi.advanceTimersByTimeAsync(1_000);
-    await expect(recovered).resolves.toBe('https://ok.test/a.mp3');
+    await expect(recovered).resolves.toEqual({ url: 'https://ok.test/a.mp3', quality: '320k' });
 
     // 第一个 provider 耗尽总预算后，循环立刻终止不再尝试后续 provider
     const secondSpy = vi.fn(async () => 'https://never.test/a.mp3');
@@ -112,17 +129,17 @@ describe('FE-3 / FE-4 / FE-5 / SEC-6 注册表预算、熔断与安全拦截', (
       },
       { platform: 'kuwo', provider: provider({ id: 'never-reached', platforms: ['kuwo'], getUrl: secondSpy }) },
     ]);
-    const tight = resolveDirectUrl(request({ totalTimeoutMs: 500, perSourceTimeoutMs: 500 }));
+    const tight = resolveDirectPlayback(request({ totalTimeoutMs: 500, perSourceTimeoutMs: 500 }));
     await vi.advanceTimersByTimeAsync(500);
     await expect(tight).resolves.toBeNull();
     expect(secondSpy).not.toHaveBeenCalled();
 
     // 预加载路径全部返回 null 时返回 null；总预算为 0ms 时立刻终止不调用任何源
     setCustomProviders([{ platform: 'kuwo', provider: provider({ id: 'empty-preload', platforms: ['kuwo'], getUrl: async () => null }) }]);
-    await expect(resolveDirectUrl(request({ isPreload: true }))).resolves.toBeNull();
+    await expect(resolveDirectPlayback(request({ isPreload: true }))).resolves.toBeNull();
     const zeroBudgetSpy = vi.fn(async () => 'https://never.test/a.mp3');
     setCustomProviders([{ platform: 'kuwo', provider: provider({ id: 'zero-budget', platforms: ['kuwo'], getUrl: zeroBudgetSpy }) }]);
-    await expect(resolveDirectUrl(request({ totalTimeoutMs: 0, perSourceTimeoutMs: 100 }))).resolves.toBeNull();
+    await expect(resolveDirectPlayback(request({ totalTimeoutMs: 0, perSourceTimeoutMs: 100 }))).resolves.toBeNull();
     expect(zeroBudgetSpy).not.toHaveBeenCalled();
   });
 
@@ -164,7 +181,6 @@ describe('FE-3 / FE-4 / FE-5 / SEC-6 注册表预算、熔断与安全拦截', (
     }
     expect(getOpenCircuits()).toHaveLength(2);
 
-    // 只改 pB（新增 getLyrics / resolveFull / search / topLists），pA 能力未变 → pA 熔断保留，只重置 pB
     setCustomProviders([
       { platform: 'kuwo', provider: pA },
       {
@@ -173,7 +189,6 @@ describe('FE-3 / FE-4 / FE-5 / SEC-6 注册表预算、熔断与安全拦截', (
           ...pB,
           getLyrics: async () => '',
           getPic: async () => '',
-          resolveFull: async () => null,
           search: async () => [],
           topLists: async () => [],
         },
@@ -202,14 +217,10 @@ describe('FE-3 / FE-4 / FE-5 / SEC-6 注册表预算、熔断与安全拦截', (
         platforms: ['kuwo'],
         getUrl: async () => 'http://127.0.0.1:3002/api/secret',
         getPic: async () => 'http://127.0.0.1:3002/api/secret',
-        resolveFull: async () => ({
-          url: 'http://127.0.0.1:3002/api/secret', lrc: '', pic: '', resolvedSource: 'kuwo',
-        }),
       }),
     }]);
-    await expect(resolveDirectUrl(request())).resolves.toBeNull();
-    await expect(resolveDirectUrl(request({ isPreload: true }))).resolves.toBeNull();
-    await expect(resolveFull(request())).resolves.toBeNull();
+    await expect(resolveDirectPlayback(request())).resolves.toBeNull();
+    await expect(resolveDirectPlayback(request({ isPreload: true }))).resolves.toBeNull();
     await expect(resolvePic(request())).resolves.toBe('');
   });
 });

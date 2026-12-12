@@ -121,6 +121,7 @@ pub struct PlatformPlaylistSong {
     pub name: String,
     pub artist: String,
     pub album: String,
+    pub duration_seconds: Option<f64>,
     pub pic: Option<String>,
     pub lyric_id: Option<String>,
     pub str_media_mid: Option<String>,
@@ -165,6 +166,13 @@ pub(super) fn integer(value: &serde_json::Value) -> Option<usize> {
         .as_u64()
         .and_then(|number| number.try_into().ok())
         .or_else(|| value.as_str()?.parse().ok())
+}
+
+pub(super) fn positive_duration(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
 }
 
 pub(super) fn auth_required() -> CommandError {

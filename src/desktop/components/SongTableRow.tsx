@@ -1,6 +1,6 @@
 import { memo, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
-import { HeartFillIcon, HeartIcon, MoreIcon, MusicIcon, PlayIcon, TrashIcon } from '../../core/components/Icons';
-import { getImgReferrerPolicy } from '../../core/services/api';
+import { HeartFillIcon, HeartIcon, MoreIcon, PlayIcon, TrashIcon } from '../../core/components/Icons';
+import CoverArt from './CoverArt';
 import type { Song } from '../../core/types';
 import { getMusicSourceLabel } from '../../core/utils/musicSource';
 import Tooltip from './Tooltip';
@@ -120,13 +120,8 @@ function SongTableRow({
           checked={selected} disabled={selectionDisabled} onChange={(event) => handlers.select(song, event.target.checked)} />
       </span> : <span className="song-index">{current && isPlaying ? '▶' : String(index + 1).padStart(2, '0')}</span>}
       <span className="song-main">
-        <span className="song-cover">
-          {song.pic ? (
-            <img src={song.pic} alt="" referrerPolicy={getImgReferrerPolicy(song.pic)} loading="lazy" />
-          ) : (
-            <MusicIcon size={18} className="muted-text" />
-          )}
-        </span>
+        <CoverArt src={song.pic} alt="" className="song-cover" iconSize={18}
+          kuwoId={song.source === 'kuwo' ? song.id : undefined} />
         <span className="song-info">
           <span className="song-title">{title}</span>
           <span className="song-artist">

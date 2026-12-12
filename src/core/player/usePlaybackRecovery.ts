@@ -9,7 +9,7 @@ import {
   type RecoveryStage,
   type RecoveryTrigger,
 } from "./playbackRecovery";
-import { getSongQualityKey } from "./playerUtils";
+import { evictFailedCandidate, getSongQualityKey } from "./playerUtils";
 import { resolveNextPlayableIndex } from "./queueNavigation";
 import type { RecommendationPlayback } from "./useRecommendationPlayback";
 import type { PlayerRuntime } from "./usePlayerRuntime";
@@ -45,32 +45,32 @@ export const usePlaybackRecovery = (
 ) => {
   const { refs, markSongUnplayable } = runtime;
   const {
-    activeParsedCacheKey: activeParsedCacheKeyRef, parsedSongCache: parsedSongCacheRef, refreshedResolutions: refreshedResolutionsRef,
+    attempt: attemptRef, parsedSongCache: parsedSongCacheRef,
     playSong: playSongRef, failedRecommendationRequestId: failedRecommendationRequestIdRef, failedRecommendationSongKeys: failedRecommendationSongKeysRef,
     queue: queueRef, forceNoCorsPlayback: forceNoCorsPlaybackRef, recoveryStage: recoveryStageRef,
-    failedQueueSongKeys: failedQueueSongKeysRef, audio: audioRef,
+    failedQueueSongKeys: failedQueueSongKeysRef,
   } = refs;
   const evictActiveParsedSong = useCallback(() => {
-    const cacheKey = activeParsedCacheKeyRef.current;
-    if (cacheKey) parsedSongCacheRef.current.delete(cacheKey);
-    activeParsedCacheKeyRef.current = null;
-  }, [activeParsedCacheKeyRef, parsedSongCacheRef]);
+    evictFailedCandidate(parsedSongCacheRef.current, attemptRef.current.candidate);
+    attemptRef.current.candidate = null;
+  }, [attemptRef, parsedSongCacheRef]);
 
   const retryCachedSongResolution = useCallback((song: Song, quality: AudioQuality) => {
-    const refreshKey = getSongQualityKey(song, quality);
-    const activeKey = activeParsedCacheKeyRef.current;
-    // 解析缓存键末尾是音源配置代数，只核对「歌曲 + 音质」部分；离线文件没有缓存键，刷新无意义。
-    const failedUrls = refreshedResolutionsRef.current.get(refreshKey) ?? [];
-    if (!activeKey?.startsWith(`${refreshKey}:`) || failedUrls.length >= MAX_URL_REFRESHES) return false;
-    // 记下刚刚放不了的地址：重新解析时返回这些地址的音源按失败处理，链路继续尝试下一个音源。
-    const failedUrl = audioRef.current?.src ?? "";
-    refreshedResolutionsRef.current.set(refreshKey,
-      [...failedUrls, failedUrl === window.location.href ? "" : failedUrl]);
-    parsedSongCacheRef.current.delete(activeKey);
-    activeParsedCacheKeyRef.current = null;
-    void playSongRef.current(song, quality);
+    const { candidate, refreshes, rejectedUrls, excludedPaths } = attemptRef.current;
+    if (!candidate) return false;
+    if (candidate.cacheKey === null) {
+      excludedPaths.push(candidate.filepath);
+    } else {
+      if (!candidate.cacheKey.startsWith(`${getSongQualityKey(song, quality)}:`)) return false;
+      rejectedUrls.push(candidate.url);
+    }
+    evictActiveParsedSong();
+    const count = refreshes[quality] ?? 0;
+    if (count >= MAX_URL_REFRESHES) return false;
+    refreshes[quality] = count + 1;
+    void playSongRef.current(song, quality, 'retryRefresh');
     return true;
-  }, [activeParsedCacheKeyRef, parsedSongCacheRef, refreshedResolutionsRef, playSongRef, audioRef]);
+  }, [attemptRef, evictActiveParsedSong, playSongRef]);
 
   const playNextRecommendationAfterFailure = useCallback((song: Song) => {
     const requestId = song.recommendationRequestId;
@@ -111,7 +111,7 @@ export const usePlaybackRecovery = (
     if (action === "retryNoCors") {
       recommendation.showPlayerNotice(NO_CORS_NOTICE, "warning");
       forceNoCorsPlaybackRef.current = true;
-      void playSongRef.current(request.song, request.quality);
+      void playSongRef.current(request.song, request.quality, action);
       return true;
     }
     if (action === "retryRefresh") {
@@ -123,7 +123,7 @@ export const usePlaybackRecovery = (
     if (action === "downgradeQuality") {
       // 只对这一首临时降级，不改写用户保存的音质偏好：下一首仍按偏好音质尝试。
       recommendation.showPlayerNotice(QUALITY_FALLBACK_NOTICE, "warning");
-      void playSongRef.current(request.song, RECOVERY_FALLBACK_QUALITY);
+      void playSongRef.current(request.song, RECOVERY_FALLBACK_QUALITY, action);
       return true;
     }
     evictActiveParsedSong();
@@ -132,9 +132,12 @@ export const usePlaybackRecovery = (
   }, [evictActiveParsedSong, skipFailedSong, recommendation, retryCachedSongResolution, playSongRef, forceNoCorsPlaybackRef, markSongUnplayable, recoveryStageRef]);
 
   const runRecovery = useCallback((request: RecoveryRunRequest) => {
+    const candidate = attemptRef.current.candidate;
+    if (request.trigger === 'mediaError' && (!attemptRef.current.controller || !candidate)) return;
     const context = {
       quality: request.quality,
-      canRetryWithoutCors: request.canRetryWithoutCors,
+      canRetryWithoutCors: request.canRetryWithoutCors && !!candidate?.cacheKey &&
+        !refs.audio.current?.src.startsWith('blob:'),
     };
     let stage: RecoveryStage = recoveryStageRef.current;
     for (;;) {
@@ -154,7 +157,7 @@ export const usePlaybackRecovery = (
       }
       if (performRecoveryAction(decision.action, request)) return;
     }
-  }, [evictActiveParsedSong, performRecoveryAction, markSongUnplayable, recoveryStageRef, failedQueueSongKeysRef]);
+  }, [attemptRef, evictActiveParsedSong, performRecoveryAction, markSongUnplayable, recoveryStageRef, failedQueueSongKeysRef, refs]);
 
   return useMemo(() => ({
     evictActiveParsedSong, retryCachedSongResolution, skipFailedSong, runRecovery,

@@ -2,10 +2,10 @@ import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlayerProvider, usePlayerActions, usePlayerAnalyser, usePlayerNotice, usePlayerNowPlaying,
   usePlayerPlayMode, usePlayerProgress, usePlayerQueueState, usePlayerSettings } from '../PlayerContext';
-import { useLibrary } from '../LibraryContext';
+import { useLibraryActions, useLibraryData, useLibraryProxy } from '../LibraryContext';
 import { useDesktopPreferences } from '../DesktopPreferencesContext';
 import { useTheme } from '../ThemeContext';
-import { createPlaybackSessionId, evictParsedCacheForSong, isUnsupportedSourcePlayError, shouldFetchBetterLyrics, shouldUseLyricCandidate } from '../../player/playerUtils';
+import { createPlaybackSessionId, evictFailedCandidate, isUnsupportedSourcePlayError, shouldFetchBetterLyrics, shouldUseLyricCandidate } from '../../player/playerUtils';
 import type { ParsedSongCacheEntry } from '../../player/types';
 import { mergeLyricTracks } from '../../utils/lyrics';
 
@@ -76,13 +76,14 @@ describe('播放器 Provider 完整链路', () => {
   });
   it('缺少各自 Provider 时直接报告错误', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const hook of [usePlayerActions, usePlayerNowPlaying, usePlayerProgress, usePlayerQueueState, usePlayerPlayMode, usePlayerSettings, usePlayerAnalyser, usePlayerNotice, useLibrary, useDesktopPreferences, useTheme]) {
+    for (const hook of [usePlayerActions, usePlayerNowPlaying, usePlayerProgress, usePlayerQueueState, usePlayerPlayMode, usePlayerSettings, usePlayerAnalyser, usePlayerNotice, useLibraryActions, useLibraryData, useLibraryProxy, useDesktopPreferences, useTheme]) {
       expect(() => renderHook(hook as () => unknown)).toThrow(/Provider/);
     }
   });
   it('缓存清理仅影响目标歌曲，歌词候选只采用更完整的版本', () => {
-    const cache = new Map<string, ParsedSongCacheEntry>(['qq:1:flac', 'qq:1:320k', 'qq:2:320k'].map((key) => [key, { parsed: { url: key, lrc: '', pic: '' }, cachedAt: 1 } as unknown as ParsedSongCacheEntry]));
-    evictParsedCacheForSong(cache, { id: '1', source: 'qq' }); expect([...cache.keys()]).toEqual(['qq:2:320k']);
+    const cache = new Map<string, ParsedSongCacheEntry>(['qq:1:flac', 'qq:1:320k', 'qq:2:320k'].map((key) => [key, { data: { url: key, lrc: '', pic: '', resolvedSource: 'qq' }, expiresAt: 1 }]));
+    evictFailedCandidate(cache, { cacheKey: 'qq:1:flac', url: 'qq:1:flac' });
+    expect([...cache.keys()]).toEqual(['qq:1:320k', 'qq:2:320k']);
     vi.stubGlobal('crypto', undefined); expect(createPlaybackSessionId()).toMatch(/^playback:\d+-/);
     expect(isUnsupportedSourcePlayError('string error')).toBe(false); expect(isUnsupportedSourcePlayError(new Error('source unavailable'))).toBe(true);
     const line = '[00:01]你好', karaoke = '[1000,1000](1000,500,0)你(1500,500,0)好';

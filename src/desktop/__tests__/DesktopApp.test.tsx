@@ -4,10 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from '../../core/__tests__/deferred';
 import DesktopApp from '../DesktopApp';
 
-const mocks = vi.hoisted(() => ({ tauri: true, invoke: vi.fn(), info: vi.fn(), verify: vi.fn() }));
+const mocks = vi.hoisted(() => ({ tauri: true, invoke: vi.fn(), info: vi.fn() }));
 vi.mock('../../core/ipc', async (original) => ({ ...await original<typeof import('../../core/ipc')>(), isTauri: () => mocks.tauri, invokeCommand: mocks.invoke }));
 vi.mock('../../core/services/config', () => ({ setLocalServerInfo: mocks.info }));
-vi.mock('../../core/services/serverAllowlist', () => ({ verifyProxyAllowlist: mocks.verify }));
 vi.mock('../../core/contexts/ThemeContext', () => ({ ThemeProvider: ({ children }: PropsWithChildren) => children }));
 vi.mock('../../core/contexts/DesktopPreferencesContext', () => ({ DesktopPreferencesProvider: ({ children }: PropsWithChildren) => children }));
 vi.mock('../../core/contexts/LibraryContext', () => ({ LibraryProvider: ({ children }: PropsWithChildren) => children }));
@@ -23,26 +22,28 @@ vi.mock('../components/DesktopShell', () => ({ default: ({ view, onViewChange }:
 const ready = async () => { await act(async () => {}); };
 beforeEach(() => {
   vi.useFakeTimers(); mocks.tauri = true; vi.clearAllMocks(); window.history.replaceState({}, '', '/');
-  mocks.invoke.mockReset().mockResolvedValue({ port: 3200, token: 'session-test' }); mocks.verify.mockResolvedValue(undefined);
+  mocks.invoke.mockReset().mockResolvedValue({ port: 3200, token: 'session-test' });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('启动屏障和路由', () => {
   it('取得本地服务地址后才挂载业务页面，渲染就绪才通知后端', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
     const pending = deferred<{ port: number; token: string }>(); mocks.invoke.mockReturnValueOnce(pending.promise);
     const view = render(<DesktopApp />); expect(screen.getByText('正在启动本地音乐服务…')).toBeTruthy();
     await act(async () => vi.advanceTimersByTimeAsync(150)); expect(mocks.invoke).toHaveBeenCalledTimes(1);
     await act(async () => pending.resolve({ port: 3200, token: 'session-test' }));
-    expect(mocks.info).toHaveBeenCalledWith({ port: 3200, token: 'session-test' }); expect(mocks.verify).toHaveBeenCalledTimes(1);
+    expect(mocks.info).toHaveBeenCalledWith({ port: 3200, token: 'session-test' });
+    expect(fetch).not.toHaveBeenCalled();
     expect(view.container.querySelector('.is-ready')).toBeTruthy();
     await act(async () => vi.advanceTimersByTimeAsync(32)); expect(mocks.invoke).toHaveBeenCalledWith('mark_frontend_ready');
     fireEvent.click(screen.getByRole('button', { name: '设置' })); expect(window.location.pathname).toBe('/library/settings');
     const push = vi.spyOn(window.history, 'pushState'); fireEvent.click(screen.getByRole('button', { name: '设置' })); expect(push).not.toHaveBeenCalled();
-    for (const [path, name] of [['/', 'home'], ['/search', 'search'], ['/library', 'favorites'], ['/library/playlists', 'playlists'], ['/library/downloads', 'downloads'], ['/library/sources', 'sources'], ['/library/accounts', 'accounts'], ['/library/settings', 'settings'], ['/library/about', 'about']]) {
+    for (const [path, name] of [['/', 'home'], ['/search', 'search'], ['/library', 'favorites'], ['/library/playlists', 'playlists'], ['/library/downloads', 'downloads'], ['/library/sources', 'sources'], ['/library/accounts', 'accounts'], ['/library/settings', 'settings'], ['/library/about', 'about'], ['/library/playlists/legacy', 'playlists'], ['/library/unknown', 'favorites']]) {
       window.history.replaceState({}, '', path); fireEvent.popState(window); expect(screen.getByText(`页面：${name}`)).toBeTruthy();
     }
     const menu = new MouseEvent('contextmenu', { cancelable: true }); document.dispatchEvent(menu); expect(menu.defaultPrevented).toBe(true);
-    for (const options of [{ key: 'F5' }, { key: 'r', ctrlKey: true }, { key: 'R', ctrlKey: true }, { key: 'I', ctrlKey: true, shiftKey: true }, { key: 'i', ctrlKey: true, shiftKey: true }]) {
+    for (const options of [{ key: 'F5' }, { key: 'r', ctrlKey: true }, { key: 'R', ctrlKey: true }, { key: 'R', ctrlKey: true, shiftKey: true }, { key: 'I', ctrlKey: true, shiftKey: true }, { key: 'i', ctrlKey: true, shiftKey: true }]) {
       const event = new KeyboardEvent('keydown', { ...options, cancelable: true }); document.dispatchEvent(event); expect(event.defaultPrevented).toBe(true);
     }
     const plain = new KeyboardEvent('keydown', { key: 'r', cancelable: true }); document.dispatchEvent(plain); expect(plain.defaultPrevented).toBe(false);

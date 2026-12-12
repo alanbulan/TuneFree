@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkAclContract,
   DESKTOP_LYRIC_ALLOWED_COMMANDS,
+  findUncalledCommands,
   parseBuildCommands,
   parseRustCommands,
   toAllowPermission,
@@ -18,6 +19,15 @@ const loadCapabilities = () => [
 ];
 
 describe('IPC ACL 与 capability 门禁', () => {
+  it('不把字符串、注释或仅声明的命令算成生产调用', () => {
+    const sources = [['dialog.tsx', `
+      const label = "invokeCommand('unused')";
+      /* invokeCommand('unused') */
+      const view = <button onClick={() => invokeCommand('used')}>{label}</button>;
+    `]];
+    expect(findUncalledCommands(['used', 'unused'], sources)).toEqual(['unused']);
+  });
+
   it('真实项目的 build.rs 和 capabilities 通过校验且 desktop-lyric 权限最小化', () => {
     const result = checkAclContract({
       rustCommands,

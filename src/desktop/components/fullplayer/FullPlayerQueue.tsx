@@ -162,6 +162,7 @@ function FullPlayerQueue() {
                     <span className="queue-number">{active ? '▶' : index + 1}</span>
                     <CoverArt
                       src={song.pic}
+                      kuwoId={song.source === 'kuwo' ? song.id : undefined}
                       alt={song.name || '队列歌曲'}
                       className="queue-cover"
                       iconSize={15}

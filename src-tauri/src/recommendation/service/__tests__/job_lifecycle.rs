@@ -11,6 +11,61 @@ fn query() -> RecommendationQuery {
     }
 }
 
+#[test]
+fn clearing_rejects_new_preparations_and_removes_play_only_candidates() {
+    let app = mock_app();
+    let service = initialized_service(&app);
+    let song: RecSong = serde_json::from_value(serde_json::json!({
+        "id":"prior", "source":"qq", "name":"仅播放过", "artist":"歌手", "album":""
+    }))
+    .unwrap();
+    let conn = service.conn_handle().unwrap();
+    catalog::upsert_track(&conn.lock(), &song).unwrap();
+    let prepared = service.prepare_recommendation_job(query()).unwrap();
+    assert_eq!(prepared.job.items.len(), 1);
+    let maintenance = service.maintenance_lock.lock();
+    let clearing = service.clone();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let started = barrier.clone();
+    let worker = std::thread::spawn(move || {
+        started.wait();
+        clearing.clear_data().unwrap();
+    });
+    barrier.wait();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !service.clearing.load(Ordering::SeqCst) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let during = service.prepare_recommendation_job(query());
+    service.schedule_dynamic_recommendation_refresh("清空中");
+    let pending = service.dynamic_refresh_pending.load(Ordering::SeqCst);
+    drop(maintenance);
+    worker.join().unwrap();
+    assert!(matches!(during, Err(error) if error.code == crate::app::error::ErrorCode::Cancelled));
+    assert!(!pending);
+    assert_eq!(
+        service
+            .publish_recommendation_job(prepared)
+            .unwrap_err()
+            .code,
+        crate::app::error::ErrorCode::Cancelled
+    );
+    assert!(catalog::get_track(&conn.lock(), "qq:prior")
+        .unwrap()
+        .is_none());
+    let job = service.start_recommendation_job(query()).unwrap();
+    assert!(job.items.is_empty());
+    assert_eq!(
+        service
+            .get_latest_recommendation_job()
+            .unwrap()
+            .unwrap()
+            .job_id,
+        job.job_id
+    );
+}
+
 #[tokio::test]
 async fn startup_waits_for_the_first_library_snapshot_before_requesting_models() {
     let _credentials = Credentials::new().await;
@@ -35,13 +90,16 @@ async fn startup_waits_for_the_first_library_snapshot_before_requesting_models()
     }))
     .unwrap();
     service
-        .sync_library(LibrarySnapshot {
-            favorites: vec![song],
-            playlists: vec![],
-            queue: vec![],
-            current_song: None,
-            delta: None,
-        })
+        .sync_library(
+            LibrarySnapshot {
+                favorites: vec![song],
+                playlists: vec![],
+                delta: None,
+            },
+            "test".into(),
+            0,
+            None,
+        )
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while service.has_running_recommendation_job() {
@@ -55,17 +113,20 @@ async fn startup_waits_for_the_first_library_snapshot_before_requesting_models()
     assert_eq!(completed.items[0].song.name, "收藏歌曲");
     assert_eq!(server.calls.lock().len(), 2);
     service
-        .sync_library(LibrarySnapshot {
-            favorites: vec![],
-            playlists: vec![],
-            queue: vec![],
-            current_song: None,
-            delta: Some(LibraryDelta {
-                upsert_songs: vec![],
-                added_memberships: vec![],
-                removed_memberships: vec![],
-            }),
-        })
+        .sync_library(
+            LibrarySnapshot {
+                favorites: vec![],
+                playlists: vec![],
+                delta: Some(LibraryDelta {
+                    upsert_songs: vec![],
+                    added_memberships: vec![],
+                    removed_memberships: vec![],
+                }),
+            },
+            "test".into(),
+            1,
+            Some(0),
+        )
         .unwrap();
     assert_eq!(server.calls.lock().len(), 2, "重复同步不再次预热云端");
     service.clear_data().unwrap();
@@ -142,7 +203,7 @@ fn missing_or_unreadable_settings_fall_back_without_panicking() {
         .execute_batch("DROP TABLE llm_config; DROP TABLE recommendation_settings")
         .unwrap();
     assert!(!service.has_cloud_recommendation_config());
-    assert!(service.is_recommendation_enabled());
+    assert!(!service.is_recommendation_enabled());
     assert_eq!(
         service.cloud_job_config().candidate_window,
         MERGED_CANDIDATE_LIMIT

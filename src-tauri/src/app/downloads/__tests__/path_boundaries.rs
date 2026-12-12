@@ -1,3 +1,4 @@
+use super::super::staging::StagedDownload;
 use super::*;
 use crate::test_support::TempDir;
 
@@ -7,8 +8,10 @@ fn long_song_names_keep_unique_numeric_suffixes_without_overwriting_downloads() 
     let name = format!("{}.mp3", "音".repeat(160));
     std::fs::write(directory.0.join(&name), b"original").unwrap();
     for number in 1..=3 {
-        let (path, filename) =
-            unique_download_path(&directory.0, &name, None, AUDIO_FILE_EXTENSIONS).unwrap();
+        let (path, filename) = StagedDownload::create(&directory.0, &name)
+            .unwrap()
+            .publish()
+            .unwrap();
         assert!(filename.ends_with(&format!(" ({number}).mp3")));
         assert_eq!(filename.chars().count(), 164);
         assert!(path.exists());
@@ -37,8 +40,10 @@ fn exhausted_numeric_suffixes_return_an_error_and_preserve_every_existing_file()
     for number in 1..10_000 {
         std::fs::File::create(directory.0.join(format!("song ({number}).mp3"))).unwrap();
     }
-    let error =
-        unique_download_path(&directory.0, "song.mp3", None, AUDIO_FILE_EXTENSIONS).unwrap_err();
+    let error = StagedDownload::create(&directory.0, "song.mp3")
+        .unwrap()
+        .publish()
+        .unwrap_err();
     assert_eq!(error.code, ErrorCode::Io);
     assert!(error.message.contains("不重复的文件名"));
     assert_eq!(

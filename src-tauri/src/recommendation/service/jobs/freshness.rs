@@ -141,9 +141,14 @@ impl RecommendationService {
     pub(in crate::recommendation::service) fn persist_preference_changed_at(
         &self,
         changed_at: i64,
+        generation: u64,
     ) {
         if let Ok(conn) = self.conn_handle() {
-            if let Err(error) = conn.lock().execute(
+            let guard = conn.lock();
+            if self.recommendation_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Err(error) = guard.execute(
                 "UPDATE recommendation_refresh_state SET preference_changed_at = MAX(preference_changed_at, ?1) WHERE id = 1",
                 [changed_at],
             ) {

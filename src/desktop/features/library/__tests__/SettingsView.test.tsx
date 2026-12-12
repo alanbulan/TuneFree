@@ -5,22 +5,24 @@ import { LibraryProvider } from '../../../../core/contexts/LibraryContext';
 import { DesktopPreferencesProvider } from '../../../../core/contexts/DesktopPreferencesContext';
 import { ThemeProvider } from '../../../../core/contexts/ThemeContext';
 import { IpcError } from '../../../../core/ipc';
+import { deferred } from '../../../../core/__tests__/deferred';
 import { getLlmConfig, listLlmModels, saveLlmConfig, testLlmProvider, clearRecommendationData, rebuildRecommendationIndex, type LlmConfigView } from '../../../../core/services/recommendation';
 import { useSettingsViewModel } from '../settings/useSettingsViewModel';
-import { formatBytes } from '../settings/useStorageOverview';
+import { formatOfflineSize as formatBytes } from '../../../../core/services/offlineDownloads';
 import SettingsView from '../SettingsView';
 import StorageOverviewCard from '../components/StorageOverviewCard';
 import { updateRecommendationTaskProgress } from '../../../../core/services/recommendationTaskProgress';
 import { requestSettingsTab } from '../../../utils/settingsTarget';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), toast: vi.fn(), confirm: vi.fn(), list: vi.fn(),
-  tauri: true, offlineChanged: null as null | (() => void), unsubscribe: vi.fn() }));
+  tauri: true, offlineChanged: null as null | ((path?: string) => void), unsubscribe: vi.fn() }));
 vi.mock('../../../../core/ipc', async (original) => ({ ...await original<typeof import('../../../../core/ipc')>(),
   isTauri: () => mocks.tauri, invokeCommand: mocks.invoke, emitEventTo: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../../../../core/services/recommendation', async (original) => ({ ...await original<typeof import('../../../../core/services/recommendation')>(),
   getLlmConfig: vi.fn(), listLlmModels: vi.fn(), saveLlmConfig: vi.fn(), testLlmProvider: vi.fn(), rebuildRecommendationIndex: vi.fn(), clearRecommendationData: vi.fn() }));
-vi.mock('../../../../core/services/offlineDownloads', () => ({ listOfflineDownloads: mocks.list,
-  subscribeOfflineDownloads: (callback: () => void) => { mocks.offlineChanged = callback; return mocks.unsubscribe; } }));
+vi.mock('../../../../core/services/offlineDownloads', async (original) => ({ ...await original<typeof import('../../../../core/services/offlineDownloads')>(),
+  getDownloadSummary: mocks.list, notifyOfflineChanged: (path?: string) => mocks.offlineChanged?.(path),
+  subscribeOfflineDownloads: (callback: (path?: string) => void) => { mocks.offlineChanged = callback; return mocks.unsubscribe; } }));
 vi.mock('../../../components/ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 vi.mock('../../../components/DialogHost', () => ({ useDesktopDialog: () => ({ confirmDialog: mocks.confirm }) }));
 
@@ -43,7 +45,7 @@ const failStorageWrites = () => {
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); mocks.tauri = true; mocks.offlineChanged = null;
   mocks.invoke.mockReset().mockImplementation((command: string) => Promise.resolve(command.endsWith('download_dir') ? 'C:/Music' : undefined));
-  mocks.list.mockReset().mockResolvedValue([]); mocks.confirm.mockReset().mockResolvedValue(true);
+  mocks.list.mockReset().mockResolvedValue({ count: 0, size: 0, indexSize: 0 }); mocks.confirm.mockReset().mockResolvedValue(true);
   vi.mocked(getLlmConfig).mockReset().mockResolvedValue({ ...config });
   vi.mocked(listLlmModels).mockReset().mockResolvedValue(['test-model', 'another-model']);
   vi.mocked(saveLlmConfig).mockReset().mockResolvedValue(undefined);
@@ -70,10 +72,15 @@ describe('设置持久化与备份', () => {
     mocks.invoke.mockResolvedValueOnce(null);
     await act(() => result.current.core.selectDownloadDir());
     expect(result.current.core.downloadPath).toBe('C:/Music');
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    mocks.list.mockResolvedValueOnce({ count: 24, size: 1024, indexSize: 987 });
     mocks.invoke.mockResolvedValueOnce('D:/Music'); await act(() => result.current.core.selectDownloadDir());
     expect(result.current.core.downloadPath).toBe('D:/Music');
+    expect(result.current.backup.storageOverview.stats[0].value).toBe('24 首');
     mocks.invoke.mockResolvedValueOnce('C:/Default'); await act(() => result.current.core.resetDownloadDir());
     expect(result.current.core.downloadPath).toBe('C:/Default');
+    expect(result.current.backup.storageOverview.stats[0].value).toBe('0 首');
+    expect(mocks.list).toHaveBeenCalledTimes(3);
   });
 
   it('目录错误按 IPC 类型反馈，取消静默，存储不足时不报告配置保存成功', async () => {
@@ -130,6 +137,22 @@ describe('设置持久化与备份', () => {
     expect(result.current.backup.favorites).toHaveLength(1);
   });
 
+  it('新文件使旧确认失效，坏行不生成预览，也不改写曲库', async () => {
+    const { result } = mountModel(); await ready();
+    act(() => result.current.backup.importFile(new File([importJson], 'valid.json')));
+    await waitFor(() => expect(result.current.backup.pendingImport?.favoriteCount).toBe(1));
+    const answer = deferred<boolean>();
+    mocks.confirm.mockReturnValueOnce(answer.promise);
+    const applying = result.current.backup.applyPendingImport('replace');
+    const broken = JSON.stringify({ favorites: [song, { id: '' }], playlists: [] });
+    act(() => result.current.backup.importFile(new File([broken], 'invalid.json')));
+    await waitFor(() => expect(mocks.toast).toHaveBeenLastCalledWith(expect.stringContaining('收藏'), 'error'));
+    await act(async () => { answer.resolve(true); await applying; });
+    expect(result.current.backup.pendingImport).toBeNull();
+    expect(result.current.backup.favorites).toEqual([]);
+    expect(mocks.toast).not.toHaveBeenCalledWith('数据已覆盖导入', 'success', expect.anything());
+  });
+
   it('损坏、空文件和读取失败不会应用数据，导出释放临时 URL', async () => {
     const { result } = mountModel(); await ready();
     act(() => result.current.backup.importFile());
@@ -156,6 +179,36 @@ describe('设置持久化与备份', () => {
 });
 
 describe('推荐配置与统计', () => {
+  it('维护只合并返回的统计，保留草稿、密钥和开关，不额外读取配置', async () => {
+    const { result } = mountModel(); await ready();
+    act(() => {
+      result.current.recommendation.setLlmConfig((current) => ({ ...current, model: 'draft' }));
+      result.current.recommendation.setLocalRecommendationEnabled(false);
+      result.current.recommendation.setApiKey('unsaved');
+    });
+    await act(() => result.current.recommendation.maintainRecommendation('rebuild'));
+    expect(result.current.recommendation.llmConfig).toMatchObject({ model: 'draft', llmCacheEntries: 2 });
+    await act(() => result.current.recommendation.maintainRecommendation('clear'));
+    expect(result.current.recommendation.llmConfig).toMatchObject({ model: 'draft', databaseSizeBytes: 0, llmCacheEntries: 0 });
+    expect(result.current.recommendation.localRecommendationEnabled).toBe(false);
+    expect(result.current.recommendation.apiKey).toBe('unsaved');
+    expect(getLlmConfig).toHaveBeenCalledOnce();
+  });
+
+  it('迟到的初始化和保存回读不能覆盖新编辑，保存后只回读一次', async () => {
+    const initial = deferred<LlmConfigView>();
+    const saved = deferred<LlmConfigView>();
+    vi.mocked(getLlmConfig).mockReturnValueOnce(initial.promise).mockReturnValueOnce(saved.promise);
+    const { result } = mountModel();
+    act(() => result.current.recommendation.setLocalRecommendationEnabled(false));
+    let saving!: Promise<void>;
+    await act(async () => { saving = result.current.recommendation.saveRecommendationSettings(); });
+    act(() => result.current.recommendation.setLlmConfig((current) => ({ ...current, model: 'changed' })));
+    await act(async () => { initial.resolve(config); saved.resolve({ ...config, hasApiKey: true }); await saving; });
+    expect(result.current.recommendation.llmConfig).toMatchObject({ model: 'changed', localRecommendationEnabled: false, hasApiKey: true });
+    expect(getLlmConfig).toHaveBeenCalledTimes(2);
+  });
+
   it('初始化 BUSY 期间显示状态，500ms 后读取成功，非 BUSY 错误使用初始配置', async () => {
     vi.useFakeTimers();
     vi.mocked(getLlmConfig).mockRejectedValueOnce(new IpcError('BUSY', '初始化'));
@@ -205,16 +258,38 @@ describe('推荐配置与统计', () => {
     expect(mocks.toast).toHaveBeenLastCalledWith('clear failed', 'error');
   });
 
+  it('统计快照读取失败时不把未知占用算成已确认的零字节', async () => {
+    const store = localStorage;
+    vi.stubGlobal('localStorage', {
+      getItem(key: string) {
+        if (key === 'tunefree_library') throw new DOMException('访问被拒绝', 'SecurityError');
+        return store.getItem(key);
+      },
+      setItem: store.setItem.bind(store),
+    });
+    try {
+      const { result } = mountModel(); await ready();
+      const overview = result.current.backup.storageOverview;
+      expect(overview.error).toContain('曲库占用暂时无法读取');
+      expect(overview.segments[2].formattedValue).toBe('未知');
+      expect(overview.totalLabel).toBe('已统计占用');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('统计真实下载大小、排除虚拟收藏歌单，失败提示并在通知后恢复', async () => {
-    mocks.list.mockResolvedValue([{ size: 1048576 }, { size: -2 }, {}]);
+    const saved = JSON.stringify({ favorites: [{ id: '1', source: 'qq', name: '歌曲' }], playlists: [] });
+    localStorage.setItem('tunefree_library', saved);
+    mocks.list.mockResolvedValue({ count: 1, size: 1048576, indexSize: 521 });
     const { result, unmount } = mountModel(); await ready();
     expect(result.current.backup.storageOverview.segments[0].formattedValue).toBe('1.0 MB');
+    expect(result.current.backup.storageOverview.segments[2].value).toBe(new TextEncoder().encode(saved).length);
+    expect(result.current.backup.storageOverview.segments[3].formattedValue).toBe('521 B');
     expect(result.current.backup.storageOverview.stats[2].value).toBe('0 个');
     mocks.list.mockRejectedValueOnce(new Error('disk'));
     await act(async () => mocks.offlineChanged?.());
     expect(result.current.backup.storageOverview.error).toContain('暂时无法读取');
     expect(result.current.backup.storageOverview.totalLabel).toBe('已统计占用');
-    mocks.list.mockResolvedValueOnce([]); await act(async () => mocks.offlineChanged?.());
+    mocks.list.mockResolvedValueOnce({ count: 0, size: 0, indexSize: 0 }); await act(async () => mocks.offlineChanged?.());
     expect(result.current.backup.storageOverview.error).toBe('');
     expect(formatBytes(1)).toBe('1 B'); expect(formatBytes(1024)).toBe('1 KB'); unmount();
     expect(mocks.unsubscribe).toHaveBeenCalled();

@@ -1,3 +1,4 @@
+use super::playlist_read::PlaylistRead;
 use super::*;
 use crate::test_support::https::HttpsServer;
 use serde_json::{json, Value};
@@ -102,9 +103,13 @@ async fn netease_fetches_missing_song_batches_and_preserves_full_playlist_order(
         ));
     }
     let server = HttpsServer::start(json!(replies));
-    let result = netease::import(&server.client, &netease_session(), "42")
-        .await
-        .unwrap();
+    let result = netease::import(
+        &mut PlaylistRead::fixture(&server.client),
+        &netease_session(),
+        "42",
+    )
+    .await
+    .unwrap();
     assert_eq!(result.songs.len(), 225);
     assert_eq!(result.songs[0].id, "1");
     assert_eq!(result.songs[224].id, "225");
@@ -118,6 +123,70 @@ async fn netease_fetches_missing_song_batches_and_preserves_full_playlist_order(
         })
         .collect();
     assert_eq!(sizes, vec![100, 100, 20]);
+}
+
+#[tokio::test]
+async fn netease_preview_reads_only_ids_missing_from_the_first_page_in_source_order() {
+    let server = HttpsServer::start(json!([
+        reply(
+            "music.163.com",
+            "/api/v6/playlist/detail",
+            json!({"code":200,"playlist":{
+                "name":"preview","trackIds":[{"id":1},{"id":2},{"id":3}],
+                "trackCount":3,"tracks":[netease_song(3),netease_song(1)]
+            }})
+        ),
+        reply(
+            "music.163.com",
+            "/api/v3/song/detail",
+            json!({"code":200,"songs":[netease_song(2)]})
+        )
+    ]));
+    let mut read = PlaylistRead::fixture(&server.client);
+    let result = netease::read_playlist(&mut read, &netease_session(), "42", Some(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        result
+            .songs
+            .iter()
+            .map(|song| song.id.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "2", "3"]
+    );
+    let calls = server.calls();
+    assert_eq!(calls.len(), 2);
+    let ids: Value = serde_json::from_str(calls[1]["query"]["c"].as_str().unwrap()).unwrap();
+    assert_eq!(ids, json!([{"id":2}]));
+}
+
+#[tokio::test]
+async fn cancelled_preview_issues_no_request_but_an_independent_retry_works() {
+    let server = HttpsServer::start(json!([qq_reply(json!({
+        "dirinfo":{"title":"preview"},"songlist":[qq_song(1)],"total_song_num":1,"hasmore":0
+    }))]));
+    let reads = Mutex::default();
+    let mut read = PlaylistRead::start(&server.client, &reads, Some("preview".into())).unwrap();
+    assert!(reads.lock().cancel("preview".into()).unwrap());
+    assert_eq!(
+        qq::read_playlist(&mut read, &qq_session(), "42", Some(1))
+            .await
+            .err()
+            .unwrap()
+            .code,
+        crate::app::error::ErrorCode::Cancelled
+    );
+    assert!(server.calls().is_empty());
+    let mut retry = PlaylistRead::start(&server.client, &reads, Some("retry".into())).unwrap();
+    assert_eq!(
+        qq::import(&mut retry, &qq_session(), "42")
+            .await
+            .unwrap()
+            .songs
+            .len(),
+        1
+    );
+    assert_eq!(server.calls().len(), 1);
 }
 
 #[tokio::test]
@@ -136,9 +205,13 @@ async fn netease_does_not_import_when_a_song_batch_is_incomplete() {
             json!({"code":200,"songs":[netease_song(1)]})
         )
     ]));
-    assert!(netease::import(&server.client, &netease_session(), "42")
-        .await
-        .is_err());
+    assert!(netease::import(
+        &mut PlaylistRead::fixture(&server.client),
+        &netease_session(),
+        "42"
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]
@@ -178,9 +251,13 @@ async fn qq_reads_all_song_pages_and_rejects_changed_or_incomplete_totals() {
         replies.push(qq_reply(json!({"dirinfo":{"title":"long playlist"},"songlist":songs,"total_song_num":225,"hasmore":more})));
     }
     let server = HttpsServer::start(json!(replies));
-    let result = qq::import(&server.client, &qq_session(), "42")
-        .await
-        .unwrap();
+    let result = qq::import(
+        &mut PlaylistRead::fixture(&server.client),
+        &qq_session(),
+        "42",
+    )
+    .await
+    .unwrap();
     assert_eq!(result.songs.len(), 225);
     assert_eq!(result.songs[0].id, "MID1");
     assert_eq!(result.songs[224].id, "MID225");
@@ -200,9 +277,13 @@ async fn qq_reads_all_song_pages_and_rejects_changed_or_incomplete_totals() {
             ),
             qq_reply(json!({"songlist":[qq_song(2)],"total_song_num":total,"hasmore":0}))
         ]));
-        assert!(qq::import(&server.client, &qq_session(), "42")
-            .await
-            .is_err());
+        assert!(qq::import(
+            &mut PlaylistRead::fixture(&server.client),
+            &qq_session(),
+            "42"
+        )
+        .await
+        .is_err());
     }
 }
 
@@ -244,9 +325,14 @@ async fn previews_only_the_requested_twenty_songs_on_each_platform() {
             json!({"code":200,"songs":songs})
         )
     ]));
-    let result = preview::netease(&server.client, &netease_session(), "42", 2)
-        .await
-        .unwrap();
+    let result = netease::read_playlist(
+        &mut PlaylistRead::fixture(&server.client),
+        &netease_session(),
+        "42",
+        Some(2),
+    )
+    .await
+    .unwrap();
     assert_eq!(result.songs.len(), 20);
     assert_eq!(result.songs[0].id, "21");
     assert_eq!(server.calls()[0]["query"]["n"], "20");
@@ -257,14 +343,24 @@ async fn previews_only_the_requested_twenty_songs_on_each_platform() {
     let server = HttpsServer::start(json!([qq_reply(
         json!({"dirinfo":{"title":"preview"},"songlist":songs,"total_song_num":45,"hasmore":1})
     )]));
-    let result = preview::qq(&server.client, &qq_session(), "42", 2)
-        .await
-        .unwrap();
+    let result = qq::read_playlist(
+        &mut PlaylistRead::fixture(&server.client),
+        &qq_session(),
+        "42",
+        Some(2),
+    )
+    .await
+    .unwrap();
     assert_eq!(result.songs.len(), 20);
     let request: Value = serde_json::from_str(server.calls()[0]["body"].as_str().unwrap()).unwrap();
     assert_eq!(request["req"]["param"]["song_begin"], 20);
     assert_eq!(request["req"]["param"]["song_num"], 20);
-    assert!(preview::qq(&server.client, &qq_session(), "42", 0)
-        .await
-        .is_err());
+    assert!(qq::read_playlist(
+        &mut PlaylistRead::fixture(&server.client),
+        &qq_session(),
+        "42",
+        Some(0)
+    )
+    .await
+    .is_err());
 }

@@ -14,7 +14,7 @@ import {
   RepeatOneIcon,
   ShuffleIcon,
 } from '../../core/components/Icons';
-import { useLibrary } from '../../core/contexts/LibraryContext';
+import { useFavoriteAction } from '../hooks/useFavoriteAction';
 import {
   usePlayerActions,
   usePlayerNowPlaying,
@@ -22,7 +22,7 @@ import {
   usePlayerSettings,
 } from '../../core/contexts/PlayerContext';
 import CoverArt from './CoverArt';
-import { useToast } from './ToastHost';
+import type { SimilarPlayback } from './DesktopPlayers';
 import { type CoverPanelStyle } from '../utils/formatting';
 import { useCoverPalette } from '../hooks/useCoverPalette';
 import FullPlayerLyrics from './fullplayer/FullPlayerLyrics';
@@ -37,14 +37,14 @@ interface DesktopFullPlayerProps {
   isOpen: boolean;
   onClose: () => void;
   onSearch: (query: string) => void;
+  similar: SimilarPlayback;
 }
 
-export default function DesktopFullPlayer({ isOpen, onClose, onSearch }: DesktopFullPlayerProps) {
+export default function DesktopFullPlayer({ isOpen, onClose, onSearch, similar }: DesktopFullPlayerProps) {
   const { currentSong, isPlaying, isLoading, playbackOrigin } = usePlayerNowPlaying();
   const { playMode } = usePlayerPlayMode();
   const { audioQuality } = usePlayerSettings();
-  const { toggleFavorite, isFavorite } = useLibrary();
-  const { showToast } = useToast();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
   const [showMorePanel, setShowMorePanel] = useState(false);
   const [compactQueueMode, setCompactQueueMode] = useState(
     () => window.matchMedia?.('(max-width: 1000px)').matches ?? false,
@@ -98,8 +98,7 @@ export default function DesktopFullPlayer({ isOpen, onClose, onSearch }: Desktop
     [coverBackdropSrc, coverPalette],
   );
 
-  const hasSong = !!currentSong;
-  const favoriteActive = hasSong && isFavorite(currentSong.id, currentSong.source);
+  const favoriteActive = isFavorite(currentSong);
 
   // P3-10: Save focus on open, restore on close.
   useEffect(() => {
@@ -121,16 +120,6 @@ export default function DesktopFullPlayer({ isOpen, onClose, onSearch }: Desktop
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
-
-  const handleToggleFavorite = () => {
-    if (!currentSong) return;
-    const wasFavorite = isFavorite(currentSong.id, currentSong.source);
-    if (!toggleFavorite(currentSong)) return;
-    showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-      label: '撤销',
-      onClick: () => currentSong && toggleFavorite(currentSong),
-    });
-  };
 
   return (
     <motion.div
@@ -200,6 +189,7 @@ export default function DesktopFullPlayer({ isOpen, onClose, onSearch }: Desktop
               showMorePanel={showMorePanel}
               setShowMorePanel={setShowMorePanel}
               onSearch={onSearch}
+              similar={similar}
             />
           </div>
         </div>
@@ -250,7 +240,7 @@ export default function DesktopFullPlayer({ isOpen, onClose, onSearch }: Desktop
               className={`icon-button transport-like-button ${favoriteActive ? 'active' : ''}`}
               aria-label={favoriteActive ? '取消喜欢' : '喜欢当前歌曲'}
               disabled={!currentSong}
-              onClick={handleToggleFavorite}
+              onClick={() => handleFavorite(currentSong)}
             >
               {favoriteActive ? <HeartFillIcon size={16} /> : <HeartIcon size={16} />}
             </button>

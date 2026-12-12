@@ -9,7 +9,8 @@ vi.mock('../../../../../core/ipc', async (original) => ({ ...await original<type
 vi.mock('../../../../../core/services/platformAccounts', async (original) => ({ ...await original<typeof import('../../../../../core/services/platformAccounts')>(),
   platformAccounts: { list: mocks.list, retryAccess: mocks.retryAccess, start: mocks.start, finish: mocks.finish, cancel: mocks.cancel, refresh: mocks.refresh, logout: mocks.logout, playlists: mocks.playlists, import: mocks.import, preview: mocks.preview } }));
 vi.mock('../../../../../core/contexts/PlayerContext', () => ({ usePlayerActions: () => ({ playQueue: mocks.play }), usePlayerNowPlaying: () => ({ currentSong: null, isPlaying: false }) }));
-vi.mock('../../../../../core/contexts/LibraryContext', () => ({ useLibrary: () => ({ playlists: mocks.local, createPlaylist: mocks.create, isFavorite: () => false, toggleFavorite: vi.fn() }) }));
+vi.mock('../../../../../core/contexts/LibraryContext', () => ({ useLibraryData: () => ({ playlists: mocks.local, isFavorite: () => false }),
+  useLibraryActions: () => ({ createPlaylist: mocks.create, toggleFavorite: vi.fn() }) }));
 vi.mock('../../../../components/DialogHost', () => ({ useDesktopDialog: () => ({ confirmDialog: mocks.confirm }) }));
 vi.mock('../../../../components/ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 const account: PlatformAccount = { platform: 'netease', userId: '123', nickname: 'fixture', avatarUrl: 'https://p1.music.126.net/avatar.jpg', state: 'connected', connectedAt: 1 };
@@ -153,7 +154,7 @@ describe('desktop account page', () => {
     fireEvent.click(screen.getByRole('option', { name: 'QQ 音乐' })); await settle();
     const current = deferred<PlatformPlaylistImport>(); mocks.import.mockReturnValueOnce(current.promise);
     fireEvent.click(screen.getAllByRole('button', { name: '导入到本地' })[0]); await settle();
-    expect(mocks.import).toHaveBeenLastCalledWith('qq', '42');
+    expect(mocks.import).toHaveBeenLastCalledWith('qq', '42', expect.any(AbortSignal));
     await act(async () => previous.resolve(payload));
     expect(mocks.create).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '导入中…' })).toBeTruthy();

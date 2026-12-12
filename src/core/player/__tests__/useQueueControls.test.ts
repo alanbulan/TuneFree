@@ -56,7 +56,7 @@ describe("useQueueControls 预加载副作用", () => {
     vi.restoreAllMocks();
   });
 
-  it("队列引用变化不再级联触发预加载", () => {
+  it("队列变化重新核对预加载目标，歌词变化不触发", () => {
     const first = song("a");
     const second = song("b");
     const harness = createHarness([first, second], first);
@@ -64,14 +64,12 @@ describe("useQueueControls 预加载副作用", () => {
 
     expect(harness.preloadNextSong).toHaveBeenCalledTimes(1);
 
-    // 预加载成功后必然 patch 队列；这个新引用不得把 effect 再点一次。
-    for (const url of ["https://cdn/b1.mp3", "https://cdn/b2.mp3", "https://cdn/b3.mp3"]) {
-      const patched = [first, { ...second, url }];
-      harness.double.runtime.queue = patched;
-      harness.double.refs.queue.current = patched;
-      act(() => rerender());
-    }
+    harness.double.runtime.currentSong = { ...first, lrc: '歌词' };
+    act(() => rerender());
     expect(harness.preloadNextSong).toHaveBeenCalledTimes(1);
+    harness.double.runtime.queue = [first];
+    act(() => rerender());
+    expect(harness.preloadNextSong).toHaveBeenLastCalledWith(null, '320k');
   });
 
   it("换歌、音质与播放状态变化才重新预加载", () => {
@@ -85,7 +83,7 @@ describe("useQueueControls 预加载副作用", () => {
     harness.double.refs.currentSong.current = second;
     act(() => rerender());
     expect(harness.preloadNextSong).toHaveBeenCalledTimes(2);
-    expect(harness.preloadNextSong).toHaveBeenLastCalledWith(second);
+    expect(harness.preloadNextSong).toHaveBeenLastCalledWith(second, '320k');
 
     harness.double.runtime.audioQuality = "flac";
     act(() => rerender());
@@ -93,7 +91,7 @@ describe("useQueueControls 预加载副作用", () => {
 
     harness.double.runtime.isPlaying = false;
     act(() => rerender());
-    expect(harness.preloadNextSong).toHaveBeenCalledTimes(3);
+    expect(harness.preloadNextSong).toHaveBeenLastCalledWith(null, 'flac');
   });
 });
 
@@ -102,7 +100,7 @@ describe("useQueueControls 随机播放导航", () => {
     const first = song('account'); const harness = createHarness([first], first);
     harness.double.audio.src = 'https://audio.test/previous-account.mp3';
     harness.double.audio.paused = false;
-    harness.double.refs.activeParsedCacheKey.current = 'previous-account';
+    harness.double.refs.attempt.current.candidate = { cacheKey: 'previous-account', url: harness.double.audio.src };
     const { result } = harness.mount();
     await act(() => result.current.playQueue([first]));
     expect(harness.playSong).toHaveBeenCalledWith(first);

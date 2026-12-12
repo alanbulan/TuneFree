@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { PlayIcon, TrashIcon } from '../../../core/components/Icons';
-import { invokeCommand, isTauri } from '../../../core/ipc';
+import { invokeCommand } from '../../../core/ipc';
 import { usePlayerActions } from '../../../core/contexts/PlayerContext';
 import { getMusicSourceLabel } from '../../../core/utils/musicSource';
 import { useDesktopDialog } from '../../components/DialogHost';
@@ -13,14 +13,15 @@ import PlayAllButtons from './PlayAllButtons';
 import {
   listOfflineDownloads,
   deleteOfflineDownload,
-  subscribeOfflineDownloads,
+  notifyOfflineChanged,
   formatOfflineSize,
   type OfflineDownloadMeta,
 } from '../../../core/services/offlineDownloads';
-import { readCachedDownloadDir, writeCachedDownloadDir } from '../../utils/downloadDirCache';
+import { changeDownloadDirectory, useDownloadDirectory } from '../../hooks/useDownloadDirectory';
 import { describeIpcFailure } from './ipcErrorFeedback';
 
 const itemsPerPage = 10;
+const emptyDownloads: OfflineDownloadMeta[] = [];
 
 const losslessQualities = new Set(['flac', 'flac24bit']);
 const isLosslessQuality = (quality: string) => losslessQualities.has(quality);
@@ -29,9 +30,10 @@ export default function DownloadsView() {
   const { playSong } = usePlayerActions();
   const { confirmDialog } = useDesktopDialog();
   const { showToast } = useToast();
-  const [offlineDownloads, setOfflineDownloads] = useState<OfflineDownloadMeta[]>([]);
-  const [downloadPath, setDownloadPath] = useState(() => isTauri() ? readCachedDownloadDir() : '');
-  const [downloadsPage, setDownloadsPage] = useState(1);
+  const { downloadPath, snapshot, error: scanError, revision } = useDownloadDirectory(listOfflineDownloads);
+  const offlineDownloads = snapshot ?? emptyDownloads;
+  const [page, setDownloadsPage] = useState(1);
+  const downloadsPage = Math.min(page, Math.max(1, Math.ceil(offlineDownloads.length / itemsPerPage)));
 
   const paginatedDownloads = useMemo(() => {
     const start = (downloadsPage - 1) * itemsPerPage;
@@ -44,42 +46,15 @@ export default function DownloadsView() {
   );
 
   useEffect(() => {
-    let cancelled = false;
-    const refresh = () => {
-      void listOfflineDownloads().then((items) => {
-        if (cancelled) return;
-        setOfflineDownloads(items);
-        setDownloadsPage((page) => Math.min(page, Math.max(1, Math.ceil(items.length / itemsPerPage))));
-      }).catch((error: unknown) => {
-        const { message } = describeIpcFailure(error, '读取下载记录失败');
-        if (!cancelled && message) showToast(message, 'error');
-      });
-    };
-    refresh();
-
-    if (isTauri()) {
-      // localStorage 仅作展示缓存，避免首帧闪烁；生效目录以后端为准。
-      void invokeCommand('get_download_dir')
-        .then((path) => {
-          if (!cancelled) setDownloadPath(path);
-        })
-        .catch(() => {});
-    }
-
-    const unsubscribe = subscribeOfflineDownloads(refresh);
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [showToast]);
+    if (!scanError) return;
+    const { message, tone } = describeIpcFailure(scanError, '读取下载记录失败');
+    if (message) showToast(message, tone);
+  }, [scanError, showToast]);
 
   // 目录重选自身失败时不再挂「重新选择」动作，避免用户被弹窗循环困住。
   const reselectDownloadDir = async () => {
     try {
-      const path = await invokeCommand('select_download_dir');
-      if (!path) return;
-      setDownloadPath(path);
-      writeCachedDownloadDir(path);
+      await changeDownloadDirectory('select');
     } catch (error) {
       const { message, tone } = describeIpcFailure(error, '选择下载目录失败');
       if (message) showToast(message, tone);
@@ -106,17 +81,23 @@ export default function DownloadsView() {
   };
 
   const handleDeleteOfflineDownload = async (item: OfflineDownloadMeta) => {
+    const confirmedRevision = revision.current;
     const confirmed = await confirmDialog({
       title: '删除本地文件',
-      message: `确定从磁盘删除《${item.song.name}》？此操作不可撤销。`,
+      message: `确定从磁盘删除《${item.song.name}》的文件 ${item.filename}？此操作不可撤销。`,
       confirmLabel: '删除',
       tone: 'danger',
     });
     if (!confirmed) return;
+    if (confirmedRevision !== revision.current) {
+      showToast('下载列表已更新，请重新确认', 'warning');
+      return;
+    }
     try {
-      await deleteOfflineDownload(item.filename);
+      await deleteOfflineDownload(item);
       showToast('已删除本地文件', 'success');
     } catch (error) {
+      notifyOfflineChanged();
       reportFailure(error, '删除失败，请稍后再试');
     }
   };
@@ -151,7 +132,7 @@ export default function DownloadsView() {
       </div>
       {offlineDownloads.length === 0 ? (
         <div className="empty-state">
-          <p>暂无离线条目</p>
+          <p>{snapshot || scanError ? '暂无离线条目' : '正在读取下载记录…'}</p>
         </div>
       ) : (
         <>
@@ -170,7 +151,7 @@ export default function DownloadsView() {
                 </thead>
                 <tbody>
                   {paginatedDownloads.map((item) => (
-                    <tr key={item.filename} className="offline-download-row">
+                    <tr key={item.entryId} className="offline-download-row">
                       <td>
                         <div className="offline-download-title">
                           <span className="source-badge" data-source={item.song.source}>{getMusicSourceLabel(item.song.source)}</span>

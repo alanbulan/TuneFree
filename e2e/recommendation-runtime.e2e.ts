@@ -39,7 +39,14 @@ async function recommendationFixture(page: Page, theme: 'light' | 'dark') {
         if (command === 'get_local_server_info') return { port: 43210, token: 'fixture-only' };
         if (command === 'get_llm_config') return config;
         if (command === 'get_latest_recommendation_job') return job;
-        if (command === 'sync_recommendation_library') return config.localRecommendationEnabled;
+        if (command === 'sync_recommendation_library') {
+          if (config.localRecommendationEnabled && job.status === 'disabled') {
+            emit({ jobId: 'resumed', status: 'done', stage: 'local_only', detail: '本地推荐已更新',
+              cloudEnabled: config.enabled, localUpdatedAt: timestamp, resultUpdatedAt: timestamp });
+          }
+          return config.localRecommendationEnabled;
+        }
+        if (command === 'get_download_summary') return { count: 0, size: 0, indexSize: 2 };
         if (command === 'scan_download_dir' || command === 'list_platform_accounts' || command === 'list_llm_models') return [];
         if (command === 'get_download_dir') return '';
         if (command === 'save_llm_config') {
@@ -66,6 +73,80 @@ async function recommendationFixture(page: Page, theme: 'light' | 'dark') {
   }, { theme });
   await page.route('http://127.0.0.1:43210/**', (route) => route.fulfill({ json: { hosts: [], playlists: [], songs: [] } }));
 }
+
+test('推荐设置仅在清空或重新启用时同步，清空保留未保存的草稿', async ({ page }) => {
+  await recommendationFixture(page, 'light');
+  await page.goto('/');
+  const calls = () => page.evaluate(() => {
+    const { commands } = (window as unknown as { __recommendationFixture: { commands: { command: string }[] } }).__recommendationFixture;
+    return {
+      reads: commands.filter(({ command }) => command === 'get_llm_config').length,
+      syncs: commands.filter(({ command }) => command === 'sync_recommendation_library').length,
+    };
+  });
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('tab', { name: '推荐与 AI', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: '使用已配置的模型发现和精选音乐' })).toBeChecked();
+  const base = await calls();
+  expect(base.syncs).toBe(1);
+  const save = page.locator('.settings-core-card').filter({ has: page.getByRole('heading', { name: '音乐推荐', exact: true }) })
+    .getByRole('button', { name: '保存配置', exact: true });
+  const endpoint = page.getByLabel('API 根地址');
+  await endpoint.fill('https://example.invalid/saved');
+  await save.click();
+  await expect.poll(calls).toEqual({ reads: base.reads + 1, syncs: 1 });
+  await endpoint.fill('https://example.invalid/draft');
+  await page.getByRole('button', { name: '推荐数据管理' }).click();
+  await page.getByRole('button', { name: '清空推荐数据', exact: true }).click();
+  await page.getByRole('dialog', { name: '清空推荐数据' }).getByRole('button', { name: '清空', exact: true }).click();
+  await expect.poll(calls).toEqual({ reads: base.reads + 1, syncs: 2 });
+  await expect(endpoint).toHaveValue('https://example.invalid/draft');
+  const local = page.getByRole('checkbox', { name: '根据播放与收藏发现好音乐' });
+  await local.uncheck();
+  await save.click();
+  await expect.poll(calls).toEqual({ reads: base.reads + 2, syncs: 2 });
+  const disabled = page.locator('.task-progress-row.disabled');
+  await expect(disabled).toHaveCount(2);
+  await local.check();
+  await save.click();
+  await expect.poll(calls).toEqual({ reads: base.reads + 3, syncs: 3 });
+  await expect(disabled).toHaveCount(0);
+  await expect(page.locator('.task-progress-row').first().getByText('已完成', { exact: true })).toBeVisible();
+  expect(await page.pageErrors()).toEqual([]);
+});
+
+test('五千首曲库收藏与撤销各发一次增量，不重传旧歌单', async ({ page }) => {
+  await recommendationFixture(page, 'light');
+  await page.addInitScript(() => {
+    const songs = Array.from({ length: 5000 }, (_, index) => ({ id: String(index), source: 'qq', name: `歌曲 ${index}`, artist: '测试', album: '' }));
+    localStorage.setItem('tunefree_library', JSON.stringify({ version: 1, favorites: [], playlists: [{ id: 'all', name: '大歌单', createTime: 1, songs }] }));
+  });
+  await page.goto('/');
+  const requests = () => page.evaluate(() => {
+    type Sync = { session: string; version: number; baseVersion?: number; snapshot: {
+      favorites: unknown[]; playlists: { songs: unknown[] }[];
+      delta?: { upsertSongs: { id: string }[]; addedMemberships: { trackKey: string }[]; removedMemberships: { trackKey: string }[] };
+    } };
+    const { commands } = (window as unknown as { __recommendationFixture: { commands: { command: string; args: Sync }[] } }).__recommendationFixture;
+    return commands.filter(({ command }) => command === 'sync_recommendation_library').map(({ args }) => ({
+      session: args.session, version: args.version, base: args.baseVersion,
+      fullSongs: args.snapshot.favorites.length + args.snapshot.playlists.reduce((count, playlist) => count + playlist.songs.length, 0),
+      ids: args.snapshot.delta?.upsertSongs.map(({ id }) => id),
+      added: args.snapshot.delta?.addedMemberships.map(({ trackKey }) => trackKey),
+      removed: args.snapshot.delta?.removedMemberships.map(({ trackKey }) => trackKey),
+    }));
+  });
+  await page.getByRole('button', { name: '为你推荐', exact: true }).click();
+  await page.getByRole('button', { name: '收藏歌曲 原推荐歌曲', exact: true }).click();
+  await expect.poll(requests).toHaveLength(2);
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect.poll(requests).toHaveLength(3);
+  const [initial, added, removed] = await requests();
+  expect(initial).toMatchObject({ version: 0, fullSongs: 5000 });
+  expect(added).toEqual({ session: initial!.session, version: 1, base: 0, fullSongs: 0, ids: ['old'], added: ['qq:old'], removed: [] });
+  expect(removed).toEqual({ session: initial!.session, version: 2, base: 1, fullSongs: 0, ids: [], added: [], removed: ['qq:old'] });
+  expect(await page.pageErrors()).toEqual([]);
+});
 
 for (const theme of ['light', 'dark'] as const) {
   test(`recommendation keeps live status across views and distinguishes terminal states (${theme})`, async ({ page }, testInfo) => {

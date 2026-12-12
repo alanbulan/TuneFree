@@ -1,4 +1,4 @@
-import { parseLyricDocument } from './documentParser';
+import { parseLyricDocument, unwrapLyricTrack } from './documentParser';
 import { buildPlainRows, buildRowsFromPrimaryAndTracks, inferLegacyAutoTrackType } from './trackMatcher';
 import {
   DEFAULT_LYRIC_OFFSET_SECONDS, EXTENDED_TRACK_MATCH_TOLERANCE_SECONDS,
@@ -16,7 +16,7 @@ export const mergeLyricTracks = (bundle: LyricTrackBundle): string => {
     ['romanization', bundle.romanization], ['pronunciation', bundle.pronunciation],
     ['karaoke', bundle.karaoke],
   ];
-  const nonEmpty = entries.map(([type, value]) => [type, value?.trim() || ''] as const)
+  const nonEmpty = entries.map(([type, value]) => [type, unwrapLyricTrack(value)] as const)
     .filter(([, value]) => value.length > 0);
   const firstEntry = nonEmpty[0];
   if (!firstEntry) return '';

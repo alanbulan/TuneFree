@@ -27,29 +27,47 @@ describe('版本更新生命周期', () => {
     const { result } = renderHook(useUpdateChecker); await ready(); expect(result.current.appVersion).toBe('1.2.3');
     const check = deferred<null>(); mocks.invoke.mockReturnValueOnce(check.promise);
     let done!: Promise<void>;
-    act(() => { done = result.current.handleCheckUpdate(); }); expect(result.current.checkingUpdate).toBe(true);
-    await act(() => result.current.handleCheckUpdate()); expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    act(() => { done = result.current.handleCheckUpdate(); }); expect(result.current.stage).toBe('checking');
+    act(() => { void result.current.handleCheckUpdate(); }); expect(mocks.invoke).toHaveBeenCalledTimes(1);
     await act(async () => { check.resolve(null); await done; });
-    expect(mocks.toast).toHaveBeenCalledWith('当前已是最新版本 (v1.2.3)', 'info'); expect(result.current.checkingUpdate).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    expect(mocks.toast).toHaveBeenCalledWith('当前已是最新版本 (v1.2.3)', 'info'); expect(result.current.stage).toBe('idle');
   });
 
-  it('发现更新后使用签名安装命令并消费进度，成功事件清理下载状态', async () => {
+  it('双击、静默计时和跨页重入共享检查和安装，只有安装命令完成才释放任务', async () => {
+    const check = deferred<{version: string}>();
     const install = deferred<void>();
-    mocks.invoke.mockImplementation((command) => command === 'check_for_update' ? Promise.resolve({ version: '2.0.0' }) : install.promise);
-    const { result } = renderHook(useUpdateChecker); await ready(); let done!: Promise<void>;
-    act(() => { done = result.current.handleCheckUpdate(); }); await ready();
-    expect(mocks.invoke).toHaveBeenCalledWith('download_and_install_update'); expect(result.current.downloadingUpdate).toBe(true);
-    act(() => mocks.progress?.({ progress: 42 })); expect(result.current.updateDownloadProgress).toBe(42);
-    await act(() => result.current.handleCheckUpdate()); expect(mocks.invoke).toHaveBeenCalledTimes(2);
-    act(() => mocks.progress?.({ progress: 100 })); expect(result.current.downloadingUpdate).toBe(false); expect(result.current.updateDownloadProgress).toBeNull();
+    mocks.invoke.mockImplementation((command) => command === 'check_for_update' ? check.promise : install.promise);
+    const first = renderHook(useUpdateChecker); await ready(); let done!: Promise<void>;
+    act(() => {
+      done = first.result.current.handleCheckUpdate();
+      void first.result.current.handleCheckUpdate();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { check.resolve({version: '2.0.0'}); });
+    expect(mocks.invoke).toHaveBeenCalledWith('download_and_install_update', { version: '2.0.0' });
+    act(() => mocks.progress?.({ progress: 42 })); expect(first.result.current.stage).toBe(42);
+    first.unmount();
+    act(() => mocks.progress?.({ progress: 65 }));
+    const { result } = renderHook(useUpdateChecker);
+    expect(result.current.stage).toBe(65);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    act(() => mocks.progress?.({ progress: 100 })); expect(result.current.stage).toBe(100);
+    act(() => { void result.current.handleCheckUpdate(); }); expect(mocks.invoke).toHaveBeenCalledTimes(2);
     await act(async () => { install.resolve(); await done; });
+    act(() => mocks.progress?.({ progress: 70 }));
+    expect(result.current.stage).toBe('idle');
+    expect(mocks.unlisten).toHaveBeenCalledOnce();
+    expect(mocks.toast).toHaveBeenCalledOnce();
   });
 
   it('安装失败清理状态并打开官方页面，用户取消静默，原生打开失败走浏览器', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     mocks.invoke.mockImplementation((command) => command === 'check_for_update' ? Promise.resolve({ version: '2' }) : Promise.reject(new IpcError('UPDATE_FAILED', '签名不匹配')));
     const { result } = renderHook(useUpdateChecker); await ready(); await act(() => result.current.handleCheckUpdate());
-    expect(result.current.downloadingUpdate).toBe(false); expect(result.current.updateDownloadProgress).toBeNull();
+    expect(result.current.stage).toBe('idle');
     expect(mocks.toast).toHaveBeenLastCalledWith('签名不匹配，已为您打开官方发布页', 'error');
     expect(open).toHaveBeenCalledWith('https://github.com/alanbulan/TuneFree/releases', '_blank', 'noopener,noreferrer');
     mocks.invoke.mockClear(); mocks.toast.mockClear(); open.mockClear();
@@ -61,25 +79,34 @@ describe('版本更新生命周期', () => {
   it('检查失败按错误码报告，版本读取失败仍能检查，订阅失败不产生未处理拒绝', async () => {
     mocks.version.mockRejectedValueOnce(new Error('version')); mocks.listen.mockRejectedValueOnce(new Error('events'));
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { result } = renderHook(useUpdateChecker); await ready(); expect(warning).toHaveBeenCalled();
+    const { result } = renderHook(useUpdateChecker); await ready();
     await act(() => result.current.handleCheckUpdate()); expect(mocks.toast).toHaveBeenLastCalledWith('当前已是最新版本', 'info');
     mocks.invoke.mockRejectedValueOnce(new IpcError('NETWORK', '断网')); await act(() => result.current.handleCheckUpdate());
     expect(mocks.toast).toHaveBeenLastCalledWith('断网，请检查网络后重试', 'warning');
     mocks.toast.mockClear(); mocks.invoke.mockRejectedValueOnce(new IpcError('CANCELLED', '取消'));
     await act(() => result.current.handleCheckUpdate()); expect(mocks.toast).not.toHaveBeenCalled();
+    mocks.invoke.mockResolvedValueOnce({ version: '3' });
+    await act(() => result.current.handleCheckUpdate());
+    expect(warning).toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenLastCalledWith('download_and_install_update', { version: '3' });
   });
 
-  it('延迟的静默检查可发现更新，失败不打扰用户，卸载后释放迟到订阅', async () => {
+  it('延迟的静默检查可发现更新，失败不打扰用户，手动加入后报告结果', async () => {
     mocks.invoke.mockResolvedValueOnce({ version: '2.0' }).mockResolvedValue(undefined);
     const view = renderHook(useUpdateChecker); await ready(); await act(() => vi.advanceTimersByTimeAsync(2000));
-    expect(mocks.invoke).toHaveBeenCalledWith('download_and_install_update'); view.unmount(); expect(mocks.unlisten).toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledWith('download_and_install_update', { version: '2.0' }); view.unmount(); expect(mocks.unlisten).toHaveBeenCalled();
     mocks.invoke.mockRejectedValue(new Error('offline')); mocks.toast.mockClear();
     const failed = renderHook(useUpdateChecker); await ready(); await act(() => vi.advanceTimersByTimeAsync(2000));
     expect(mocks.toast).not.toHaveBeenCalled(); failed.unmount();
-    const listener = deferred<() => void>(); mocks.listen.mockReturnValueOnce(listener.promise);
-    const late = renderHook(useUpdateChecker); late.unmount();
-    const dispose = vi.fn(); await act(async () => listener.resolve(dispose)); expect(dispose).toHaveBeenCalledOnce();
-    act(() => mocks.progress?.({ progress: 50 }));
+    const check = deferred<null>(); mocks.invoke.mockReturnValueOnce(check.promise);
+    const late = renderHook(useUpdateChecker); await ready(); await act(() => vi.advanceTimersByTimeAsync(2000));
+    act(() => { void late.result.current.handleCheckUpdate(); });
+    await act(async () => check.resolve(null));
+    expect(mocks.toast).toHaveBeenCalledWith('当前已是最新版本 (v1.2.3)', 'info');
+    mocks.toast.mockClear(); mocks.invoke.mockResolvedValueOnce(null);
+    late.unmount();
+    renderHook(useUpdateChecker); await ready(); await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(mocks.toast).not.toHaveBeenCalled();
   });
 
   it('浏览器环境只打开发布页，不调用签名安装', async () => {
@@ -112,7 +139,9 @@ describe('关于页', () => {
     const view = render(<AboutView />); await ready(); fireEvent.click(screen.getByRole('button', { name: '检查更新' })); await ready();
     expect(screen.getByRole('button', { name: '正在下载 0%' })).toBeTruthy();
     act(() => mocks.progress?.({ progress: 60 })); expect(screen.getByRole('button', { name: '正在下载 60%' })).toBeTruthy();
-    await act(async () => { mocks.progress?.({ progress: 100 }); install.resolve(); }); view.unmount();
+    act(() => mocks.progress?.({ progress: 100 }));
+    expect(screen.getByRole('button', { name: '正在安装…' }).hasAttribute('disabled')).toBe(true);
+    await act(async () => { install.resolve(); }); view.unmount();
     mocks.tauri = false; render(<AboutView />); expect(screen.getByText(`v${__TUNEFREE_BUILD_INFO__.appVersion}`)).toBeTruthy();
     const open = vi.spyOn(window, 'open').mockReturnValue(null); fireEvent.click(screen.getByRole('link', { name: /Vite/ }));
     expect(open).toHaveBeenCalledWith('https://vite.dev/', '_blank', 'noopener,noreferrer');

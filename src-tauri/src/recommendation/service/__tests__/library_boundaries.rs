@@ -15,16 +15,6 @@ fn song(id: &str) -> RecSong {
     .unwrap()
 }
 
-fn empty_snapshot() -> LibrarySnapshot {
-    LibrarySnapshot {
-        favorites: vec![],
-        playlists: vec![],
-        queue: vec![],
-        current_song: None,
-        delta: None,
-    }
-}
-
 fn track_count(conn: &Connection) -> i64 {
     conn.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
         .unwrap()
@@ -53,7 +43,7 @@ fn invalid_delta_memberships_are_rejected_before_mutating_the_library() {
                 },
                 removed_memberships: if is_removal { vec![member] } else { vec![] },
             };
-            let error = apply_library_delta(&mut conn, &delta).unwrap_err();
+            let error = commit_library(&mut conn, &LibrarySnapshot::from(delta)).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidArgument);
             assert!(error.message.contains("成员参数无效"));
             assert_eq!(track_count(&conn), 0);
@@ -73,51 +63,71 @@ fn a_membership_cannot_reference_a_song_missing_from_both_the_database_and_delta
         }],
         removed_memberships: vec![],
     };
-    let error = apply_library_delta(&mut conn, &delta).unwrap_err();
+    let error = commit_library(&mut conn, &LibrarySnapshot::from(delta)).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidArgument);
     assert!(error.message.contains("缺少歌曲信息"));
     assert_eq!(track_count(&conn), 0);
 }
 
 #[test]
-fn rejected_queue_or_current_song_rolls_back_the_rest_of_a_library_snapshot() {
-    for current in [false, true] {
-        let mut conn = database();
-        conn.execute_batch(
-            "CREATE TRIGGER reject_song BEFORE INSERT ON tracks WHEN NEW.track_key='qq:rejected'
-             BEGIN SELECT RAISE(ABORT, 'song unavailable'); END;",
-        )
+fn repeat_additions_preserve_membership_time_and_count_the_song_once() {
+    let mut conn = database();
+    let delta = LibrarySnapshot::from(LibraryDelta {
+        upsert_songs: vec![song("same")],
+        added_memberships: vec![LibraryMembershipChange {
+            container_type: "favorite".into(),
+            container_id: "favorites".into(),
+            track_key: "qq:same".into(),
+        }],
+        ..Default::default()
+    });
+    commit_library(&mut conn, &delta).unwrap();
+    conn.execute("UPDATE library_membership SET updated_at = 42", [])
         .unwrap();
-        let snapshot = LibrarySnapshot {
-            favorites: vec![song("favorite")],
-            queue: if current {
-                vec![]
-            } else {
-                vec![song("rejected")]
-            },
-            current_song: current.then(|| song("rejected")),
-            ..empty_snapshot()
-        };
-        let error = sync_library_snapshot(&mut conn, &snapshot).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Database);
-        assert!(error.message.contains(if current {
-            "同步当前歌曲失败"
-        } else {
-            "同步播放队列失败"
-        }));
-        assert!(
-            !error.message.contains("song unavailable"),
-            "底层 SQLite 触发器错误文案不得暴露到用户消息: {}",
-            error.message
-        );
-        assert_eq!(track_count(&conn), 0);
-        assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM library_membership", [], |row| row
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-    }
+    commit_library(&mut conn, &delta).unwrap();
+    let result: (i64, f64) = conn.query_row(
+        "SELECT updated_at, (SELECT value FROM library_profile WHERE key = 'artist:歌手') FROM library_membership",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(result, (42, 1.5));
+}
+
+#[test]
+fn a_rejected_profile_rolls_back_all_tracks_and_memberships() {
+    let mut conn = database();
+    conn.execute_batch(
+        "CREATE TRIGGER reject_profile BEFORE INSERT ON library_profile
+         BEGIN SELECT RAISE(ABORT, 'profile unavailable'); END;",
+    )
+    .unwrap();
+    let snapshot = LibrarySnapshot {
+        favorites: vec![song("favorite")],
+        ..Default::default()
+    };
+    let error = commit_library(&mut conn, &snapshot).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Database);
+    assert!(!error.message.contains("profile unavailable"));
+    assert_eq!(track_count(&conn), 0);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM library_membership", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn a_legacy_queue_cannot_reintroduce_listening_history_on_full_sync() {
+    let mut conn = database();
+    let snapshot = serde_json::from_value(json!({
+        "favorites": [song("favorite")], "playlists": [],
+        "queue": [song("queued")], "currentSong": song("current")
+    }))
+    .unwrap();
+    assert_eq!(commit_library(&mut conn, &snapshot).unwrap(), Some(true));
+    assert_eq!(track_count(&conn), 1);
+    assert!(catalog::get_track(&conn, "qq:favorite").unwrap().is_some());
 }
 
 #[test]
@@ -129,7 +139,10 @@ fn old_unrecognized_memberships_do_not_contribute_preference_weight() {
         [],
     )
     .unwrap();
-    assert!(sync_library_snapshot(&mut conn, &empty_snapshot()).unwrap());
+    assert_eq!(
+        commit_library(&mut conn, &LibrarySnapshot::default()).unwrap(),
+        Some(true)
+    );
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM library_profile", [], |row| row
             .get::<_, i64>(0))
@@ -166,7 +179,6 @@ fn wal_concurrent_read_then_write_fails_with_deferred_and_passes_with_immediate(
         );
     }
 
-    // 2) 使用 IMMEDIATE 事务的 sync_library_snapshot 会尊重 busy_timeout 等待另一连接提交后成功。
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let writer_thread = std::thread::spawn(move || {
         let tx = conn_two
@@ -181,9 +193,12 @@ fn wal_concurrent_read_then_write_fails_with_deferred_and_passes_with_immediate(
     locked_rx.recv().unwrap();
     let snapshot = LibrarySnapshot {
         favorites: vec![song("from-immediate-sync")],
-        ..empty_snapshot()
+        ..Default::default()
     };
-    assert!(sync_library_snapshot(&mut conn_one, &snapshot).unwrap());
+    assert_eq!(
+        commit_library(&mut conn_one, &snapshot).unwrap(),
+        Some(true)
+    );
     writer_thread.join().unwrap();
 
     assert!(catalog::get_track(&conn_one, "qq:concurrent-writer")

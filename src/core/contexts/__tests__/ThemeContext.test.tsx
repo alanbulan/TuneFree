@@ -96,6 +96,7 @@ describe('ThemeContext 主题下发', () => {
     mount(); await act(async () => {});
     expect(error).toHaveBeenCalledWith('Tauri window management failed:', expect.any(Error));
     expect(error).toHaveBeenCalledWith('Tauri lyric lock management failed:', expect.any(Error));
+    expect(api?.showDesktopLyric).toBe(false);
     act(() => { api?.setShowDesktopLyric(true); api?.setLockDesktopLyric(true); });
     await act(async () => {});
     expect(ipc.invokeCommand).toHaveBeenCalledWith('show_desktop_lyric_window', { lock: true });
@@ -134,6 +135,58 @@ describe('ThemeContext 主题下发', () => {
     expect(api?.showDesktopLyric).toBe(true);
     expect(api?.desktopLyricError).toBe('');
     expect(localStorage.getItem(THEME_STORAGE_KEYS.showDesktopLyric)).toBe('true');
+  });
+
+  it('隐藏尚未确认或被拒绝时，保留窗口状态和存储，重试成功才关闭', async () => {
+    ipc.native = true;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    localStorage.setItem(THEME_STORAGE_KEYS.showDesktopLyric, 'true');
+    mount(); await act(async () => {});
+    const hide = deferred<void>();
+    ipc.invokeCommand.mockReturnValueOnce(hide.promise);
+    act(() => api?.setShowDesktopLyric(false));
+    await act(async () => {});
+    expect(api?.showDesktopLyric).toBe(true);
+    expect(localStorage.getItem(THEME_STORAGE_KEYS.showDesktopLyric)).toBe('true');
+    await act(async () => hide.reject(new Error('窗口仍然可见')));
+    expect(api?.showDesktopLyric).toBe(true);
+    expect(api?.desktopLyricError).toBe('桌面歌词未能关闭：窗口仍然可见');
+    expect(ipc.invokeCommand).toHaveBeenLastCalledWith('hide_desktop_lyric_window');
+    act(() => api?.setShowDesktopLyric(false));
+    await act(async () => {});
+    expect(api?.showDesktopLyric).toBe(false);
+    expect(api?.desktopLyricError).toBe('');
+    expect(localStorage.getItem(THEME_STORAGE_KEYS.showDesktopLyric)).toBe('false');
+  });
+
+  it('关闭途中重开，迟到的隐藏失败不回写错误或触发额外命令', async () => {
+    ipc.native = true;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    localStorage.setItem(THEME_STORAGE_KEYS.showDesktopLyric, 'true');
+    mount(); await act(async () => {});
+    const hide = deferred<void>();
+    ipc.invokeCommand.mockClear().mockReturnValueOnce(hide.promise);
+    act(() => api?.setShowDesktopLyric(false));
+    await act(async () => {});
+    act(() => api?.setShowDesktopLyric(true));
+    await act(async () => hide.reject(new Error('过期命令')));
+    expect(api?.showDesktopLyric).toBe(true);
+    expect(api?.desktopLyricError).toBe('');
+    expect(ipc.invokeCommand.mock.calls).toEqual([
+      ['hide_desktop_lyric_window'], ['show_desktop_lyric_window', { lock: false }],
+    ]);
+  });
+
+  it('偏好写入失败不推翻原生窗口确认的结果', async () => {
+    ipc.native = true;
+    mount(); await act(async () => {});
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('localStorage', { setItem: () => { throw new Error('quota'); } });
+    act(() => api?.setShowDesktopLyric(true));
+    await act(async () => {});
+    expect(api?.showDesktopLyric).toBe(true);
+    expect(api?.desktopLyricError).toBe('');
+    expect(warning).toHaveBeenCalledWith('保存桌面歌词开关失败:', expect.any(Error));
   });
 
   it('system 模式下 OS 主题切换会实时改写 CSS 变量并写入首帧快照', () => {

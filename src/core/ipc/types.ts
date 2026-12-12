@@ -23,11 +23,6 @@ export interface RuntimeInfo {
   arch: string;
 }
 
-/** Response shape of `GET /api/allowed-hosts` on the local server. */
-export interface AllowedHostsResponse {
-  hosts: string[];
-}
-
 // ==============================
 // 下载
 // ==============================
@@ -44,13 +39,19 @@ export interface DownloadedFileResult {
   filename: string;
 }
 
-/** Mirror of `DownloadMetaEntry` (downloads/commands.rs, camelCase serialized). */
 export interface OfflineDownloadMeta {
+  entryId: string;
   filename: string;
   song: Song;
   quality: string;
   createTime: number;
   size: number;
+}
+
+export interface DownloadSummary {
+  count: number;
+  size: number;
+  indexSize: number;
 }
 
 /** Mirror of `ResolvedPlayback` (downloads/commands.rs). */
@@ -92,9 +93,7 @@ export interface PlayerControlPayload {
   value?: unknown;
 }
 
-/** 歌曲变更时发送一次（含完整歌词文本），event `lyric-song`。 */
 export interface LyricSongPayload {
-  /** getSongKey 生成的歌曲身份，接收端据此判重并丢弃过期 tick。 */
   trackKey: string;
   id: string | number;
   title: string;
@@ -215,8 +214,6 @@ export interface LibraryDelta {
 export interface LibrarySnapshot {
   favorites: Song[];
   playlists: PlaylistSnapshot[];
-  queue: Song[];
-  currentSong?: Song | null;
   delta?: LibraryDelta;
 }
 
@@ -365,6 +362,7 @@ export interface PlatformPlaylistSong {
   pic: string | null;
   lyricId: string | null;
   strMediaMid: string | null;
+  durationSeconds?: number | null;
 }
 
 export interface PlatformPlaylistImport {

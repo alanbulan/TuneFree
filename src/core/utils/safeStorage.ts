@@ -46,14 +46,16 @@ export const backupCorruptStorage = (
   key: string,
   rawValue: string,
   storage?: StorageLike,
-): void => {
+): boolean => {
   const target = getStorage(storage);
-  if (!target) return;
+  if (!target) return false;
   try {
     target.setItem(`${key}_corrupt_${Date.now()}`, rawValue);
+    if (target.getItem(key) !== rawValue) return false;
     target.removeItem(key);
+    return true;
   } catch {
-    /* ignore corrupt-backup failures */
+    return false;
   }
 };
 

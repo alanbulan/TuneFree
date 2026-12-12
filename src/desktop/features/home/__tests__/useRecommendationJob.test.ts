@@ -6,12 +6,12 @@ import { getLatestRecommendationJob, refreshRecommendations } from '../../../../
 import { startRecommendationRuntime } from '../../../../core/services/recommendationRuntime';
 import { useRecommendationJob } from '../useRecommendationJob';
 
-const mocks = vi.hoisted(() => ({ listen: vi.fn(), toast: vi.fn(), dismiss: vi.fn(),
+const mocks = vi.hoisted(() => ({ listen: vi.fn(), toast: vi.fn(), feedback: vi.fn(),
   handlers: new Map<string, () => void>() }));
 vi.mock('../../../../core/ipc', async (original) => ({ ...await original<typeof import('../../../../core/ipc')>(),
   isTauri: () => true, listenEvent: mocks.listen }));
 vi.mock('../../../../core/services/recommendation', async (original) => ({ ...await original<typeof import('../../../../core/services/recommendation')>(),
-  getLatestRecommendationJob: vi.fn(), refreshRecommendations: vi.fn(), dismissRecommendation: mocks.dismiss }));
+  getLatestRecommendationJob: vi.fn(), refreshRecommendations: vi.fn(), saveRecommendationFeedback: mocks.feedback }));
 const ready = async () => { await act(async () => {}); };
 let stop: () => void;
 beforeEach(async () => {
@@ -56,7 +56,7 @@ describe('推荐页共享任务快照', () => {
     const { result } = renderHook(() => useRecommendationJob(true, mocks.toast));
     act(() => result.current.removeSong(song));
     await load(job()); act(() => result.current.removeSong(song));
-    expect(result.current.songs).toEqual([]); expect(mocks.dismiss).not.toHaveBeenCalled();
+    expect(result.current.songs).toEqual([]); expect(mocks.feedback).not.toHaveBeenCalled();
   });
 
   it('主动刷新复用请求，完成后重读；失败显示操作错误', async () => {

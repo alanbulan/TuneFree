@@ -13,13 +13,14 @@ vi.mock('../qq', () => ({
 vi.mock('../kuwo', () => ({
   searchKuwo: vi.fn(),
   fetchKuwoLyrics: vi.fn(),
-  batchFetchKuwoCovers: vi.fn(),
 }));
 vi.mock('../gdStudioExtras', () => ({
   resolveAutosource: vi.fn(),
 }));
 
-import { fetchFallbackLyrics, fetchNativeUrl, getSongUrl, parseSongFull, getLyrics } from '../resolver';
+import { getSongPlaybackUrl, parseSongFull, getLyrics } from '../resolver';
+import { fetchNativeUrl } from '../sources/nativeUrl';
+import { fetchNativeLyrics } from '../sources/nativeLyrics';
 import { fetchNeteaseLyrics, searchNetease } from '../netease';
 import { searchQQ, fetchQQLyrics } from '../qq';
 import { searchKuwo, fetchKuwoLyrics } from '../kuwo';
@@ -28,14 +29,9 @@ import { BUILTIN_PROVIDERS } from '../sources/builtin';
 import { registerBuiltinProviders, setCustomProviders } from '../sources/registry';
 import type { MusicProvider } from '../sources/types';
 
-/**
- * GD 音乐台已改写成内置脚本：单元测试用「GD 替身」provider 顶替它的位置，
- * 断言的是解析编排（优先级与专属平台整曲解析），而不是脚本实现本身。
- */
 const gdSpies = {
   getUrl: vi.fn(),
   getLyrics: vi.fn(),
-  resolveFull: vi.fn(),
   search: vi.fn(),
 };
 const gdLikeProvider: MusicProvider = {
@@ -49,7 +45,6 @@ const gdLikeProvider: MusicProvider = {
   fallback: true,
   getUrl: (request) => gdSpies.getUrl(request),
   getLyrics: (request) => gdSpies.getLyrics(request),
-  resolveFull: (request) => gdSpies.resolveFull(request),
   search: (keyword, platform, page, limit, signal) => gdSpies.search(keyword, platform, page, limit, signal),
 };
 
@@ -72,8 +67,8 @@ describe('Embeat playback resolution', () => {
       pic: '', picId: '', urlId: '', lyricId: '',
     };
 
-    await expect(getSongUrl('embeat-1', 'embeat', 'flac', songMeta))
-      .resolves.toBe('https://example.com/embeat.flac');
+    await expect(getSongPlaybackUrl('embeat-1', 'embeat', 'flac', songMeta))
+      .resolves.toEqual({ url: 'https://example.com/embeat.flac', quality: 'flac' });
     await expect(parseSongFull('embeat-1', 'embeat', 'flac24bit', songMeta))
       .resolves.toEqual({
         url: 'https://example.com/embeat.flac',
@@ -117,7 +112,6 @@ describe('音源分流与失败回退', () => {
     setCustomProviders([]);
     gdSpies.getUrl.mockResolvedValue(null);
     gdSpies.getLyrics.mockResolvedValue('');
-    gdSpies.resolveFull.mockResolvedValue(null);
     gdSpies.search.mockResolvedValue([]);
     vi.mocked(searchNetease).mockResolvedValue([]); vi.mocked(searchQQ).mockResolvedValue([]); vi.mocked(searchKuwo).mockResolvedValue([]);
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('{}', { status: 404 })));
@@ -125,32 +119,34 @@ describe('音源分流与失败回退', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
   const meta = { name: '歌曲', artist: '歌手', album: '', pic: '' };
   it('原生歌词与 GD 专属歌词按来源解析，成功结果优先', async () => {
-    vi.mocked(fetchQQLyrics).mockResolvedValueOnce('QQ歌词'); expect(await fetchFallbackLyrics('qq-branch', 'qq')).toBe('QQ歌词');
-    vi.mocked(fetchKuwoLyrics).mockResolvedValueOnce('酷我歌词'); expect(await fetchFallbackLyrics('kuwo-branch', 'kuwo')).toBe('酷我歌词');
+    vi.mocked(fetchQQLyrics).mockResolvedValueOnce('QQ歌词'); expect(await fetchNativeLyrics('qq-branch', 'qq')).toBe('QQ歌词');
+    vi.mocked(fetchKuwoLyrics).mockResolvedValueOnce('酷我歌词'); expect(await fetchNativeLyrics('kuwo-branch', 'kuwo')).toBe('酷我歌词');
     gdSpies.getLyrics.mockResolvedValueOnce('GD歌词'); expect(await getLyrics('joox-branch', 'joox')).toBe('GD歌词');
     gdSpies.getLyrics.mockResolvedValueOnce('通用歌词'); expect(await getLyrics('generic', 'bilibili')).toBe('通用歌词');
     // 单一链路只尝试一次：GD 返回空即视为没有歌词（旧实现会重复请求一次）
     gdSpies.getLyrics.mockResolvedValueOnce(''); expect(await getLyrics('fallback', 'bilibili')).toBe('');
-    expect(await fetchFallbackLyrics('unknown', 'unknown')).toBe('');
+    expect(await fetchNativeLyrics('unknown', 'unknown')).toBe('');
   });
   it('GD 地址可直接使用，专属源不访问无关原生接口，无地址但有歌词保留元数据', async () => {
-    gdSpies.getUrl.mockResolvedValueOnce('https://audio.test/gd.mp3'); expect(await getSongUrl('gd', 'qq')).toBe('https://audio.test/gd.mp3');
-    gdSpies.getUrl.mockResolvedValueOnce(null); expect(await getSongUrl('empty', 'joox')).toBeNull();
-    gdSpies.resolveFull.mockResolvedValueOnce({ url: 'https://audio.test/j.mp3', lrc: '歌词', pic: '', resolvedSource: 'joox', resolvedId: 'j' });
-    expect(await parseSongFull('j', 'joox')).toMatchObject({ resolvedSource: 'joox', resolvedId: 'j', url: 'https://audio.test/j.mp3' });
-    gdSpies.resolveFull.mockResolvedValueOnce(null); expect(await parseSongFull('empty', 'joox')).toBeNull();
+    gdSpies.getUrl.mockResolvedValueOnce('https://audio.test/gd.mp3');
+    expect(await getSongPlaybackUrl('gd', 'qq')).toEqual({ url: 'https://audio.test/gd.mp3', quality: '320k' });
+    gdSpies.getUrl.mockResolvedValueOnce(null); expect(await getSongPlaybackUrl('empty', 'joox')).toBeNull();
+    gdSpies.getUrl.mockResolvedValueOnce('https://audio.test/j.mp3');
+    gdSpies.getLyrics.mockResolvedValueOnce('歌词');
+    expect(await parseSongFull('j', 'joox')).toMatchObject({ resolvedSource: 'joox', resolvedId: 'j', url: 'https://audio.test/j.mp3', lrc: '歌词' });
+    expect(await parseSongFull('empty', 'joox')).toBeNull();
     vi.mocked(fetchQQLyrics).mockResolvedValueOnce('仅歌词'); expect(await parseSongFull('metadata', 'qq')).toMatchObject({ url: null, lrc: '仅歌词' });
   });
   it('autosource 失败尝试候选，无法匹配返回空，主动取消保留原始原因', async () => {
     vi.mocked(resolveAutosource).mockRejectedValue(new Error('autosource failed'));
     vi.mocked(searchNetease).mockRejectedValueOnce(new Error('search failed'));
-    expect(await getSongUrl('ai', 'embeat', '320k', meta)).toBeNull(); expect(console.warn).toHaveBeenCalled();
+    expect(await getSongPlaybackUrl('ai', 'embeat', '320k', meta)).toBeNull(); expect(console.warn).toHaveBeenCalled();
     expect(await parseSongFull('ai', 'embeat', '320k', meta)).toBeNull();
     vi.mocked(searchNetease).mockResolvedValueOnce([{ id: 'matched', source: 'netease', ...meta }]);
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"url":"https://audio.test/matched.mp3"}')));
     expect(await parseSongFull('ai', 'embeat', '320k', meta)).toMatchObject({ resolvedId: 'matched' });
     const controller = new AbortController(); controller.abort(new Error('取消请求'));
-    await expect(getSongUrl('ai', 'embeat', '320k', meta, { signal: controller.signal })).rejects.toThrow('取消请求');
+    await expect(getSongPlaybackUrl('ai', 'embeat', '320k', meta, { signal: controller.signal })).rejects.toThrow('取消请求');
     await expect(parseSongFull('ai', 'embeat', '320k', meta, { signal: controller.signal })).rejects.toThrow('取消请求');
   });
 });
@@ -243,7 +239,7 @@ describe('fetchNativeUrl', () => {
   });
 });
 
-describe('fetchFallbackLyrics', () => {
+describe('fetchNativeLyrics', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -253,8 +249,8 @@ describe('fetchFallbackLyrics', () => {
       .mockResolvedValueOnce('')
       .mockResolvedValueOnce('[00:01.00]retry succeeded');
 
-    await expect(fetchFallbackLyrics('empty-retry', 'netease')).resolves.toBe('');
-    await expect(fetchFallbackLyrics('empty-retry', 'netease')).resolves.toBe(
+    await expect(fetchNativeLyrics('empty-retry', 'netease')).resolves.toBe('');
+    await expect(fetchNativeLyrics('empty-retry', 'netease')).resolves.toBe(
       '[00:01.00]retry succeeded',
     );
     expect(fetchNeteaseLyrics).toHaveBeenCalledTimes(2);
@@ -263,10 +259,10 @@ describe('fetchFallbackLyrics', () => {
   it('caches a successful lyric result', async () => {
     vi.mocked(fetchNeteaseLyrics).mockResolvedValue('[00:01.00]cached');
 
-    await expect(fetchFallbackLyrics('successful-cache', 'netease')).resolves.toBe(
+    await expect(fetchNativeLyrics('successful-cache', 'netease')).resolves.toBe(
       '[00:01.00]cached',
     );
-    await expect(fetchFallbackLyrics('successful-cache', 'netease')).resolves.toBe(
+    await expect(fetchNativeLyrics('successful-cache', 'netease')).resolves.toBe(
       '[00:01.00]cached',
     );
     expect(fetchNeteaseLyrics).toHaveBeenCalledTimes(1);
@@ -280,8 +276,8 @@ describe('fetchFallbackLyrics', () => {
       }),
     );
 
-    const first = fetchFallbackLyrics('pending-failure', 'netease');
-    const second = fetchFallbackLyrics('pending-failure', 'netease');
+    const first = fetchNativeLyrics('pending-failure', 'netease');
+    const second = fetchNativeLyrics('pending-failure', 'netease');
     expect(fetchNeteaseLyrics).toHaveBeenCalledTimes(1);
 
     rejectRequest?.(new Error('network failure'));
@@ -289,23 +285,14 @@ describe('fetchFallbackLyrics', () => {
     await expect(second).resolves.toBe('');
 
     vi.mocked(fetchNeteaseLyrics).mockResolvedValueOnce('[00:02.00]recovered');
-    await expect(fetchFallbackLyrics('pending-failure', 'netease')).resolves.toBe(
+    await expect(fetchNativeLyrics('pending-failure', 'netease')).resolves.toBe(
       '[00:02.00]recovered',
     );
     expect(fetchNeteaseLyrics).toHaveBeenCalledTimes(2);
   });
 });
 
-/**
- * isLikelySameSong is not directly exported from resolver.ts.
- * It is an internal function used by resolveFallbackSongFull to filter
- * search candidates before attempting URL resolution.
- *
- * The following tests verify its behavior indirectly through getSongUrl,
- * by mocking the search functions and verifying that only matching
- * candidates are selected for URL resolution.
- */
-describe('isLikelySameSong (indirect via getSongUrl)', () => {
+describe('cross-platform candidate selection', () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -349,9 +336,9 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
       json: () => Promise.resolve({ url: 'https://example.com/song.mp3' }),
     }) as any;
 
-    const result = await getSongUrl('temp_0', 'kuwo', '320k', songMeta);
+    const result = await getSongPlaybackUrl('temp_0', 'kuwo', '320k', songMeta);
     // Should have tried the netease fallback and found the URL
-    expect(result).toBe('https://example.com/song.mp3');
+    expect(result).toEqual({ url: 'https://example.com/song.mp3', quality: '320k' });
   });
 
   it('returns the fallback candidate identity together with its URL and lyrics', async () => {
@@ -416,7 +403,7 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
     ]);
     vi.mocked(searchNetease).mockResolvedValue([]);
 
-    const result = await getSongUrl('temp_0', 'kuwo', '320k', songMeta);
+    const result = await getSongPlaybackUrl('temp_0', 'kuwo', '320k', songMeta);
     // Should not find a URL since the candidate doesn't match
     expect(result).toBeNull();
   });
@@ -448,7 +435,7 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
       json: () => Promise.resolve({ url: 'https://example.com/love.mp3' }),
     }) as any;
 
-    const result = await getSongUrl('temp_0', 'netease', '320k', songMeta);
+    const result = await getSongPlaybackUrl('temp_0', 'netease', '320k', songMeta);
     expect(result).toBeNull();
   });
 
@@ -467,7 +454,7 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
     vi.mocked(searchQQ).mockResolvedValue([]);
     vi.mocked(searchNetease).mockResolvedValue([]);
 
-    const result = await getSongUrl('temp_0', 'netease', '320k', songMeta);
+    const result = await getSongPlaybackUrl('temp_0', 'netease', '320k', songMeta);
     // No fallback search is performed because query is empty
     expect(result).toBeNull();
     expect(searchQQ).not.toHaveBeenCalled();
@@ -501,7 +488,7 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
       json: () => Promise.resolve({ url: 'https://example.com/duet.mp3' }),
     }) as any;
 
-    const result = await getSongUrl('temp_0', 'netease', '320k', songMeta);
+    const result = await getSongPlaybackUrl('temp_0', 'netease', '320k', songMeta);
     expect(result).toBeNull();
   });
 
@@ -513,9 +500,9 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true, json: () => Promise.resolve({ url: 'https://example.com/complete-duet.mp3' }),
     }) as any;
-    await expect(getSongUrl('temp_duet', 'netease', '320k', {
+    await expect(getSongPlaybackUrl('temp_duet', 'netease', '320k', {
       name: 'Duet Song', artist: 'Singer A & Singer B', pic: '',
-    })).resolves.toBe('https://example.com/complete-duet.mp3');
+    })).resolves.toEqual({ url: 'https://example.com/complete-duet.mp3', quality: '320k' });
   });
 
   it('resolves a fast fallback source without waiting for a slow source', async () => {
@@ -549,8 +536,8 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
       json: () => Promise.resolve({ url: 'https://example.com/concurrent.mp3' }),
     })) as any;
 
-    const result = await getSongUrl('temp_concurrent', 'kuwo', '320k', songMeta);
-    expect(result).toBe('https://example.com/concurrent.mp3');
+    const result = await getSongPlaybackUrl('temp_concurrent', 'kuwo', '320k', songMeta);
+    expect(result).toEqual({ url: 'https://example.com/concurrent.mp3', quality: '320k' });
     expect(searchQQ).toHaveBeenCalledTimes(1);
     expect(searchNetease).toHaveBeenCalledTimes(1);
     resolveSlowSearch?.([]);
@@ -563,7 +550,7 @@ describe('isLikelySameSong (indirect via getSongUrl)', () => {
     vi.mocked(searchNetease).mockReturnValue(never);
 
     try {
-      const request = getSongUrl('temp_timeout', 'kuwo', '320k', {
+      const request = getSongPlaybackUrl('temp_timeout', 'kuwo', '320k', {
         name: 'Timeout Song',
         artist: 'Timeout Artist',
         pic: '',
@@ -605,7 +592,7 @@ describe('ResolveOptions signal threading', () => {
     const controller = new AbortController();
 
     await expect(
-      getSongUrl('temp_signal', 'kuwo', '320k', songMeta, {
+      getSongPlaybackUrl('temp_signal', 'kuwo', '320k', songMeta, {
         signal: controller.signal,
       }),
     ).resolves.toBeNull();
@@ -620,7 +607,7 @@ describe('ResolveOptions signal threading', () => {
     vi.mocked(searchQQ).mockReturnValue(never);
     const controller = new AbortController();
 
-    const request = getSongUrl('temp_abort', 'kuwo', '320k', songMeta, {
+    const request = getSongPlaybackUrl('temp_abort', 'kuwo', '320k', songMeta, {
       signal: controller.signal,
     });
     controller.abort();

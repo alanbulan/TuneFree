@@ -8,7 +8,6 @@ import {
 import { useLibraryStore } from './useLibraryStore';
 
 export {
-  useLibrary,
   useLibraryActions,
   useLibraryData,
   useLibraryProxy,
@@ -18,7 +17,6 @@ export type {
   LibraryActions,
   LibraryApplyImportResult,
   LibraryBackup,
-  LibraryContextValue,
   LibraryData,
   LibraryExportResult,
   LibraryImportMode,

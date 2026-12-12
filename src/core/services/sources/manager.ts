@@ -1,3 +1,4 @@
+import { base64ToBytes } from '../../utils/base64';
 import { BUILTIN_SCRIPTS } from './builtin/builtinScripts';
 import { resetCircuits } from './circuitBreaker';
 import {
@@ -184,9 +185,7 @@ export const importMusicSourceFromUrl = async (url: string): Promise<ImportOutco
   if (result.envelope.status < 200 || result.envelope.status >= 300) {
     return { fileName, ok: false, message: `脚本下载失败（HTTP ${result.envelope.status}）` };
   }
-  const text = new TextDecoder('utf-8').decode(
-    Uint8Array.from(atob(result.envelope.bodyBase64), (character) => character.charCodeAt(0)),
-  );
+  const text = new TextDecoder('utf-8').decode(base64ToBytes(result.envelope.bodyBase64));
   const [outcome] = await importMusicSourceFiles([{ fileName, text, sourceUrl: parsed.href }]);
   return outcome ?? { fileName, ok: false, message: '导入失败' };
 };

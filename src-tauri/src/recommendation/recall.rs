@@ -1,113 +1,69 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap};
 
 use rusqlite::{params, Connection};
 
 use super::{
     catalog,
+    exclusions::RecommendationExclusions,
     model::{Candidate, ProfileToken, RecSong},
-    profile,
 };
 
 /// 画像召回最多遍历前 12 个最强偏好 token，避免长尾 token 反复查表。
 const MAX_PROFILE_RECALL_TOKENS: usize = 12;
 
-fn ensure_candidate(
-    by_key: &mut HashMap<String, Candidate>,
-    key: String,
-    song: RecSong,
-    last_seen_at: i64,
-    reason: &str,
-    max_candidates: usize,
-) -> bool {
-    let is_new = !by_key.contains_key(&key);
-    if is_new && by_key.len() >= max_candidates {
-        return false;
-    }
-    let candidate = by_key.entry(key.clone()).or_insert_with(|| Candidate {
-        track_key: key,
-        song,
-        local_score: 0.0,
-        itemcf_score: 0.0,
-        profile_score: 0.0,
-        artist_match: 0.0,
-        source_preference: 0.0,
-        recent_penalty: 0.0,
-        dismiss_penalty: 0.0,
-        quality_bonus: 0.0,
-        freshness_bonus: 0.0,
-        diversity_seed_score: 0.0,
-        reasons: Vec::new(),
-        last_seen_at,
-    });
-    if !candidate.reasons.iter().any(|item| item == reason) {
-        candidate.reasons.push(reason.to_string());
-    }
-    is_new
-}
-
-struct SourceBudget {
-    added: usize,
-    quota: usize,
+struct CandidatePool {
+    by_key: HashMap<String, Candidate>,
+    exclusions: RecommendationExclusions,
     max_candidates: usize,
 }
 
-impl SourceBudget {
-    fn new(quota: usize, max_candidates: usize) -> Self {
-        Self {
-            added: 0,
-            quota,
-            max_candidates,
+impl CandidatePool {
+    fn source_limit(&self, percent: usize) -> usize {
+        let quota = self.max_candidates.saturating_mul(percent).div_ceil(100);
+        self.max_candidates
+            .min(self.by_key.len().saturating_add(quota))
+    }
+
+    fn add(
+        &mut self,
+        key: String,
+        song: RecSong,
+        last_seen_at: i64,
+        reason: &str,
+        limit: usize,
+    ) -> Option<&mut Candidate> {
+        let full = self.by_key.len() >= limit;
+        let candidate = match self.by_key.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                if full || !self.exclusions.allows_song(entry.key(), &song) {
+                    return None;
+                }
+                let track_key = entry.key().clone();
+                entry.insert(Candidate {
+                    track_key,
+                    song,
+                    local_score: 0.0,
+                    itemcf_score: 0.0,
+                    profile_score: 0.0,
+                    artist_match: 0.0,
+                    source_preference: 0.0,
+                    quality_bonus: 0.0,
+                    freshness_bonus: 0.0,
+                    diversity_seed_score: 0.0,
+                    reasons: Vec::new(),
+                    last_seen_at,
+                })
+            }
+        };
+        if !candidate.reasons.iter().any(|item| item == reason) {
+            candidate.reasons.push(reason.to_string());
         }
+        Some(candidate)
     }
-
-    fn is_full(&self, total: usize) -> bool {
-        self.added >= self.quota || total >= self.max_candidates
-    }
-}
-
-fn add_from_source(
-    by_key: &mut HashMap<String, Candidate>,
-    key: String,
-    song: RecSong,
-    last_seen_at: i64,
-    reason: &str,
-    budget: &mut SourceBudget,
-) -> bool {
-    let is_new = !by_key.contains_key(&key);
-    if is_new && budget.added >= budget.quota {
-        return false;
-    }
-    let inserted = ensure_candidate(
-        by_key,
-        key.clone(),
-        song,
-        last_seen_at,
-        reason,
-        budget.max_candidates,
-    );
-    if inserted {
-        budget.added += 1;
-    }
-    by_key.contains_key(&key)
-}
-
-fn source_quota(max_candidates: usize, percent: usize) -> usize {
-    max_candidates.saturating_mul(percent).div_ceil(100)
 }
 
 pub fn collect_candidates(
-    conn: &Connection,
-    seed: Option<&RecSong>,
-    max_candidates: usize,
-) -> rusqlite::Result<Vec<Candidate>> {
-    if max_candidates == 0 {
-        return Ok(Vec::new());
-    }
-    let profile_tokens = profile::top_profile_tokens(conn, 30)?;
-    collect_candidates_with_profile(conn, seed, &profile_tokens, max_candidates)
-}
-
-pub fn collect_candidates_with_profile(
     conn: &Connection,
     seed: Option<&RecSong>,
     profile_tokens: &[ProfileToken],
@@ -117,43 +73,37 @@ pub fn collect_candidates_with_profile(
         return Ok(Vec::new());
     }
 
-    let mut by_key: HashMap<String, Candidate> = HashMap::new();
-    collect_recent_tracks(conn, &mut by_key, max_candidates)?;
+    let mut pool = CandidatePool {
+        by_key: HashMap::new(),
+        exclusions: RecommendationExclusions::load(conn, seed)?,
+        max_candidates,
+    };
+    collect_recent_tracks(conn, &mut pool)?;
 
     if let Some(seed_song) = seed {
-        collect_seed_matches(conn, &mut by_key, seed_song, max_candidates)?;
-        collect_item_cooccurrence(conn, &mut by_key, seed_song, max_candidates)?;
-        collect_playlist_cooccurrence(conn, &mut by_key, seed_song, max_candidates)?;
+        collect_seed_matches(conn, &mut pool, seed_song)?;
+        collect_item_cooccurrence(conn, &mut pool, seed_song)?;
+        collect_playlist_cooccurrence(conn, &mut pool, seed_song)?;
     }
 
-    collect_positive_tracks(conn, &mut by_key, max_candidates)?;
-    collect_profile_tracks(conn, &mut by_key, profile_tokens, max_candidates)?;
+    collect_positive_tracks(conn, &mut pool)?;
+    collect_profile_tracks(conn, &mut pool, profile_tokens)?;
 
-    let mut candidates = by_key.into_values().collect::<Vec<_>>();
-    candidates.sort_by(|a, b| {
-        b.itemcf_score
-            .total_cmp(&a.itemcf_score)
-            .then_with(|| b.last_seen_at.cmp(&a.last_seen_at))
-            .then_with(|| a.track_key.cmp(&b.track_key))
-    });
-    candidates.truncate(max_candidates);
-    Ok(candidates)
+    Ok(pool.by_key.into_values().collect())
 }
 
-fn collect_recent_tracks(
-    conn: &Connection,
-    by_key: &mut HashMap<String, Candidate>,
-    max_candidates: usize,
-) -> rusqlite::Result<()> {
-    let quota = source_quota(max_candidates, 35);
-    for (key, song, last_seen_at) in catalog::load_recent_tracks(conn, quota)? {
-        ensure_candidate(
-            by_key,
-            key,
-            song,
-            last_seen_at,
+fn collect_recent_tracks(conn: &Connection, pool: &mut CandidatePool) -> rusqlite::Result<()> {
+    let limit = pool.source_limit(35);
+    let mut stmt = conn.prepare_cached("SELECT * FROM tracks ORDER BY last_seen_at DESC")?;
+    let mut rows = stmt.query([])?;
+    while pool.by_key.len() < limit {
+        let Some(row) = rows.next()? else { break };
+        pool.add(
+            row.get("track_key")?,
+            catalog::song_from_row(row)?,
+            row.get("last_seen_at")?,
             "来自你的资料库",
-            max_candidates,
+            limit,
         );
     }
     Ok(())
@@ -161,9 +111,8 @@ fn collect_recent_tracks(
 
 fn collect_seed_matches(
     conn: &Connection,
-    by_key: &mut HashMap<String, Candidate>,
+    pool: &mut CandidatePool,
     seed: &RecSong,
-    max_candidates: usize,
 ) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare_cached(
         "SELECT * FROM tracks WHERE normalized_artist = ?1 OR source = ?2 ORDER BY last_seen_at DESC LIMIT 120",
@@ -181,55 +130,41 @@ fn collect_seed_matches(
             ))
         },
     )?;
-    let mut budget = SourceBudget::new(source_quota(max_candidates, 15), max_candidates);
-    let seed_key = catalog::track_key(seed);
+    let limit = pool.source_limit(15);
     for row in rows {
-        if budget.is_full(by_key.len()) {
+        if pool.by_key.len() >= limit {
             break;
         }
         let (key, song, last_seen_at) = row?;
-        if key != seed_key {
-            add_from_source(
-                by_key,
-                key,
-                song,
-                last_seen_at,
-                "和当前播放歌曲风格相近",
-                &mut budget,
-            );
-        }
+        pool.add(key, song, last_seen_at, "和当前播放歌曲风格相近", limit);
     }
     Ok(())
 }
 
 fn collect_item_cooccurrence(
     conn: &Connection,
-    by_key: &mut HashMap<String, Candidate>,
+    pool: &mut CandidatePool,
     seed: &RecSong,
-    max_candidates: usize,
 ) -> rusqlite::Result<()> {
     collect_scored_tracks(
         conn,
-        by_key,
+        pool,
         r#"SELECT t.*, c.score AS recall_score FROM item_cooccurrence c
            JOIN tracks t ON t.track_key = c.related_track_key
            WHERE c.track_key = ?1 ORDER BY c.score DESC LIMIT 100"#,
         &catalog::track_key(seed),
         "来自你的连续播放偏好",
-        source_quota(max_candidates, 15),
-        max_candidates,
     )
 }
 
 fn collect_playlist_cooccurrence(
     conn: &Connection,
-    by_key: &mut HashMap<String, Candidate>,
+    pool: &mut CandidatePool,
     seed: &RecSong,
-    max_candidates: usize,
 ) -> rusqlite::Result<()> {
     collect_scored_tracks(
         conn,
-        by_key,
+        pool,
         r#"SELECT t.*, COUNT(DISTINCT related.container_id) AS recall_score
            FROM library_membership seed_membership
            JOIN library_membership related ON related.container_type = 'playlist'
@@ -240,19 +175,15 @@ fn collect_playlist_cooccurrence(
            GROUP BY related.track_key ORDER BY recall_score DESC, t.last_seen_at DESC LIMIT 100"#,
         &catalog::track_key(seed),
         "来自你的歌单共现",
-        source_quota(max_candidates, 15),
-        max_candidates,
     )
 }
 
 fn collect_scored_tracks(
     conn: &Connection,
-    by_key: &mut HashMap<String, Candidate>,
+    pool: &mut CandidatePool,
     sql: &str,
     seed_key: &str,
     reason: &str,
-    quota: usize,
-    max_candidates: usize,
 ) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare_cached(sql)?;
     let rows = stmt.query_map([seed_key], |row| {
@@ -263,43 +194,30 @@ fn collect_scored_tracks(
             row.get::<_, f64>("recall_score")?,
         ))
     })?;
-    let mut budget = SourceBudget::new(quota, max_candidates);
+    let limit = pool.source_limit(15);
     for row in rows {
         let (key, song, last_seen_at, score) = row?;
-        if add_from_source(by_key, key.clone(), song, last_seen_at, reason, &mut budget) {
-            if let Some(candidate) = by_key.get_mut(&key) {
-                candidate.itemcf_score = candidate.itemcf_score.max(score);
-            }
+        if let Some(candidate) = pool.add(key, song, last_seen_at, reason, limit) {
+            candidate.itemcf_score = candidate.itemcf_score.max(score);
         }
     }
     Ok(())
 }
 
-fn collect_positive_tracks(
-    conn: &Connection,
-    by_key: &mut HashMap<String, Candidate>,
-    max_candidates: usize,
-) -> rusqlite::Result<()> {
-    let mut budget = SourceBudget::new(source_quota(max_candidates, 10), max_candidates);
-    if budget.is_full(by_key.len()) {
+fn collect_positive_tracks(conn: &Connection, pool: &mut CandidatePool) -> rusqlite::Result<()> {
+    let limit = pool.source_limit(10);
+    if pool.by_key.len() >= limit {
         return Ok(());
     }
     let keys = recent_positive_track_keys(conn, 120)?;
     let mut tracks = catalog::get_tracks(conn, keys.iter().map(String::as_str))?;
     let now = catalog::now_ms();
     for key in keys {
-        if budget.is_full(by_key.len()) {
+        if pool.by_key.len() >= limit {
             break;
         }
         if let Some(song) = tracks.remove(&key) {
-            add_from_source(
-                by_key,
-                key,
-                song,
-                now,
-                "来自你的播放和收藏偏好",
-                &mut budget,
-            );
+            pool.add(key, song, now, "来自你的播放和收藏偏好", limit);
         }
     }
     Ok(())
@@ -360,13 +278,12 @@ fn query_profile_token_tracks(
 
 fn collect_profile_tracks(
     conn: &Connection,
-    by_key: &mut HashMap<String, Candidate>,
+    pool: &mut CandidatePool,
     profile_tokens: &[ProfileToken],
-    max_candidates: usize,
 ) -> rusqlite::Result<()> {
-    let mut budget = SourceBudget::new(source_quota(max_candidates, 20), max_candidates);
+    let limit = pool.source_limit(20);
     for token in profile_tokens.iter().take(MAX_PROFILE_RECALL_TOKENS) {
-        if budget.is_full(by_key.len()) {
+        if pool.by_key.len() >= limit {
             break;
         }
         let Some((kind, value)) = token.key.split_once(':') else {
@@ -376,15 +293,8 @@ fn collect_profile_tracks(
             continue;
         }
         for (key, song, last_seen_at) in query_profile_token_tracks(conn, kind, value)? {
-            add_from_source(
-                by_key,
-                key,
-                song,
-                last_seen_at,
-                "因为你常听相近风格",
-                &mut budget,
-            );
-            if budget.is_full(by_key.len()) {
+            pool.add(key, song, last_seen_at, "因为你常听相近风格", limit);
+            if pool.by_key.len() >= limit {
                 break;
             }
         }
@@ -405,23 +315,6 @@ fn recent_positive_track_keys(conn: &Connection, limit: usize) -> rusqlite::Resu
         "#,
     )?;
     let rows = stmt.query_map([limit as i64], |row| row.get(0))?;
-    rows.collect()
-}
-
-pub fn dismissed_track_keys(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
-    let now = catalog::now_ms();
-    let mut stmt = conn
-        .prepare_cached("SELECT track_key FROM dismissed_recommendations WHERE expires_at > ?1")?;
-    let rows = stmt.query_map([now], |row| row.get::<_, String>(0))?;
-    rows.collect()
-}
-
-pub fn recent_complete_track_keys(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
-    let since = catalog::now_ms() - 2 * 60 * 60 * 1000;
-    let mut stmt = conn.prepare_cached(
-        "SELECT DISTINCT track_key FROM play_events WHERE track_key IS NOT NULL AND event_type = 'play_complete' AND created_at > ?1",
-    )?;
-    let rows = stmt.query_map([since], |row| row.get::<_, String>(0))?;
     rows.collect()
 }
 

@@ -3,7 +3,6 @@ import { ACCOUNT_PLATFORMS } from './platformAccounts';
 import { createLinkedAbort, throwIfAborted } from './proxy';
 import type { SourceResolveRequest } from './sources/types';
 
-/** Account resolution precedes both script URL and script full-song paths. */
 export async function resolveAccountUrl(request: SourceResolveRequest): Promise<PlatformAccountPlayback | null> {
   throwIfAborted(request.signal);
   if (!isTauri() || !ACCOUNT_PLATFORMS.some((platform) => platform.id === request.platform)) return null;

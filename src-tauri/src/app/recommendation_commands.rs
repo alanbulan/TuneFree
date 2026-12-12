@@ -55,9 +55,15 @@ pub(crate) async fn log_recommendation_event(
 pub(crate) async fn sync_recommendation_library(
     state: State<'_, Arc<RecommendationService>>,
     snapshot: LibrarySnapshot,
+    session: String,
+    version: u64,
+    base_version: Option<u64>,
 ) -> CommandResult<bool> {
     let service = Arc::clone(state.inner());
-    run_recommendation_blocking(move || service.sync_library(snapshot)).await
+    run_recommendation_blocking(move || {
+        service.sync_library(snapshot, session, version, base_version)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -68,15 +74,6 @@ pub(crate) async fn get_similar_songs(
 ) -> CommandResult<Vec<RecommendationItem>> {
     let service = Arc::clone(state.inner());
     run_recommendation_blocking(move || service.similar_songs(song, limit)).await
-}
-
-#[tauri::command]
-pub(crate) async fn get_recommendation_job(
-    state: State<'_, Arc<RecommendationService>>,
-    job_id: String,
-) -> CommandResult<Option<RecommendationJob>> {
-    // 纯内存查询，不触碰数据库连接，无需进 blocking 池。
-    Ok(state.get_recommendation_job(job_id))
 }
 
 #[tauri::command]
@@ -94,16 +91,6 @@ pub(crate) async fn refresh_recommendations(
 ) -> CommandResult<Option<RecommendationJob>> {
     let service = Arc::clone(state.inner());
     run_recommendation_blocking(move || service.refresh_recommendations()).await
-}
-
-#[tauri::command]
-pub(crate) async fn dismiss_recommendation(
-    state: State<'_, Arc<RecommendationService>>,
-    song: RecSong,
-    reason: Option<String>,
-) -> CommandResult<()> {
-    let service = Arc::clone(state.inner());
-    run_recommendation_blocking(move || service.dismiss(song, reason)).await
 }
 
 #[tauri::command]

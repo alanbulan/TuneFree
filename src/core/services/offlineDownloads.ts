@@ -3,7 +3,6 @@ import { isTauri } from '../ipc/env';
 import { convertFileSrc } from '../ipc/windows';
 import type { OfflineDownloadMeta } from '../ipc/types';
 import type { AudioQuality, Song } from '../types';
-import { getSongKey } from '../types';
 import { normalizeMusicUrl } from './musicUrl';
 
 // ==============================
@@ -16,6 +15,7 @@ import { normalizeMusicUrl } from './musicUrl';
 export type { OfflineDownloadMeta };
 
 export interface OfflinePlayback {
+  filepath: string;
   url: string;
   lrc: string;
   pic: string;
@@ -26,7 +26,7 @@ export interface OfflinePlayback {
 // 变更通知（下载/删除后让 UI 刷新）
 // ==============================
 
-type OfflineListener = () => void;
+type OfflineListener = (directory?: string) => void;
 const listeners = new Set<OfflineListener>();
 
 export const subscribeOfflineDownloads = (
@@ -36,10 +36,10 @@ export const subscribeOfflineDownloads = (
   return () => listeners.delete(listener);
 };
 
-export const notifyOfflineChanged = () => {
+export const notifyOfflineChanged = (directory?: string) => {
   listeners.forEach((listener) => {
     try {
-      listener();
+      listener(directory);
     } catch {
       /* ignore */
     }
@@ -55,6 +55,11 @@ export const listOfflineDownloads = async (): Promise<OfflineDownloadMeta[]> => 
   return invokeCommand('scan_download_dir');
 };
 
+export const getDownloadSummary = async () => {
+  if (!isTauri()) return { count: 0, size: 0, indexSize: 0 };
+  return invokeCommand('get_download_summary');
+};
+
 // ==============================
 // 本地优先播放解析
 // 查找磁盘上的已下载文件，通过 convertFileSrc 转为可播放 URL。
@@ -63,6 +68,7 @@ export const listOfflineDownloads = async (): Promise<OfflineDownloadMeta[]> => 
 export const resolveOfflinePlayback = async (
   song: Song,
   quality: AudioQuality | string,
+  excludedPaths?: string[],
 ): Promise<OfflinePlayback | null> => {
   if (!isTauri()) return null;
 
@@ -71,6 +77,7 @@ export const resolveOfflinePlayback = async (
       songId: String(song.id),
       source: song.source,
       quality: String(quality),
+      excludedPaths,
     });
 
     if (!result?.filepath) return null;
@@ -79,6 +86,7 @@ export const resolveOfflinePlayback = async (
     const songMeta = result.song;
 
     return {
+      filepath: result.filepath,
       url,
       lrc: song.lrc || songMeta?.lrc || '',
       pic: normalizeMusicUrl(song.pic || songMeta?.pic),
@@ -93,10 +101,12 @@ export const resolveOfflinePlayback = async (
 // 删除
 // ==============================
 
-export const deleteOfflineDownload = async (filename: string): Promise<void> => {
+export const deleteOfflineDownload = async (
+  { filename, entryId }: Pick<OfflineDownloadMeta, 'filename' | 'entryId'>,
+): Promise<void> => {
   if (!isTauri()) return;
 
-  await invokeCommand('delete_download_file', { filename });
+  await invokeCommand('delete_download_file', { filename, entryId });
 
   notifyOfflineChanged();
 };
@@ -110,5 +120,3 @@ export const formatOfflineSize = (size: number): string => {
   if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`;
   return `${size} B`;
 };
-
-export { getSongKey };

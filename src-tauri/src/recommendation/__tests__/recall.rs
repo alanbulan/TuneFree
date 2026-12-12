@@ -27,10 +27,10 @@ fn candidate_limit_applies_to_all_recall_sources() {
         catalog::upsert_track(&conn, item).unwrap();
     }
 
-    let candidates = collect_candidates(&conn, Some(&songs[0]), 25).unwrap();
+    let candidates = collect_candidates(&conn, Some(&songs[0]), &[], 25).unwrap();
 
     assert!(candidates.len() <= 25);
-    assert!(collect_candidates(&conn, Some(&songs[0]), 0)
+    assert!(collect_candidates(&conn, Some(&songs[0]), &[], 0)
         .unwrap()
         .is_empty());
 }
@@ -79,11 +79,15 @@ fn artist_profile_recall_uses_normalized_artist_index_and_stops_at_token_cap() {
         value: 0.5,
     });
 
-    let mut by_key = HashMap::new();
-    collect_profile_tracks(&conn, &mut by_key, &tokens, 50).unwrap();
-    assert!(by_key.contains_key("netease:1"));
+    let mut pool = CandidatePool {
+        by_key: HashMap::new(),
+        exclusions: RecommendationExclusions::default(),
+        max_candidates: 50,
+    };
+    collect_profile_tracks(&conn, &mut pool, &tokens).unwrap();
+    assert!(pool.by_key.contains_key("netease:1"));
     assert!(
-        !by_key.contains_key("netease:2"),
+        !pool.by_key.contains_key("netease:2"),
         "超过 token 上限的尾部偏好不应继续扫表"
     );
 }

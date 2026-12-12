@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { MusicIcon } from '../../../core/components/Icons';
-import { useLibrary } from '../../../core/contexts/LibraryContext';
+import { useFavoriteAction } from '../../hooks/useFavoriteAction';
 import { usePlayerActions, usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
 import { searchAggregate, searchSongs } from '../../../core/services/api';
 import { getSourceGeneration, searchUsesGDStudioQuota } from '../../../core/services/sources/registry';
@@ -15,18 +15,9 @@ import SongTable from '../../components/SongTable';
 import { useToast } from '../../components/ToastHost';
 import SearchHistoryPanel from './SearchHistoryPanel';
 import { useSearchHistory } from './useSearchHistory';
-import { mergeSearchPage } from './searchPagination';
+import { createSearchPage } from './searchPagination';
 import SearchControls from './SearchControls';
 import MotionPanel from '../../components/MotionPanel';
-
-/**
- * 聚合搜索恒定包含扩展音源。
- *
- * 原先这是个用户开关，默认关闭——结果是大多数用户从没打开过，白白少搜了
- * 酷狗 / 咪咕 / JOOX。扩展音源本来就是「能搜到更多歌」的纯增益，
- * 失败的音源会被熔断器摘掉、并在界面上标出，不需要用户手动权衡。
- */
-const INCLUDE_EXTENDED_SOURCES = true;
 
 interface DesktopSearchProps {
   commandQuery?: string;
@@ -36,8 +27,7 @@ interface DesktopSearchProps {
 
 export default function DesktopSearch({ commandQuery = '', commandNonce = 0, onClearQuery }: DesktopSearchProps) {
   useSyncExternalStore(subscribeMusicSources, getSourceGeneration, getSourceGeneration);
-  const [query, setQuery] = useState(() => commandQuery.trim() ? commandQuery
-    : localStorage.getItem('tunefree_desktop_pending_query') || '');
+  const [query, setQuery] = useState(commandQuery);
   const commandKey = `${commandNonce}:${commandQuery}`;
   const [lastCommand, setLastCommand] = useState(commandKey);
   if (lastCommand !== commandKey) {
@@ -48,7 +38,7 @@ export default function DesktopSearch({ commandQuery = '', commandNonce = 0, onC
   const [isSearching, setIsSearching] = useState(false);
   const [searchMode, setSearchMode] = useState<'aggregate' | 'single'>('aggregate');
   const [selectedSource, setSelectedSource] = useState('netease');
-  const [page, setPage] = useState(1);
+  const nextPage = useRef(2);
   const [hasMore, setHasMore] = useState(true);
   const [searchError, setSearchError] = useState('');
   const criteria = JSON.stringify([query, searchMode, selectedSource, commandNonce]);
@@ -57,76 +47,71 @@ export default function DesktopSearch({ commandQuery = '', commandNonce = 0, onC
   if (previousCriteria !== criteria) {
     setPreviousCriteria(criteria);
     setResults([]); setIsSearching(false);
-    setPage(1); setHasMore(true);
+    setHasMore(true);
     setSearchError('');
   }
   const { history, setHistory, addToHistory } = useSearchHistory();
   const debounceRef = useRef<number | null>(null);
-  const searchRequestIdRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
-  const nextPagePendingRef = useRef(false);
   const resultsRef = useRef<Song[]>([]);
   const lastSearchedTermRef = useRef('');
   const { playQueue } = usePlayerActions();
   const { currentSong, isPlaying } = usePlayerNowPlaying();
-  const { toggleFavorite, isFavorite } = useLibrary();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
   const { showToast } = useToast();
-
-  useEffect(() => {
-    if (commandQuery.trim() || localStorage.getItem('tunefree_desktop_pending_query')) {
-      localStorage.removeItem('tunefree_desktop_pending_query');
-    }
-  }, [commandQuery]);
 
   useLayoutEffect(() => {
     if (criteriaRef.current === criteria) return;
     criteriaRef.current = criteria;
-    searchRequestIdRef.current += 1;
     searchAbortRef.current?.abort();
-    nextPagePendingRef.current = false;
+    searchAbortRef.current = null;
     resultsRef.current = [];
   }, [criteria]);
 
-  const performSearch = useCallback(async () => {
+  const performSearch = useCallback(async (page = 1) => {
     const clean = query.trim();
     if (!clean) {
       showToast('请输入关键词后再搜索', 'warning');
       return;
     }
-    const requestId = ++searchRequestIdRef.current;
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
-    const baseResults = resultsRef.current;
+    if (page === 1 && resultsRef.current.length) {
+      resultsRef.current = [];
+      setResults([]);
+    }
+    const merge = createSearchPage(resultsRef.current);
+    let lastBatch: Song[] | undefined;
     const applyResults = (data: Song[]) => {
-      if (controller.signal.aborted || requestId !== searchRequestIdRef.current) return;
-      const merged = mergeSearchPage(baseResults, data, page === 1);
+      if (data === lastBatch) return;
+      lastBatch = data;
+      const merged = merge(data);
       resultsRef.current = merged.songs;
       setResults(merged.songs);
-      return merged;
+      setHasMore(merged.hasMore);
     };
     setIsSearching(true);
     setSearchError('');
-    // P3-8: Only write to history when the term differs from the last search
     if (lastSearchedTermRef.current !== clean) {
       addToHistory(clean);
       lastSearchedTermRef.current = clean;
     }
     try {
       const data = searchMode === 'aggregate'
-        ? await searchAggregate(clean, page, { includeExtendedSources: INCLUDE_EXTENDED_SOURCES, signal: controller.signal,
+        ? await searchAggregate(clean, page, { signal: controller.signal,
           onPartial: (partial, failed) => {
-            if (controller.signal.aborted || requestId !== searchRequestIdRef.current) return;
-            applyResults(partial);
+            if (controller.signal.aborted || searchAbortRef.current !== controller) return;
+            if (partial.length) applyResults(partial);
             if (failed.length) setSearchError(`部分音源暂不可用：${failed.map((source) => getMusicSourceLabel(source)).join('、')}`);
           },
         })
         : await searchSongs(clean, selectedSource, page, controller.signal);
-      if (requestId !== searchRequestIdRef.current) return;
-      const merged = applyResults(data);
-      if (merged) setHasMore(merged.hasMore);
+      if (controller.signal.aborted) return;
+      applyResults(data);
+      nextPage.current = page + 1;
     } catch (cause) {
-      if (controller.signal.aborted || requestId !== searchRequestIdRef.current) return;
+      if (controller.signal.aborted) return;
       setSearchError(
         cause instanceof CircuitOpenError
           ? `${getMusicSourceLabel(cause.platform, 'full')} 最近连续失败，已暂时停用；几秒后会自动重试一次。`
@@ -134,15 +119,14 @@ export default function DesktopSearch({ commandQuery = '', commandNonce = 0, onC
             ? `${getMusicSourceLabel(selectedSource, 'full')} 当前不可用，或可能触发了公开接口频控（${GD_STUDIO_RATE_LIMIT_HINT}）。`
             : '搜索失败，请稍后重试。',
       );
-      if (page === 1) setResults([]);
       setHasMore(false);
     } finally {
-      if (requestId === searchRequestIdRef.current) {
-        nextPagePendingRef.current = false;
+      if (searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
         setIsSearching(false);
       }
     }
-  }, [addToHistory, page, query, searchMode, selectedSource, showToast]);
+  }, [addToHistory, query, searchMode, selectedSource, showToast]);
 
   useEffect(() => {
     if (!query.trim()) return;
@@ -162,30 +146,17 @@ export default function DesktopSearch({ commandQuery = '', commandNonce = 0, onC
   }, [performSearch, query, criteria]);
 
   const requestNextPage = useCallback(() => {
-    if (!hasMore || isSearching || results.length === 0 || nextPagePendingRef.current) return;
-    nextPagePendingRef.current = true;
-    setPage((current) => current + 1);
-  }, [hasMore, isSearching, results.length]);
+    if (!hasMore || !results.length || searchAbortRef.current) return;
+    void performSearch(nextPage.current);
+  }, [hasMore, performSearch, results.length]);
 
   const handlePlay = (song: Song) => {
     void playQueue(results, song);
   };
 
-  const handleFavorite = (song: Song) => {
-    const wasFavorite = isFavorite(song.id, song.source);
-    if (!toggleFavorite(song)) return;
-    showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-      label: '撤销',
-      onClick: () => toggleFavorite(song),
-    });
-  };
-
   const handleQueryChange = useCallback((value: string) => {
     setQuery(value);
-    if (!value.trim()) {
-      localStorage.removeItem('tunefree_desktop_pending_query');
-      onClearQuery?.();
-    }
+    if (!value.trim()) onClearQuery?.();
   }, [onClearQuery]);
 
   const hasResultsStage = Boolean(query.trim() || results.length > 0);
@@ -226,7 +197,7 @@ export default function DesktopSearch({ commandQuery = '', commandNonce = 0, onC
               emptyText={searchError ? '搜索服务暂不可用，请稍后重试' : '未找到相关歌曲'}
               onPlay={handlePlay}
               onFavorite={handleFavorite}
-              isFavorite={(song) => isFavorite(song.id, song.source)}
+              isFavorite={isFavorite}
               onEndReached={hasMore && !isSearching ? requestNextPage : undefined}
               scrollMode="fill"
             />

@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::SystemTime;
 
 use tauri::{Manager, Runtime};
 
 use crate::app::error::{CommandError, CommandResult};
 
+use super::files::{audio_file, changed, FileStamp};
 use super::path::now_millis;
 
 /// A single record in the downloads.json sidecar file.
@@ -18,6 +20,8 @@ use super::path::now_millis;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DownloadMetaEntry {
     pub(crate) filename: String,
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub(super) entry_id: String,
     pub(crate) song: serde_json::Value,
     pub(crate) quality: String,
     #[serde(alias = "create_time")]
@@ -31,7 +35,8 @@ pub(crate) struct DownloadMetaEntry {
 #[derive(Clone, Default)]
 pub(crate) struct DownloadMetaStore {
     lock: Arc<parking_lot::Mutex<()>>,
-    index: Arc<parking_lot::Mutex<Option<DownloadIndex>>>,
+    index: Arc<parking_lot::Mutex<Option<Arc<DownloadIndex>>>>,
+    version: Arc<AtomicU64>,
 }
 
 impl DownloadMetaStore {
@@ -50,28 +55,36 @@ impl DownloadMetaStore {
         let _guard = self.lock.lock();
         operation()
     }
+
+    pub(super) fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    pub(super) fn change_directory(
+        &self,
+        change: impl FnOnce() -> CommandResult<()>,
+    ) -> CommandResult<()> {
+        self.with_lock(|| {
+            change()?;
+            self.invalidate();
+            self.version.fetch_add(1, Ordering::Release);
+            Ok(())
+        })
+    }
 }
 
-#[derive(PartialEq, Eq)]
-struct SidecarStamp {
-    modified: Option<SystemTime>,
-    len: u64,
-}
-
-struct DownloadIndex {
+pub(super) struct DownloadIndex {
     dir: PathBuf,
-    stamp: Option<SidecarStamp>,
-    songs: HashMap<(String, String), Vec<DownloadMetaEntry>>,
+    pub(super) stamp: Option<FileStamp>,
+    pub(super) entries: Vec<DownloadMetaEntry>,
+    songs: HashMap<(String, String), Vec<usize>>,
 }
 
-fn sidecar_stamp(dir: &Path) -> CommandResult<Option<SidecarStamp>> {
-    match std::fs::metadata(dir.join("downloads.json")) {
-        Ok(meta) => Ok(Some(SidecarStamp {
-            modified: meta.modified().ok(),
-            len: meta.len(),
-        })),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(CommandError::io(format!("读取下载记录属性失败: {}", error))),
+fn sidecar_stamp(dir: &Path) -> CommandResult<Option<FileStamp>> {
+    match FileStamp::read(&dir.join("downloads.json")) {
+        Ok(stamp) => Ok(Some(stamp)),
+        Err(error) if error.code == crate::app::error::ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -80,60 +93,93 @@ impl DownloadMetaStore {
         *self.index.lock() = None;
     }
 
+    pub(super) fn snapshot(&self, dir: &Path) -> CommandResult<Arc<DownloadIndex>> {
+        self.with_lock(|| {
+            let stamp = sidecar_stamp(dir)?;
+            let mut cached = self.index.lock();
+            if let Some(index) = cached
+                .as_ref()
+                .filter(|index| index.dir == dir && index.stamp == stamp)
+            {
+                return Ok(index.clone());
+            }
+            let entries = read_downloads_json(dir)?;
+            let mut songs: HashMap<(String, String), Vec<usize>> = HashMap::new();
+            for (position, entry) in entries.iter().enumerate() {
+                let Some(source) = entry.song.get("source").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                let id = match entry.song.get("id") {
+                    Some(serde_json::Value::String(id)) => id.clone(),
+                    Some(serde_json::Value::Number(id)) => id.to_string(),
+                    _ => continue,
+                };
+                songs
+                    .entry((source.to_owned(), id))
+                    .or_default()
+                    .push(position);
+            }
+            let index = Arc::new(DownloadIndex {
+                dir: dir.to_owned(),
+                stamp,
+                entries,
+                songs,
+            });
+            *cached = Some(index.clone());
+            Ok(index)
+        })
+    }
+
+    pub(super) fn finish_scan(
+        &self,
+        index: &DownloadIndex,
+        version: u64,
+        missing: &[usize],
+    ) -> CommandResult<()> {
+        self.with_lock(|| {
+            if version != self.version() || index.stamp != sidecar_stamp(&index.dir)? {
+                return Err(changed());
+            }
+            if !missing.is_empty() {
+                let mut entries = Vec::with_capacity(index.entries.len() - missing.len());
+                let mut missing = missing.iter().copied().peekable();
+                for (position, entry) in index.entries.iter().enumerate() {
+                    if missing.next_if_eq(&position).is_none() {
+                        entries.push(entry);
+                    } else if !matches!(index.dir.join(&entry.filename).symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+                        return Err(changed());
+                    }
+                }
+                write_sidecar(&index.dir, &entries)?;
+                self.invalidate();
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn matching_entries(
         &self,
         dir: &Path,
         song_id: &str,
         source: &str,
     ) -> CommandResult<Vec<DownloadMetaEntry>> {
-        self.with_lock(|| {
-            let stamp = sidecar_stamp(dir)?;
-            let mut cached = self.index.lock();
-            if cached
-                .as_ref()
-                .is_none_or(|index| index.dir != dir || index.stamp != stamp)
-            {
-                let mut songs: HashMap<(String, String), Vec<DownloadMetaEntry>> = HashMap::new();
-                for entry in read_downloads_json(dir)? {
-                    let Some(source) = entry.song.get("source").and_then(|value| value.as_str())
-                    else {
-                        continue;
-                    };
-                    let Some(id) = entry.song.get("id") else {
-                        continue;
-                    };
-                    let id = match id {
-                        serde_json::Value::String(id) => id.clone(),
-                        serde_json::Value::Number(id) => id.to_string(),
-                        _ => continue,
-                    };
-                    songs
-                        .entry((source.to_string(), id))
-                        .or_default()
-                        .push(entry);
-                }
-                *cached = Some(DownloadIndex {
-                    dir: dir.to_path_buf(),
-                    stamp,
-                    songs,
-                });
-            }
-            Ok(cached
-                .as_ref()
-                .and_then(|index| index.songs.get(&(source.to_string(), song_id.to_string())))
-                .cloned()
-                .unwrap_or_default())
-        })
+        let index = self.snapshot(dir)?;
+        Ok(index
+            .songs
+            .get(&(source.to_owned(), song_id.to_owned()))
+            .into_iter()
+            .flatten()
+            .map(|&position| index.entries[position].clone())
+            .collect())
     }
 }
 
 /// 缺失记录表示空曲库；读取或解析失败必须上报，不能覆盖为一个空列表。
 pub(crate) fn read_downloads_json(dir: &Path) -> CommandResult<Vec<DownloadMetaEntry>> {
-    let text = match std::fs::read_to_string(dir.join("downloads.json")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(CommandError::io(format!("读取下载记录失败: {}", error))),
-    };
+    if sidecar_stamp(dir)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let text = std::fs::read_to_string(dir.join("downloads.json"))?;
     serde_json::from_str(&text)
         .map_err(|error| CommandError::io(format!("下载记录格式损坏，原文件已保留: {}", error)))
 }
@@ -175,18 +221,17 @@ pub(super) fn save_download_metadata(
     filename: String,
     metadata: DownloadMetadataInput,
 ) -> CommandResult<()> {
-    use super::path::{verified_existing_download_path, AUDIO_FILE_EXTENSIONS};
-    let path = verified_existing_download_path(dir, &filename, AUDIO_FILE_EXTENSIONS)?;
-    let size = std::fs::metadata(path)?.len();
+    let (_, stamp) = audio_file(dir, &filename)?;
     store.with_lock(|| {
         let mut entries = read_downloads_json(dir)?;
         entries.retain(|entry| entry.filename != filename);
         entries.push(DownloadMetaEntry {
             filename,
+            entry_id: String::new(),
             song: metadata.song,
             quality: metadata.quality,
             create_time: now_millis() as f64,
-            size,
+            size: stamp.size,
         });
         write_downloads_json(dir, &entries)?;
         store.invalidate();
@@ -196,20 +241,23 @@ pub(super) fn save_download_metadata(
 
 /// Writes the downloads.json sidecar file via a temp file + rename.
 pub(crate) fn write_downloads_json(dir: &Path, entries: &[DownloadMetaEntry]) -> CommandResult<()> {
+    write_sidecar(dir, entries)
+}
+
+fn write_sidecar(dir: &Path, entries: &[impl serde::Serialize]) -> CommandResult<()> {
     std::fs::create_dir_all(dir)
         .map_err(|e| CommandError::io(format!("创建下载目录失败: {}", e)))?;
     let path = dir.join("downloads.json");
-    let temp_path = dir.join(format!("downloads.json.partial-{}", now_millis()));
-    let json = serde_json::to_string_pretty(entries)
-        .map_err(|e| CommandError::internal(format!("序列化 downloads.json 失败: {}", e)))?;
-    std::fs::write(&temp_path, json)
-        .map_err(|e| CommandError::io(format!("写入 downloads.json 失败: {}", e)))?;
-    // `rename` replaces the destination on Windows and Unix alike, so the old
-    // sidecar survives intact unless the new one fully lands.
-    std::fs::rename(&temp_path, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&temp_path);
-        CommandError::io(format!("更新 downloads.json 失败: {}", e))
-    })
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    {
+        let mut output = BufWriter::new(&mut temp);
+        serde_json::to_writer(&mut output, entries)
+            .map_err(|error| CommandError::io(format!("写入 downloads.json 失败: {error}")))?;
+        output.flush()?;
+    }
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|error| CommandError::io(format!("更新 downloads.json 失败: {}", error.error)))
 }
 
 #[cfg(test)]

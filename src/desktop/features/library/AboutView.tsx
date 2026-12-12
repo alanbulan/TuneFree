@@ -56,8 +56,8 @@ const aboutLinks = [
 ];
 
 export default function AboutView() {
-  const { appVersion, checkingUpdate, downloadingUpdate, updateDownloadProgress, handleCheckUpdate } =
-    useUpdateChecker();
+  const { appVersion, stage, handleCheckUpdate } = useUpdateChecker();
+  const busy = stage !== 'idle';
   const runtimePlatform = useRuntimePlatform();
 
   const handleOpenExternal = async (event: ReactMouseEvent<HTMLAnchorElement>, url: string) => {
@@ -87,13 +87,11 @@ export default function AboutView() {
         </div>
         <div className="about-hero-actions">
           <button type="button"
-            className={`update-check-btn ${checkingUpdate || downloadingUpdate ? 'checking' : ''}`}
-            onClick={handleCheckUpdate} disabled={checkingUpdate || downloadingUpdate}
-            aria-busy={checkingUpdate || downloadingUpdate}>
+            className={`update-check-btn ${busy ? 'checking' : ''}`}
+            onClick={handleCheckUpdate} disabled={busy} aria-busy={busy}>
             <RefreshIcon size={15} />
-            {downloadingUpdate
-              ? updateDownloadProgress === null ? '正在下载更新…' : `正在下载 ${updateDownloadProgress}%`
-              : checkingUpdate ? '正在检查…' : '检查更新'}
+            {stage === 'idle' ? '检查更新' : stage === 'checking' ? '正在检查…'
+              : stage === 100 ? '正在安装…' : `正在下载 ${stage}%`}
           </button>
         </div>
       </header>

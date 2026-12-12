@@ -5,7 +5,8 @@ import type { PlatformAccount, PlatformPlaylist, PlatformPlaylistImport } from '
 import { usePlaylistImports } from '../usePlaylistImports';
 const mocks = vi.hoisted(() => ({ import: vi.fn(), create: vi.fn(), confirm: vi.fn(), toast: vi.fn(), local: [] as { name: string }[] }));
 vi.mock('../../../../../core/services/platformAccounts', async (original) => ({ ...await original<typeof import('../../../../../core/services/platformAccounts')>(), platformAccounts: { import: mocks.import } }));
-vi.mock('../../../../../core/contexts/LibraryContext', () => ({ useLibrary: () => ({ playlists: mocks.local, createPlaylist: mocks.create }) }));
+vi.mock('../../../../../core/contexts/LibraryContext', () => ({ useLibraryData: () => ({ playlists: mocks.local }),
+  useLibraryActions: () => ({ createPlaylist: mocks.create }) }));
 vi.mock('../../../../components/DialogHost', () => ({ useDesktopDialog: () => ({ confirmDialog: mocks.confirm }) }));
 vi.mock('../../../../components/ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 const account: PlatformAccount = { platform: 'netease', userId: '1', nickname: 'fixture', avatarUrl: null, state: 'connected', connectedAt: 1 };
@@ -31,8 +32,26 @@ it('stops an unfinished response without saving it and preserves successful copi
   expect(mocks.create).toHaveBeenCalledOnce(); expect(mocks.import).toHaveBeenCalledTimes(2);
   await act(async () => view.result.current.start(lists)); expect(mocks.import).toHaveBeenCalledTimes(2);
   act(() => view.result.current.cancel()); expect(view.result.current.statuses['0'].state).toBe('success');
+  expect(mocks.import.mock.lastCall![2].aborted).toBe(true);
   expect(view.result.current.statuses['1'].state).toBe('cancelled'); expect(view.result.current.statuses['2'].state).toBe('cancelled');
   await act(async () => { pending.resolve(payload); await run!; }); expect(mocks.create).toHaveBeenCalledOnce();
+});
+it('keeps the next read active after a cancelled import fails late and aborts on unmount', async () => {
+  const old = deferred<PlatformPlaylistImport>(); const next = deferred<PlatformPlaylistImport>();
+  mocks.import.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+  const view = renderHook(() => usePlaylistImports(account, vi.fn()));
+  await act(async () => { void view.result.current.start(lists); });
+  act(() => view.result.current.cancel());
+  await act(async () => { void view.result.current.start(lists); });
+  const signal = mocks.import.mock.lastCall![2];
+  await act(async () => old.reject(new Error('old import')));
+  expect(view.result.current.busy).toBe(true);
+  expect(signal.aborted).toBe(false);
+  view.unmount();
+  expect(signal.aborted).toBe(true);
+  await act(async () => next.resolve(payload));
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.toast).not.toHaveBeenCalled();
 });
 it('confirms duplicates once for a batch and ignores confirmations after unmount', async () => {
   mocks.local = [{ name: 'list0' }]; const view = renderHook(() => usePlaylistImports(account, vi.fn()));

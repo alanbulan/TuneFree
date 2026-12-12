@@ -6,6 +6,7 @@ use serde_json::json;
 fn entry(song: serde_json::Value) -> DownloadMetaEntry {
     DownloadMetaEntry {
         filename: "song.mp3".into(),
+        entry_id: String::new(),
         song,
         quality: "128k".into(),
         create_time: 1.0,

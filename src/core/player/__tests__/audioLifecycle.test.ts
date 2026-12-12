@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRuntimeDouble, song } from './playerTestDoubles';
+import { createRuntimeDouble, deferred, song } from './playerTestDoubles';
 import { createManagedAudioElement, detachAudioHandlers } from '../audioElement';
 import { useAudioLifecycle } from '../useAudioLifecycle';
 import type { RecommendationPlayback } from '../useRecommendationPlayback';
@@ -96,6 +96,78 @@ describe('原生音频元素事件', () => {
 });
 
 describe('播放器音频生命周期', () => {
+  it('macOS FLAC 的分段分析只接入零增益通道，暂停和切歌不能发布迟到解码', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15');
+    const pending = deferred<AudioBuffer>();
+    const decode = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue({ duration: 1 });
+    const analyser = { connect: vi.fn() };
+    const gain = { connect: vi.fn(), gain: { value: 1 } };
+    const nodes: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; onended?: () => void }[] = [];
+    const close = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('AudioContext', class {
+      currentTime = 7;
+      state = 'running';
+      destination = {};
+      close = close;
+      decodeAudioData = decode;
+      createAnalyser = () => analyser;
+      createGain = () => gain;
+      createBufferSource() {
+        const node = { start: vi.fn(), stop: vi.fn(), playbackRate: { value: 1 }, connect: vi.fn() };
+        nodes.push(node);
+        return node;
+      }
+    });
+    const h = harness();
+    const view = renderHook(() => useAudioLifecycle(h.runtime, h.recommendation, h.recovery));
+    const media = h.refs.audio.current as unknown as TestAudio;
+    media.src = 'blob:flac';
+    media.currentTime = 8.25;
+    const segments = vi.fn(async function* (start: number) {
+      for (const timestamp of [start - 0.25, start + 0.75]) yield { timestamp, data: new ArrayBuffer(8) };
+    });
+    act(() => view.result.current.initAudioContext(segments));
+    expect(gain.gain.value).toBe(0);
+    expect(analyser.connect).toHaveBeenCalledWith(gain);
+    media.paused = false;
+    media.dispatchEvent(new Event('playing'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(decode).toHaveBeenCalledOnce();
+    media.dispatchEvent(new Event('seeking'));
+    media.currentTime = 2.25;
+    media.dispatchEvent(new Event('seeked'));
+    pending.resolve({ duration: 1 } as AudioBuffer);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0].start).toHaveBeenCalledWith(7, 0.25);
+    await vi.advanceTimersByTimeAsync(460);
+    expect(nodes[1].start).toHaveBeenCalledWith(7.75, 0);
+    nodes[0].onended!();
+    media.playbackRate = 2;
+    media.dispatchEvent(new Event('ratechange'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nodes[0].stop).not.toHaveBeenCalled();
+    expect(nodes[1].stop).toHaveBeenCalledOnce();
+    expect(nodes[2]).toMatchObject({ playbackRate: { value: 2 } });
+    media.paused = true;
+    media.dispatchEvent(new Event('pause'));
+    expect(nodes[2].stop).toHaveBeenCalledOnce();
+    media.paused = false;
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    decode.mockRejectedValueOnce(new Error('频谱片段解码失败'));
+    media.dispatchEvent(new Event('playing'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(warning).toHaveBeenCalledWith('频谱分析失败，保留原生音频输出', expect.any(Error));
+    expect(media).toMatchObject({ paused: false, currentTime: 2.25, src: 'blob:flac' });
+    media.dispatchEvent(new Event('waiting'));
+    media.dispatchEvent(new Event('playing'));
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(nodes).toHaveLength(3);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it('macOS WebKit 保留原生音频输出，并用静音副本恢复频谱', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15');
     const analyser = { connect: vi.fn(), fftSize: 0, smoothingTimeConstant: 0 };
@@ -242,8 +314,8 @@ describe('播放器音频生命周期', () => {
     rerender({ ...h.runtime, isPlaying: false }); expect(frames.size).toBe(0);
     expect(h.refs.audio.current).toBe(audio);
     act(() => result.current.clearActiveAudioSource()); expect(audio.load).toHaveBeenCalledOnce(); expect(h.setDuration).toHaveBeenLastCalledWith(0);
-    h.refs.playAbort.current = new AbortController(); h.refs.preloadAbort.current = new AbortController();
-    const playSignal = h.refs.playAbort.current.signal, preloadSignal = h.refs.preloadAbort.current.signal;
+    h.refs.attempt.current.controller = new AbortController(); h.refs.preloadAbort.current = new AbortController();
+    const playSignal = h.refs.attempt.current.controller.signal, preloadSignal = h.refs.preloadAbort.current.signal;
     h.refs.progressFrame.current = 7;
     const close = vi.fn().mockResolvedValue(undefined); h.refs.audioContext.current = { close } as unknown as AudioContext;
     unmount(); expect(playSignal.aborted).toBe(true); expect(preloadSignal.aborted).toBe(true); expect(close).toHaveBeenCalledOnce();

@@ -1,33 +1,19 @@
 use std::collections::HashSet;
 
-use rusqlite::Connection;
-
 use super::{
     catalog,
     model::{Candidate, ProfileToken, RecSong},
-    profile, recall,
+    profile,
 };
 
 const MAX_LOCAL_SCORE: f64 = 1.20 + 1.00 + 0.70 + 0.35 + 0.20 + 0.15 * 0.30 + 0.25;
 
 pub fn rank_candidates(
-    conn: &Connection,
-    candidates: Vec<Candidate>,
-    seed: Option<&RecSong>,
-) -> rusqlite::Result<Vec<Candidate>> {
-    let profile_tokens = profile::top_profile_tokens(conn, 30)?;
-    rank_candidates_with_profile(conn, candidates, seed, &profile_tokens)
-}
-
-pub fn rank_candidates_with_profile(
-    conn: &Connection,
     mut candidates: Vec<Candidate>,
     seed: Option<&RecSong>,
     profile_tokens: &[ProfileToken],
-) -> rusqlite::Result<Vec<Candidate>> {
+) -> Vec<Candidate> {
     let profile_scorer = profile::ProfileScorer::new(profile_tokens);
-    let dismissed = recall::dismissed_track_keys(conn)?;
-    let recent_complete = recall::recent_complete_track_keys(conn)?;
     let max_itemcf = candidates
         .iter()
         .map(|candidate| candidate.itemcf_score)
@@ -42,16 +28,6 @@ pub fn rank_candidates_with_profile(
         candidate.profile_score = profile_scorer.score(&candidate.song);
         candidate.itemcf_score = (candidate.itemcf_score / max_itemcf).clamp(0.0, 1.0);
         candidate.quality_bonus = catalog::quality_bonus(&candidate.song);
-        candidate.dismiss_penalty = if dismissed.contains(&candidate.track_key) {
-            1.0
-        } else {
-            0.0
-        };
-        candidate.recent_penalty = if recent_complete.contains(&candidate.track_key) {
-            1.0
-        } else {
-            0.0
-        };
         candidate.freshness_bonus = if now - candidate.last_seen_at < 7 * 24 * 60 * 60 * 1000 {
             0.3
         } else {
@@ -87,18 +63,14 @@ pub fn rank_candidates_with_profile(
             + 0.35 * candidate.source_preference
             + 0.20 * candidate.quality_bonus
             + 0.15 * candidate.freshness_bonus
-            + 0.25 * candidate.diversity_seed_score
-            - 1.50 * candidate.recent_penalty
-            - 3.00 * candidate.dismiss_penalty;
+            + 0.25 * candidate.diversity_seed_score;
         candidate.local_score = normalize_local_score(raw_score);
     }
 
-    Ok(finalize_candidates(candidates))
+    finalize_candidates(candidates)
 }
 
 fn finalize_candidates(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
-    candidates
-        .retain(|candidate| candidate.dismiss_penalty < 1.0 && candidate.recent_penalty < 1.0);
     candidates.sort_by(|a, b| {
         b.local_score
             .partial_cmp(&a.local_score)

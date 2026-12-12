@@ -76,12 +76,21 @@ const buildNeteaseLyricV1Url = (id: string | number): string =>
 const buildNeteaseLyricLegacyUrl = (id: string | number): string =>
   `https://music.163.com/api/song/lyric?id=${id}&lv=-1&kv=-1&tv=-1&rv=-1&yv=-1&ytv=-1`;
 
+const fetchRetryableNetease = async (url: string, signal?: AbortSignal) => {
+  let retry = true;
+  const data = asRecord(await proxyFetchJson(url, 8000, signal, (failure) => {
+    retry = failure !== 'limited' && failure !== 'rejected';
+  }));
+  return { data, retry };
+};
+
 const fetchNeteaseLyricJson = async (
   url: string,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> => {
-  const proxied = asRecord(await proxyFetchJson(url, 8000, signal));
-  if (proxied) return proxied;
+  const { data, retry } = await fetchRetryableNetease(url, signal);
+  if (data) return data;
+  if (!retry) throw new Error('网易云歌词请求被拒绝');
   const linked = createLinkedAbort(signal, 5000);
   try {
     const resp = await fetch(url, { credentials: 'omit', signal: linked.signal });
@@ -124,7 +133,8 @@ const fetchNeteaseJsonWithRetry = async (
   const retryDelays = [180, 360, 720];
 
   for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
-    const data = asRecord(await proxyFetchJson(url));
+    const { data, retry } = await fetchRetryableNetease(url);
+    if (!retry) return null;
     if (isValid(data)) return data;
     const retryDelay = retryDelays[attempt];
     if (retryDelay !== undefined) {

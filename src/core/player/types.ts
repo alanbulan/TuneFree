@@ -3,6 +3,7 @@ import type { ShuffleOrder } from "../contexts/playerQueue";
 import type { AudioQuality, PlayMode, Song } from "../types";
 import type { parseSongFull } from "../services/api";
 import type { RecoveryStage } from "./playbackRecovery";
+import type { PlaybackAttempt, PlaybackRetry } from './playbackAttempt';
 
 /**
  * 播放失败类提示的语义，界面据此附带操作：
@@ -25,6 +26,7 @@ export interface PlaybackOrigin {
 
 export interface PlayerContextValue {
   currentSong: Song | null;
+  recordingKey?: string;
   isPlaying: boolean;
   isLoading: boolean;
   /** The source actually used by the active media element, never persisted with a song. */
@@ -70,7 +72,7 @@ export type PlayerActions = Pick<PlayerContextValue,
   | "clearQueue" | "setAudioQuality" | "initAudioContext"
 >;
 export type PlayerNowPlaying =
-  Pick<PlayerContextValue, "currentSong" | "isPlaying" | "isLoading" | "isNearEnd" | "playbackOrigin">;
+  Pick<PlayerContextValue, "currentSong" | "recordingKey" | "isPlaying" | "isLoading" | "isNearEnd" | "playbackOrigin">;
 export type PlayerQueueState = Pick<PlayerContextValue, "queue" | "playMode">;
 export type PlayerPlayModeState = Pick<PlayerContextValue, "playMode">;
 export type PlayerSettings = Pick<PlayerContextValue, "audioQuality">;
@@ -80,7 +82,9 @@ export type PlayerNoticeState = Pick<PlayerContextValue, "playerNotice" | "unpla
 
 export type ParsedSongData = NonNullable<Awaited<ReturnType<typeof parseSongFull>>>;
 export interface ParsedSongCacheEntry { data: ParsedSongData; expiresAt: number }
-export interface ParsedSongResolution { parsed: ParsedSongData | null; cacheKey: string | null }
+export type ParsedSongResolution =
+  | { parsed: ParsedSongData | null; cacheKey: string }
+  | { parsed: ParsedSongData; cacheKey: null; filepath: string };
 export interface ResolvedLyricBinding {
   source: string;
   id?: string | number;
@@ -105,15 +109,13 @@ export interface PlayerRefs {
   audioContext: MutableRefObject<AudioContext | null>;
   sourceNode: MutableRefObject<MediaElementAudioSourceNode | null>;
   audioContextConnected: MutableRefObject<boolean>;
-  playRequestId: MutableRefObject<number>;
-  /** 当前播放请求的解析链路取消句柄；新请求开始时 abort 上一个。 */
-  playAbort: MutableRefObject<AbortController | null>;
+  attempt: MutableRefObject<PlaybackAttempt>;
   /** 预加载解析链路的取消句柄，与播放请求彼此独立。 */
   preloadAbort: MutableRefObject<AbortController | null>;
   parsedSongCache: MutableRefObject<Map<string, ParsedSongCacheEntry>>;
   preloadedResolutionKey: MutableRefObject<string | null>;
   playNext: MutableRefObject<((force?: boolean) => void) | null>;
-  playSong: MutableRefObject<(song: Song, forceQuality?: AudioQuality) => Promise<void>>;
+  playSong: MutableRefObject<(song: Song, forceQuality?: AudioQuality, retry?: PlaybackRetry) => Promise<void>>;
   currentSong: MutableRefObject<Song | null>;
   queue: MutableRefObject<Song[]>;
   /** 随机播放的一次性顺序表，队列成员变化时才重新洗牌。 */
@@ -129,16 +131,12 @@ export interface PlayerRefs {
   lastProgressTime: MutableRefObject<number>;
   play30LoggedKey: MutableRefObject<string | null>;
   completeLoggedKey: MutableRefObject<string | null>;
-  lyricRefreshKey: MutableRefObject<string | null>;
   lyricBindings: MutableRefObject<Map<string, ResolvedLyricBinding>>;
   lyricMismatchNoticedKey: MutableRefObject<string | null>;
   /** 当前歌曲已经走到的失败恢复阶段，播放成功或换歌时复位。 */
   recoveryStage: MutableRefObject<RecoveryStage>;
   forceNoCorsPlayback: MutableRefObject<boolean>;
-  activeParsedCacheKey: MutableRefObject<string | null>;
   pendingQualityChange: MutableRefObject<boolean>;
-  /** 本轮「歌曲 + 音质」每次刷新解析前播放失败的地址（未知时为空串）；刷新次数有上限，重新解析时跳过这些地址。 */
-  refreshedResolutions: MutableRefObject<Map<string, string[]>>;
   playbackSessionId: MutableRefObject<string | null>;
   failedRecommendationRequestId: MutableRefObject<string | null>;
   failedRecommendationSongKeys: MutableRefObject<Set<string>>;

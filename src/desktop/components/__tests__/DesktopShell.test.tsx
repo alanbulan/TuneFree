@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   toggle: vi.fn(), next: vi.fn(), prev: vi.fn(),
 }));
 vi.mock('../../../core/contexts/PlayerContext', () => ({ usePlayerNotice: () => ({ playerNotice: mocks.notice }),
+  usePlayerNowPlaying: () => ({ currentSong: null }),
   usePlayerActions: () => ({ togglePlay: mocks.toggle, playNext: mocks.next, playPrev: mocks.prev }) }));
 vi.mock('../../../core/ipc', async (original) => ({ ...await original<typeof import('../../../core/ipc')>(),
   isTauri: () => mocks.tauri, getCurrentWindow: () => mocks.window, invokeCommand: mocks.invoke,
@@ -61,10 +62,11 @@ describe('应用壳层导航与原生事件', () => {
     const input = screen.getByRole('textbox', { name: '搜索音乐' }); fireEvent.submit(input.closest('form')!);
     expect(screen.getByText('首页内容')).toBeTruthy();
     fireEvent.change(input, { target: { value: ' 夜曲 ' } }); fireEvent.submit(input.closest('form')!); await ready();
-    expect(screen.getByText('检索：夜曲')).toBeTruthy(); expect(localStorage.getItem('tunefree_desktop_pending_query')).toBe('夜曲');
+    expect(screen.getByText('检索：夜曲')).toBeTruthy(); expect(localStorage.getItem('tunefree_desktop_pending_query')).toBeNull();
     click('清空检索'); expect(screen.getByText('检索：')).toBeTruthy(); expect(localStorage.getItem('tunefree_desktop_pending_query')).toBeNull();
     click('清空检索'); expect(screen.getByText('检索：')).toBeTruthy();
-    click('展开 false'); click('搜索歌手'); await ready(); expect(screen.getByText('检索：歌手')).toBeTruthy(); click('收起');
+    click('展开 false'); click('搜索歌手'); await ready(); expect(screen.getByText('检索：歌手')).toBeTruthy();
+    expect(screen.queryByText('搜索歌手')).toBeNull();
     click('首页'); await ready(); expect((screen.getByRole('textbox', { name: '搜索音乐' }) as HTMLInputElement).value).toBe('');
     click('搜索'); await ready(); expect(screen.getByText('检索：')).toBeTruthy();
     click('最小化'); click('最大化'); click('关闭'); await ready();

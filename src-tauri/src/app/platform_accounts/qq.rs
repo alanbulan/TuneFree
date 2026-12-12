@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-use super::{cookies, http, model::*};
+use super::{cookies, http, model::*, playlist_read::PlaylistRead};
 use crate::app::error::{CommandError, CommandResult};
 
 const PAGE_SIZE: usize = 100;
@@ -269,6 +269,7 @@ pub(super) fn parse_song(song: &Value) -> CommandResult<PlatformPlaylistSong> {
         name,
         artist,
         album,
+        duration_seconds: positive_duration(&song["interval"]),
         pic,
         lyric_id: value_string(&song["id"]).or_else(|| value_string(&song["songid"])),
         str_media_mid: value_string(&song["file"]["media_mid"])
@@ -291,11 +292,18 @@ pub(super) fn parse_song_page(
     Ok((songs, total, more))
 }
 
-pub(super) async fn import(
-    client: &Client,
+pub(super) async fn read_playlist(
+    read: &mut PlaylistRead<'_>,
     session: &Session,
     id: &str,
-) -> CommandResult<PlatformPlaylistImport> {
+    page: Option<usize>,
+) -> CommandResult<PlatformPlaylistPreview> {
+    let offset = page.map(preview_offset).transpose()?.unwrap_or_default();
+    let size = if page.is_some() {
+        PREVIEW_PAGE_SIZE
+    } else {
+        PAGE_SIZE
+    };
     let liked = id == "liked";
     let tid = if liked {
         0
@@ -311,58 +319,70 @@ pub(super) async fn import(
     let euin = if liked {
         Some(match &session.encrypted_user_id {
             Some(id) => id.clone(),
-            None => encrypted_user_id(client, session).await?,
+            None => {
+                read.request(encrypted_user_id(read.client, session))
+                    .await?
+            }
         })
     } else {
         None
     };
-    for page in 0..MAX_PAGES {
+    for index in 0..MAX_PAGES {
+        let begin = offset + index * size;
         let mut param = json!({ "disstid": tid, "dirid": if liked { 201 } else { 0 }, "tag": true,
-            "song_begin": page * PAGE_SIZE, "song_num": PAGE_SIZE, "userinfo": true, "orderlist": true });
+            "song_begin": begin, "song_num": size, "userinfo": true, "orderlist": true });
         if let Some(id) = &euin {
             param["enc_host_uin"] = json!(id);
         }
-        let data = http::qq_request(
-            client,
-            &session.cookie,
-            "music.srfDissInfo.DissInfo",
-            "CgiGetDiss",
-            param,
-        )
-        .await?;
-        if page == 0 {
+        let data = read
+            .request(http::qq_request(
+                read.client,
+                &session.cookie,
+                "music.srfDissInfo.DissInfo",
+                "CgiGetDiss",
+                param,
+            ))
+            .await?;
+        if index == 0 {
             name = data["dirinfo"]["title"]
                 .as_str()
                 .ok_or_else(invalid_response)?
                 .to_string();
         }
         let (songs, total, more) = parse_song_page(&data)?;
-        if total > 10_000 || expected_total.is_some_and(|expected| expected != total) {
+        if total > 10_000
+            || expected_total.is_some_and(|expected| expected != total)
+            || songs.len() != total.saturating_sub(begin).min(size)
+            || more != (begin + songs.len() < total)
+            || songs.iter().any(|song| !seen.insert(song.id.clone()))
+        {
             return Err(invalid_response());
         }
         expected_total = Some(total);
-        let before = result.len();
-        result.extend(
-            songs
-                .into_iter()
-                .filter(|song| seen.insert(song.id.clone())),
-        );
-        if result.len() > total {
-            return Err(invalid_response());
-        }
-        if result.len() == total && !more {
-            return Ok(PlatformPlaylistImport {
+        result.extend(songs);
+        if page.is_some() || !more {
+            return Ok(PlatformPlaylistPreview {
                 name,
                 songs: result,
+                page: page.unwrap_or(1),
+                page_size: if page.is_some() { size } else { total },
+                total,
             });
-        }
-        if !more || result.len() == before {
-            return Err(CommandError::network(
-                "部分 QQ 音乐歌曲读取失败，尚未导入，请重试",
-            ));
         }
     }
     Err(invalid_response())
+}
+
+pub(super) async fn import(
+    read: &mut PlaylistRead<'_>,
+    session: &Session,
+    id: &str,
+) -> CommandResult<PlatformPlaylistImport> {
+    let full = read_playlist(read, session, id, None).await?;
+    Ok(PlatformPlaylistImport {
+        name: full.name,
+        songs: full.songs,
+    })
 }
 
 #[cfg(test)]

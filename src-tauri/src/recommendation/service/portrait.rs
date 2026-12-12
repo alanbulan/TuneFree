@@ -27,8 +27,10 @@ impl RecommendationService {
             .try_lock()
             .map_err(|_| CommandError::busy("听歌画像正在生成，请稍候"))?;
         let mut cancel_rx = {
+            let mut current = self.portrait_cancel.lock();
+            self.ensure_not_clearing()?;
             let (sender, receiver) = watch::channel(false);
-            *self.portrait_cancel.lock() = sender;
+            *current = sender;
             receiver
         };
         let (config, api_key, evidence, generation) = self.prepare_portrait_request().await?;

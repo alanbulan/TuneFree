@@ -41,6 +41,12 @@ export type PlaylistImportSource = (typeof PLAYLIST_IMPORT_SOURCES)[number]['val
 export interface ImportedPlaylistPayload {
   name: string;
   songs: Song[];
+  gaps?: {
+    missing: number | null;
+    unavailable: number;
+    duplicates: number;
+    retry?: () => Promise<ImportedPlaylistPayload>;
+  };
 }
 
 const detectSource = (input: string): string | null => {

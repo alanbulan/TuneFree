@@ -10,7 +10,6 @@ import {
   safeSetJson,
   subscribeStorageWriteFailure,
 } from '../safeStorage';
-import { readCachedDownloadDir, writeCachedDownloadDir } from '../../../desktop/utils/downloadDirCache';
 
 beforeEach(() => { localStorage.clear(); resetStorageWriteFailureNotice(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetStorageWriteFailureNotice(); });
@@ -35,6 +34,9 @@ describe('安全存储', () => {
     backupCorruptStorage('manual', 'bad');
     expect(safeGetItem('manual_corrupt_456')).toBe('bad');
     expect(safeGetItem('manual')).toBeNull();
+    safeSetItem('changed', 'new');
+    expect(backupCorruptStorage('changed', 'old')).toBe(false);
+    expect(safeGetItem('changed')).toBe('new');
   });
 
   it('备份写入失败时保留原键，写入失败通知同一会话内只触发一次', () => {
@@ -69,8 +71,6 @@ describe('安全存储', () => {
     backupCorruptStorage('key', 'bad', storage);
     const circular: { self?: unknown } = {}; circular.self = circular;
     expect(safeSetJson('key', circular, storage)).toBe(false); expect(warning).toHaveBeenCalledTimes(3);
-    vi.stubGlobal('localStorage', storage);
-    expect(readCachedDownloadDir()).toBeNull(); expect(() => writeCachedDownloadDir('C:/Music')).not.toThrow();
   });
 
   it('不存在浏览器或被浏览器拒绝访问存储时，返回调用方指定的初始值', () => {

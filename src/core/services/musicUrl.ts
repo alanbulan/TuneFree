@@ -1,4 +1,4 @@
-import { SELF_HOSTED_PROXY } from './config';
+import { localMediaUrl } from './config';
 
 const isHost = (hostname: string, domain: string) =>
   hostname === domain || hostname.endsWith(`.${domain}`);
@@ -42,5 +42,5 @@ export const normalizeMusicUrl = (value?: string): string => {
   const target = parsed.toString();
   return isHost(parsed.hostname, 'hdslb.com') ||
     (parsed.protocol === 'http:' && isHost(parsed.hostname, 'kuwo.cn'))
-    ? `${SELF_HOSTED_PROXY}${encodeURIComponent(target)}` : target;
+    ? localMediaUrl(target) : target;
 };

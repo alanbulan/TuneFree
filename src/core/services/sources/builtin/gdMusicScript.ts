@@ -27,7 +27,7 @@ const API_URL = 'https://music-api.gdstudio.xyz/api.php';
 const TIME_URL = 'https://music-api.gdstudio.xyz/time';
 const SIGN_HOST = 'music.gdstudio.org';
 const SIGN_SALT = '20260616';
-const REQUEST_TIMEOUT = 12000;
+const REQUEST_OPTIONS = { timeout: 12000, fallbackEncoding: 'gb18030' };
 
 const BITRATE = { '128k': '128', '320k': '320', flac: '740', flac24bit: '999' };
 // 这里声明可发送的音质参数，实际音质由 GD 接口返回，不代表所有平台都提供无损。
@@ -66,47 +66,14 @@ let timeDiff = 0;
 let timeSynced = false;
 let timeSyncPromise = null;
 
-const httpGet = (url) => new Promise((resolve, reject) => {
-  request(url, { method: 'GET', timeout: REQUEST_TIMEOUT }, (error, response) => {
-    if (error) return reject(error);
-    resolve(response);
-  });
-});
+const httpGet = (url) => request(url, REQUEST_OPTIONS);
 
-const httpForm = (url, form) => new Promise((resolve, reject) => {
-  request(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-    form,
-    timeout: REQUEST_TIMEOUT,
-  }, (error, response) => {
-    if (error) return reject(error);
-    resolve(response);
-  });
+const httpForm = (url, form) => request(url, {
+  ...REQUEST_OPTIONS,
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+  form,
 });
-
-const decodeBody = (response) => {
-  if (!response) throw new Error('GD 接口无响应');
-  let body = response.body;
-  if (response.raw && response.raw.length) {
-    const bytes = new Uint8Array(response.raw);
-    const utf8 = new TextDecoder('utf-8').decode(bytes);
-    body = utf8;
-    try {
-      const gb18030 = new TextDecoder('gb18030').decode(bytes);
-      const artifacts = (text) => (text.match(/�/g) || []).length;
-      if (artifacts(gb18030) < artifacts(utf8)) body = gb18030;
-    } catch (error) { /* 不支持 GB18030 时保留 UTF-8 */ }
-  }
-  if (typeof body === 'string') {
-    const trimmed = body.trim();
-    if (/^[{[]/.test(trimmed)) {
-      try { return JSON.parse(trimmed); } catch (error) { /* 保留原文 */ }
-    }
-    return trimmed;
-  }
-  return body;
-};
 
 const syncTime = async () => {
   if (timeSynced) return;
@@ -115,7 +82,7 @@ const syncTime = async () => {
       const started = Date.now();
       try {
         const response = await httpGet(TIME_URL);
-        const serverTime = Number(String(decodeBody(response)).trim());
+        const serverTime = Number(String(response.body).trim());
         if (response.statusCode < 400 && isFinite(serverTime) && serverTime > 0) {
           timeDiff = serverTime * 1000 - (started + (Date.now() - started) / 2);
           timeSynced = true;
@@ -151,7 +118,7 @@ const callApi = async (params) => {
   form.s = String(params.s || signature.slice(-8).toUpperCase());
 
   const response = await httpForm(API_URL, form);
-  const data = decodeBody(response);
+  const data = response.body;
   if (response.statusCode >= 400) {
     const detail = data && typeof data === 'object' && (data.detail || data.error);
     if (typeof detail === 'string' && /source.+not supported/i.test(detail)) {
@@ -300,7 +267,7 @@ const fetchPic = async (lxSource, info) => {
       const songId = String(info.id || info.songmid || picId);
       const response = await httpGet('https://music.163.com/api/song/detail/?id=' + encodeURIComponent(songId)
         + '&ids=' + encodeURIComponent('[' + songId + ']'));
-      const data = decodeBody(response);
+      const data = response.body;
       const pic = data && data.songs && data.songs[0] && data.songs[0].album && data.songs[0].album.picUrl;
       if (response.statusCode < 400 && typeof pic === 'string' && pic.trim()) return pic.trim();
     } catch (error) { /* 原生封面失败后继续 GD 查询 */ }

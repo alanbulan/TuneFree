@@ -38,6 +38,7 @@ impl Downloads {
         std::fs::write(self.dir.0.join(filename), bytes).unwrap();
         DownloadMetaEntry {
             filename: filename.into(),
+            entry_id: String::new(),
             song: json!({"id":"1","source":"qq","name":"歌曲"}),
             quality: quality.into(),
             create_time: time,

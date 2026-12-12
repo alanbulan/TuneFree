@@ -6,6 +6,8 @@ import {
   getSimilarSongs,
   logRecommendationEvent,
   listLlmModels,
+  saveLlmConfig,
+  syncRecommendationLibrary,
   recommendationFeedbackFromSong,
 } from '../recommendation';
 import type { RecommendationItem } from '../recommendation';
@@ -21,6 +23,8 @@ describe('recommendation service', () => {
     await expect(getLatestRecommendationJob()).resolves.toBeNull();
     await expect(refreshRecommendations()).resolves.toBeNull();
     await expect(logRecommendationEvent({ eventType: 'play_start' })).resolves.toBeUndefined();
+    await expect(saveLlmConfig({ localRecommendationEnabled: true, enabled: false, model: '', baseUrl: '' })).resolves.toBeUndefined();
+    await expect(syncRecommendationLibrary({ session: 'web', version: 0, snapshot: { favorites: [], playlists: [] } })).resolves.toBe(false);
     await expect(listLlmModels()).rejects.toThrow('请在桌面应用中获取模型列表');
   });
 
@@ -80,5 +84,6 @@ describe('recommendation service', () => {
       recommendationSource: 'hybrid',
       context: 'recommendation',
     });
+    expect(recommendationFeedbackFromSong({ ...song, recommendationRequestId: '' }, 'play')).toBeNull();
   });
 });

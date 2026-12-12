@@ -298,6 +298,7 @@ fn setup_application(
         },
         server_listener,
         context.shutdown_rx,
+        app.config().build.dev_url.clone(),
     ));
     super::smoke::observe(app);
     Ok(())
@@ -404,6 +405,7 @@ fn build_application(context: BootstrapContext) -> tauri::App {
         .manage(DownloadClient(context.download_client.clone()))
         .manage(DownloadTaskRegistry::default())
         .manage(downloads::DownloadMetaStore::default())
+        .manage(updater::UpdateState::default())
         .manage(DesktopLyricBoundsSaveState::default())
         .manage(DesktopLyricRenderState::default())
         .manage(accounts.clone())
@@ -411,13 +413,13 @@ fn build_application(context: BootstrapContext) -> tauri::App {
             downloads::transfer::download_song_to_local,
             downloads::transfer::cancel_download,
             downloads::commands::scan_download_dir,
+            downloads::commands::get_download_summary,
             downloads::commands::delete_download_file,
             downloads::commands::resolve_local_playback,
             system_commands::relay_player_control,
             system_commands::open_external_url,
             downloads::commands::open_download_dir,
             downloads::commands::get_download_dir,
-            downloads::commands::get_default_download_dir,
             downloads::commands::reset_download_dir,
             downloads::commands::select_download_dir,
             updater::check_for_update,
@@ -430,10 +432,8 @@ fn build_application(context: BootstrapContext) -> tauri::App {
             recommendation_commands::generate_listening_portrait,
             recommendation_commands::sync_recommendation_library,
             recommendation_commands::get_similar_songs,
-            recommendation_commands::get_recommendation_job,
             recommendation_commands::get_latest_recommendation_job,
             recommendation_commands::refresh_recommendations,
-            recommendation_commands::dismiss_recommendation,
             recommendation_commands::save_recommendation_feedback,
             recommendation_commands::rebuild_recommendation_index,
             recommendation_commands::get_llm_config,
@@ -457,6 +457,7 @@ fn build_application(context: BootstrapContext) -> tauri::App {
             platform_accounts::list_platform_playlists,
             platform_accounts::import_platform_playlist,
             platform_accounts::preview_platform_playlist,
+            platform_accounts::cancel_platform_playlist,
             platform_accounts::resolve_platform_account_url
         ])
         .on_window_event(handle_desktop_lyric_event)

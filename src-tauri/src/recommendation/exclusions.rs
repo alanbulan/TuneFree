@@ -2,68 +2,68 @@ use std::collections::HashSet;
 
 use rusqlite::Connection;
 
-use super::{catalog, model::RecommendationItem};
+use super::{
+    catalog,
+    model::{RecSong, RecommendationItem},
+};
 
 #[derive(Default)]
 pub struct RecommendationExclusions {
     track_keys: HashSet<String>,
-    identities: HashSet<String>,
+    identities: HashSet<(String, String)>,
 }
 
 impl RecommendationExclusions {
-    pub fn load(conn: &Connection) -> rusqlite::Result<Self> {
+    pub fn for_song(song: &RecSong) -> Self {
+        Self {
+            track_keys: HashSet::from([catalog::track_key(song)]),
+            identities: HashSet::from([catalog::song_identity(song)]),
+        }
+    }
+
+    pub fn load(conn: &Connection, seed: Option<&RecSong>) -> rusqlite::Result<Self> {
         let now = catalog::now_ms();
-        let mut exclusions = Self::default();
-        let mut stmt = conn.prepare(
+        let mut exclusions = seed.map(Self::for_song).unwrap_or_default();
+        let mut stmt = conn.prepare_cached(
             r#"
-            SELECT t.track_key, t.name, t.artist
-            FROM dismissed_recommendations d
-            JOIN tracks t ON t.track_key = d.track_key
-            WHERE d.expires_at > ?1
-            UNION
-            SELECT t.track_key, t.name, t.artist
-            FROM play_events e
-            JOIN tracks t ON t.track_key = e.track_key
-            WHERE e.event_type = 'play_complete' AND e.created_at > ?2
+            SELECT blocked.track_key, t.normalized_name, t.normalized_artist
+            FROM (
+                SELECT track_key FROM dismissed_recommendations WHERE expires_at > ?1
+                UNION
+                SELECT track_key FROM play_events
+                WHERE track_key IS NOT NULL AND event_type = 'play_complete' AND created_at > ?2
+            ) blocked LEFT JOIN tracks t ON t.track_key = blocked.track_key
             "#,
         )?;
         let recent_since = now - 2 * 60 * 60 * 1000;
-        let rows = stmt.query_map([now, recent_since], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (track_key, name, artist) = row?;
-            exclusions.track_keys.insert(track_key);
-            exclusions.identities.insert(format!(
-                "{}:{}",
-                catalog::normalize_text(&name),
-                catalog::normalize_text(&artist)
-            ));
+        let mut rows = stmt.query([now, recent_since])?;
+        while let Some(row) = rows.next()? {
+            exclusions.track_keys.insert(row.get(0)?);
+            if let Some(name) = row.get(1)? {
+                exclusions.identities.insert((name, row.get(2)?));
+            }
         }
         Ok(exclusions)
     }
 
+    pub fn allows_song(&self, key: &str, song: &RecSong) -> bool {
+        !self.track_keys.contains(key)
+            && (self.identities.is_empty()
+                || !self.identities.contains(&catalog::song_identity(song)))
+    }
+
     pub fn allows_item(&self, item: &RecommendationItem) -> bool {
-        !self.track_keys.contains(&catalog::track_key(&item.song))
-            && !self
-                .identities
-                .contains(&catalog::song_identity(&item.song))
+        self.allows_song(&catalog::track_key(&item.song), &item.song)
     }
 }
 
 pub fn filter_items(
     conn: &Connection,
-    items: Vec<RecommendationItem>,
+    mut items: Vec<RecommendationItem>,
 ) -> rusqlite::Result<Vec<RecommendationItem>> {
-    let exclusions = RecommendationExclusions::load(conn)?;
-    Ok(items
-        .into_iter()
-        .filter(|item| exclusions.allows_item(item))
-        .collect())
+    let exclusions = RecommendationExclusions::load(conn, None)?;
+    items.retain(|item| exclusions.allows_item(item));
+    Ok(items)
 }
 
 #[cfg(test)]
@@ -118,5 +118,16 @@ mod tests {
         .unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].song.name, "Other");
+    }
+
+    #[test]
+    fn song_identity_preserves_separator_boundaries_and_excludes_the_same_key() {
+        let seed = item("qq", "1", "album:track");
+        let mut other = item("qq", "2", "album");
+        other.song.artist = "track:Artist".into();
+        let blocked = RecommendationExclusions::for_song(&seed.song);
+        assert!(blocked.allows_item(&other));
+        assert!(!blocked.allows_item(&item("qq", "1", "renamed")));
+        assert!(!blocked.allows_item(&item("kuwo", "3", " ALBUM:TRACK ")));
     }
 }

@@ -19,11 +19,11 @@
     "allow-download-song-to-local",
     "allow-cancel-download",
     "allow-scan-download-dir",
+    "allow-get-download-summary",
     "allow-delete-download-file",
     "allow-resolve-local-playback",
     "allow-open-download-dir",
     "allow-get-download-dir",
-    "allow-get-default-download-dir",
     "allow-reset-download-dir",
     "allow-select-download-dir",
     "allow-open-external-url",
@@ -41,10 +41,8 @@
     "allow-generate-listening-portrait",
     "allow-sync-recommendation-library",
     "allow-get-similar-songs",
-    "allow-get-recommendation-job",
     "allow-get-latest-recommendation-job",
     "allow-refresh-recommendations",
-    "allow-dismiss-recommendation",
     "allow-save-recommendation-feedback",
     "allow-rebuild-recommendation-index",
     "allow-get-llm-config",
@@ -63,6 +61,7 @@
     "allow-list-platform-playlists",
     "allow-import-platform-playlist",
     "allow-preview-platform-playlist",
+    "allow-cancel-platform-playlist",
     "allow-resolve-platform-account-url"
   ]
 }

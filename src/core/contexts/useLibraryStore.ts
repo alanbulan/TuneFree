@@ -1,16 +1,15 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 
-import { logRecommendationEvent } from '../services/recommendation';
+import { logRecommendationEvent, type LibraryDelta } from '../services/recommendation';
 import { getSongKey, type Playlist, type Song } from '../types';
 import {
-  CORS_PROXY_KEY, DEFAULT_PROXY, exportLibraryData, getStoredValue,
-  mergePlaylists, mergeSongLists, normalizePlaylistArray, normalizeSong,
-  normalizeSongArray, parseLibraryImport as parseImportData, setStoredValue, uniqueSongs,
+  CORS_PROXY_KEY, DEFAULT_PROXY, FAVORITES_PLAYLIST_ID, exportLibraryData, getStoredValue,
+  mergePlaylists, mergeSongLists, normalizeSong, parseLibraryImport, setStoredValue, uniqueSongs,
   type LibraryActions, type LibraryApplyImportResult, type LibraryBackup,
   type LibraryData, type LibraryExportResult, type LibraryImportMode,
-  type LibraryImportPreview, type LibraryProxy,
+  type LibraryImportPreview, type LibraryImportResult, type LibraryProxy,
 } from './libraryData';
-import { LIBRARY_SAVE_ERROR, loadLibrary, persistLibrary } from './libraryStorage';
+import { loadLibrary } from './libraryStorage';
 
 export interface LibraryStore {
   dataValue: LibraryData;
@@ -18,30 +17,50 @@ export interface LibraryStore {
   proxyValue: LibraryProxy;
 }
 
-const FAVORITES_PLAYLIST_ID = 'favorites';
 const matchesSong = (song: Song, songId: number | string, source?: string) =>
   String(song.id) === String(songId) && (!source || song.source === source);
 
+function membershipDelta(containerId: string, songs: Song[], action: 'add' | 'remove'): LibraryDelta | undefined {
+  if (!songs.length) return undefined;
+  const containerType = containerId === FAVORITES_PLAYLIST_ID ? 'favorite' as const : 'playlist' as const;
+  const memberships = songs.map(song => ({ containerId, containerType, trackKey: getSongKey(song) }));
+  return action === 'add'
+    ? { upsertSongs: songs, addedMemberships: memberships, removedMemberships: [] }
+    : { upsertSongs: [], addedMemberships: [], removedMemberships: memberships };
+}
+
 export const useLibraryStore = (): LibraryStore => {
-  const [snapshot, setSnapshot] = useState(loadLibrary);
+  const [{ snapshot, change, save, blocked, exportError }, setLibrary] = useState(() => ({
+    ...loadLibrary(), change: { baseVersion: 0, version: 0 } as LibraryData['change'],
+  }));
   const snapshotRef = useRef(snapshot);
+  const revision = useRef(0);
+  const previews = useRef(new WeakMap<LibraryImportPreview, { revision: number; data: LibraryBackup }>());
   const { favorites, playlists: playlistsState } = snapshot;
-  const [saveError, setSaveError] = useState<{ message: string } | null>(null);
+  const [saveError, setSaveError] = useState<{ message: string } | null>(blocked ? { message: blocked } : null);
   const [corsProxy, setCorsProxyInternal] = useState(
     () => getStoredValue(CORS_PROXY_KEY, DEFAULT_PROXY),
   );
 
-  const commit = useCallback((next: LibraryBackup, reportError = true): boolean => {
-    if (!persistLibrary(next)) {
-      if (reportError) setSaveError({ message: LIBRARY_SAVE_ERROR });
-      return false;
+  const commit = useCallback((next: LibraryBackup, update?: LibraryDelta | 'import' | 'undo') => {
+    const failure = save(next);
+    if (failure) {
+      if (update !== 'import') setSaveError({ message: failure });
+      return failure;
     }
     // 同步推进引用，连续操作不依赖 React 的下一次渲染。
+    revision.current += 1;
     snapshotRef.current = next;
-    setSnapshot(next);
+    setLibrary(previous => {
+      const baseVersion = previous.change.version;
+      const change = update ? {
+        baseVersion, version: baseVersion + 1, delta: typeof update === 'string' ? undefined : update,
+      } : previous.change;
+      return { ...previous, snapshot: next, change };
+    });
     setSaveError(null);
-    return true;
-  }, []);
+    return null;
+  }, [save]);
 
   const playlists = useMemo<Playlist[]>(() => [
     { id: FAVORITES_PLAYLIST_ID, name: '我喜欢', createTime: 0, songs: favorites },
@@ -72,7 +91,8 @@ export const useLibraryStore = (): LibraryStore => {
     const exists = current.favorites.some((item) => getSongKey(item) === key);
     const next = exists ? current.favorites.filter((item) => getSongKey(item) !== key)
       : [normalized, ...current.favorites];
-    if (!commit({ ...current, favorites: next })) return false;
+    const delta = membershipDelta(FAVORITES_PLAYLIST_ID, [normalized], exists ? 'remove' : 'add');
+    if (commit({ ...current, favorites: next }, delta)) return false;
     void logRecommendationEvent({
       eventType: exists ? 'favorite_remove' : 'favorite_add', song: normalized, context: 'library',
     }).catch(() => {});
@@ -85,20 +105,24 @@ export const useLibraryStore = (): LibraryStore => {
       songs: uniqueSongs(initialSongs.map(normalizeSong).filter((song): song is Song => Boolean(song))),
     };
     const current = snapshotRef.current;
-    return commit({ ...current, playlists: [playlist, ...current.playlists] });
+    const delta = membershipDelta(playlist.id, playlist.songs, 'add');
+    return commit({ ...current, playlists: [playlist, ...current.playlists] }, delta) === null;
   }, [commit]);
 
   const renamePlaylist = useCallback((id: string, name: string) => {
     if (id === FAVORITES_PLAYLIST_ID) return false;
     const current = snapshotRef.current;
     return commit({ ...current, playlists: current.playlists.map((playlist) =>
-      playlist.id === id ? { ...playlist, name: String(name) } : playlist) });
+      playlist.id === id ? { ...playlist, name: String(name) } : playlist) }) === null;
   }, [commit]);
 
   const deletePlaylist = useCallback((id: string) => {
     if (id === FAVORITES_PLAYLIST_ID) return false;
     const current = snapshotRef.current;
-    return commit({ ...current, playlists: current.playlists.filter((playlist) => playlist.id !== id) });
+    const target = current.playlists.find(playlist => playlist.id === id);
+    if (!target) return false;
+    return commit({ ...current, playlists: current.playlists.filter(playlist => playlist !== target) },
+      membershipDelta(id, target.songs, 'remove')) === null;
   }, [commit]);
 
   const addToPlaylist = useCallback((playlistId: string, song: Song) => {
@@ -114,7 +138,7 @@ export const useLibraryStore = (): LibraryStore => {
       ? { ...current, favorites: [normalized, ...current.favorites] }
       : { ...current, playlists: current.playlists.map((playlist) => playlist.id === playlistId
         ? { ...playlist, songs: [...playlist.songs, normalized] } : playlist) };
-    if (!commit(next)) return false;
+    if (commit(next, membershipDelta(playlistId, [normalized], 'add'))) return false;
     void logRecommendationEvent({ eventType: playlistId === FAVORITES_PLAYLIST_ID
       ? 'favorite_add' : 'playlist_add', song: normalized, context: `playlist:${playlistId}`,
     }).catch(() => {});
@@ -123,10 +147,17 @@ export const useLibraryStore = (): LibraryStore => {
 
   const removeFromPlaylist = useCallback((playlistId: string, songId: number | string, source?: string) => {
     const current = snapshotRef.current;
-    return commit(playlistId === FAVORITES_PLAYLIST_ID
-      ? { ...current, favorites: current.favorites.filter((song) => !matchesSong(song, songId, source)) }
-      : { ...current, playlists: current.playlists.map((playlist) => playlist.id !== playlistId
-        ? playlist : { ...playlist, songs: playlist.songs.filter((song) => !matchesSong(song, songId, source)) }) });
+    const removed: Song[] = [];
+    const keep = (song: Song) => {
+      if (!matchesSong(song, songId, source)) return true;
+      removed.push(song);
+      return false;
+    };
+    const next = playlistId === FAVORITES_PLAYLIST_ID
+      ? { ...current, favorites: current.favorites.filter(keep) }
+      : { ...current, playlists: current.playlists.map(playlist => playlist.id !== playlistId
+        ? playlist : { ...playlist, songs: playlist.songs.filter(keep) }) };
+    return removed.length > 0 && commit(next, membershipDelta(playlistId, removed, 'remove')) === null;
   }, [commit]);
 
   const reorderPlaylistSongs = useCallback((
@@ -149,41 +180,57 @@ export const useLibraryStore = (): LibraryStore => {
     return commit(playlistId === FAVORITES_PLAYLIST_ID
       ? { ...current, favorites: next }
       : { ...current, playlists: current.playlists.map((playlist) =>
-        playlist.id === playlistId ? { ...playlist, songs: next } : playlist) });
+        playlist.id === playlistId ? { ...playlist, songs: next } : playlist) }) === null;
   }, [commit]);
 
-  const exportData = useCallback((): LibraryExportResult =>
-    exportLibraryData(snapshotRef.current.favorites, snapshotRef.current.playlists), []);
+  const exportData = useCallback((): LibraryExportResult => exportError
+    ? { ok: false, error: exportError }
+    : exportLibraryData(snapshotRef.current.favorites, snapshotRef.current.playlists), [exportError]);
+  const parseImportData = useCallback((jsonData: string): LibraryImportResult => {
+    const parsed = parseLibraryImport(jsonData);
+    if (!parsed.ok) return parsed;
+    const { favorites, playlists } = parsed.data;
+    const preview = Object.freeze({
+      version: parsed.version,
+      favoriteCount: favorites.length,
+      playlistCount: playlists.length,
+      playlistSongCount: playlists.reduce((total, playlist) => total + playlist.songs.length, 0),
+    });
+    previews.current.set(preview, { revision: revision.current, data: parsed.data });
+    return { ok: true, data: preview };
+  }, []);
   const applyImportData = useCallback((
-    data: LibraryImportPreview, mode: LibraryImportMode = 'replace',
+    preview: LibraryImportPreview, mode: LibraryImportMode = 'replace',
   ): LibraryApplyImportResult => {
-    const importedFavorites = normalizeSongArray(data.favorites);
-    const importedPlaylists = normalizePlaylistArray(data.playlists);
-    if (!importedFavorites || !importedPlaylists) {
-      return { ok: false, error: '导入数据结构不正确，未修改现有数据' };
+    const pending = previews.current.get(preview);
+    if (pending?.revision !== revision.current) {
+      return { ok: false, error: '曲库已更改或预览已失效，请重新选择备份文件' };
     }
     const backup = snapshotRef.current;
     const next = mode === 'merge' ? {
-      favorites: mergeSongLists(backup.favorites, importedFavorites),
-      playlists: mergePlaylists(backup.playlists, importedPlaylists),
-    } : { favorites: importedFavorites, playlists: importedPlaylists };
-    return commit(next, false) ? { ok: true, backup } : { ok: false, error: LIBRARY_SAVE_ERROR };
+      favorites: mergeSongLists(backup.favorites, pending.data.favorites),
+      playlists: mergePlaylists(backup.playlists, pending.data.playlists),
+    } : pending.data;
+    const failure = commit(next, 'import');
+    if (failure) return { ok: false, error: failure };
+    const applied = revision.current;
+    return { ok: true, undo: () => {
+      if (revision.current === applied) return commit(backup, 'undo') === null;
+      setSaveError({ message: '导入后曲库已有新更改，无法撤销' });
+      return false;
+    } };
   }, [commit]);
-  const restoreData = useCallback((backup: LibraryBackup) => commit(backup), [commit]);
-  const importData = useCallback((jsonData: string): boolean => {
-    const parsed = parseImportData(jsonData);
-    return parsed.ok && applyImportData(parsed.data, 'replace').ok;
-  }, [applyImportData]);
 
   const dataValue = useMemo<LibraryData>(
-    () => ({ favorites, playlists, isFavorite, saveError }), [favorites, isFavorite, playlists, saveError],
+    () => ({ favorites, playlists, change, isFavorite, saveError, syncBlocked: Boolean(blocked) }),
+    [blocked, change, favorites, isFavorite, playlists, saveError],
   );
   const actionsValue = useMemo<LibraryActions>(() => ({
     toggleFavorite, createPlaylist, renamePlaylist, deletePlaylist,
     addToPlaylist, removeFromPlaylist, reorderPlaylistSongs, exportData, parseImportData,
-    applyImportData, restoreData, importData,
+    applyImportData,
   }), [addToPlaylist, applyImportData, createPlaylist, deletePlaylist, exportData,
-    importData, removeFromPlaylist, renamePlaylist, reorderPlaylistSongs, restoreData, toggleFavorite]);
+    parseImportData, removeFromPlaylist, renamePlaylist, reorderPlaylistSongs, toggleFavorite]);
   const proxyValue = useMemo<LibraryProxy>(
     () => ({ corsProxy, setCorsProxy }), [corsProxy, setCorsProxy],
   );

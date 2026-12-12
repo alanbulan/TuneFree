@@ -31,7 +31,7 @@ describe('音频播放失败的收敛', () => {
   it('只有实际开始播放后才显示账号来源和实际音质，解析失败保留账号原因', async () => {
     const h = createHarness(); const first = startPlayback(h, song('account')); await flushMicrotasks();
     expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(null);
-    h.pending[0].resolve({ parsed: parsedFor('account', { playbackAccount: 'qq', playbackQuality: '128k' }), cacheKey: 'account-generation' });
+    h.pending[0].resolve({ parsed: parsedFor('account', { playbackAccount: 'qq', playbackQuality: '128k' }), cacheKey: 'netease:account:320k' });
     await first.done;
     expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith({ source: 'qq', kind: 'account', quality: '128k' });
     expect(h.double.refs.activeQuality.current).toBe('128k');
@@ -40,7 +40,7 @@ describe('音频播放失败的收敛', () => {
     expect(h.dependencies.recommendation.logPlaybackEvent).toHaveBeenCalledWith('play_start',
       expect.objectContaining({ id: 'account' }), 0, 180, '128k');
     const second = startPlayback(h, song('expired')); await flushMicrotasks();
-    h.pending[1].resolve({ parsed: parsedFor('expired', { url: null, playbackNotice: '账号登录已失效' }), cacheKey: null });
+    h.pending[1].resolve({ parsed: parsedFor('expired', { url: null, playbackNotice: '账号登录已失效' }), cacheKey: 'netease:expired:320k' });
     await second.done; h.runRecovery.mock.calls[0][0].onGiveUp();
     expect(h.showPlayerNotice).toHaveBeenCalledWith('账号登录已失效', 'error', 'playbackFailed');
   });
@@ -51,13 +51,13 @@ describe('音频播放失败的收敛', () => {
     h.double.audio.play.mockReturnValueOnce(started.promise);
     const first = startPlayback(h, song('first'));
     await flushMicrotasks();
-    h.pending[0].resolve({ parsed: parsedFor('first', { playbackQuality: '128k' }), cacheKey: 'first' });
+    h.pending[0].resolve({ parsed: parsedFor('first', { playbackQuality: '128k' }), cacheKey: 'netease:first:320k' });
     await flushMicrotasks();
     expect(h.double.audio.play).toHaveBeenCalledOnce();
     expect(h.double.runtime.setPlaybackOrigin).toHaveBeenLastCalledWith(null);
     const next = startPlayback(h, song('next'));
     await flushMicrotasks();
-    h.pending[1].resolve({ parsed: parsedFor('next', { playbackQuality: '320k' }), cacheKey: 'next' });
+    h.pending[1].resolve({ parsed: parsedFor('next', { playbackQuality: '320k' }), cacheKey: 'netease:next:320k' });
     await next.done;
     started.resolve();
     await first.done;
@@ -76,7 +76,7 @@ describe('音频播放失败的收敛', () => {
     await flushMicrotasks();
     expect(h.resolveParsedSong).toHaveBeenCalledWith(target, '320k', expect.objectContaining({ forceRefresh: true }));
     expect(h.double.refs.pendingQualityChange.current).toBe(true);
-    h.pending[0].resolve({ parsed: parsedFor('retry'), cacheKey: 'retry' });
+    h.pending[0].resolve({ parsed: parsedFor('retry'), cacheKey: 'netease:retry:320k' });
     await retry;
     expect(h.double.audio.currentTime).toBe(42);
     expect(h.double.refs.pendingQualityChange.current).toBe(false);
@@ -101,7 +101,7 @@ describe('音频播放失败的收敛', () => {
     h.double.audio.load.mockImplementation(() => { position = 0; });
     const fallback = executeSongPlayback(h.dependencies, target, '128k');
     await flushMicrotasks();
-    h.pending[0].resolve({ parsed: parsedFor('retry'), cacheKey: 'fallback' });
+    h.pending[0].resolve({ parsed: parsedFor('retry'), cacheKey: 'netease:retry:128k' });
     await fallback;
     expect(h.double.audio.currentTime).toBe(0);
     canSeek = true;
@@ -111,7 +111,7 @@ describe('音频播放失败的收敛', () => {
   });
   it.each(['AbortError', 'NotAllowedError', 'NotSupportedError', '普通失败'])('%s 走对应恢复路径', async (kind) => {
     const h = createHarness(); h.double.audio.play.mockRejectedValueOnce(new DOMException('source failed', kind));
-    const playback = startPlayback(h, song('a')); await flushMicrotasks(); h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: null }); await playback.done;
+    const playback = startPlayback(h, song('a')); await flushMicrotasks(); h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'netease:a:320k' }); await playback.done;
     if (kind === 'AbortError') { expect(h.runRecovery).not.toHaveBeenCalled(); expect(h.showPlayerNotice).not.toHaveBeenCalled(); }
     else if (kind === 'NotAllowedError') { expect(h.showPlayerNotice).toHaveBeenCalledWith(expect.stringContaining('再次点击'), 'warning'); expect(h.runRecovery).not.toHaveBeenCalled(); }
     else { expect(h.runRecovery).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'playRejected', canRetryWithoutCors: true })); h.runRecovery.mock.calls[0][0].onGiveUp(); expect(h.clearActiveAudioSource).toHaveBeenCalled(); expect(h.showPlayerNotice).toHaveBeenCalledWith('播放失败，请稍后再试', 'error', 'playbackFailed'); h.runRecovery.mock.calls[0][0].onGiveUp('连续失败'); expect(h.showPlayerNotice).toHaveBeenLastCalledWith('连续失败', 'error', 'playbackFailed'); }
@@ -119,13 +119,13 @@ describe('音频播放失败的收敛', () => {
   it('CORS 策略变化重建元素，上下文恢复失败不产生未处理拒绝', async () => {
     const h = createHarness(); h.double.audio.crossOrigin = 'anonymous'; h.double.refs.isIOS.current = true;
     h.double.refs.audioContext.current = { state: 'suspended', resume: vi.fn().mockRejectedValue(new Error('resume')) } as unknown as AudioContext;
-    const playback = startPlayback(h, song('a')); await flushMicrotasks(); h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: null }); await playback.done;
+    const playback = startPlayback(h, song('a')); await flushMicrotasks(); h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'netease:a:320k' }); await playback.done;
     expect(h.dependencies.audio.createAudioElement).toHaveBeenCalledWith(false);
     expect(h.dependencies.audio.resumeAudioContext).toHaveBeenCalledOnce();
   });
   it('没有可用地址且恢复耗尽时清理状态并给出提示', async () => {
     const h = createHarness(); const playback = startPlayback(h, song('a')); await flushMicrotasks();
-    h.pending[0].resolve({ parsed: null, cacheKey: null }); await playback.done; h.runRecovery.mock.calls[0][0].onGiveUp();
+    h.pending[0].resolve({ parsed: null, cacheKey: 'netease:a:320k' }); await playback.done; h.runRecovery.mock.calls[0][0].onGiveUp();
     expect(h.clearActiveAudioSource).toHaveBeenCalled(); expect(h.double.setIsPlaying).toHaveBeenLastCalledWith(false); expect(h.showPlayerNotice).toHaveBeenCalledWith('未获取到可用播放地址，请检查账号连接或音源状态', 'error', 'playbackFailed');
     h.runRecovery.mock.calls[0][0].onGiveUp('连续失败'); expect(h.showPlayerNotice).toHaveBeenLastCalledWith('连续失败', 'error', 'playbackFailed');
   });
@@ -229,7 +229,7 @@ describe("executeSongPlayback 竞态与取消", () => {
     });
     const playback = startPlayback(h, song('mac'));
     await flushMicrotasks();
-    h.pending[0].resolve({ parsed: parsedFor('mac'), cacheKey: 'mac' });
+    h.pending[0].resolve({ parsed: parsedFor('mac'), cacheKey: 'netease:mac:320k' });
     await playback.done;
     expect(initializeSpectrum).toHaveBeenCalledOnce();
     expect(h.double.audio.src).toBe('blob:mac-playback');
@@ -242,11 +242,11 @@ describe("executeSongPlayback 竞态与取消", () => {
     vi.spyOn(playbackMedia, 'preparePlaybackMedia').mockReturnValueOnce(prepared.promise);
     const first = startPlayback(h, song('first'));
     await flushMicrotasks();
-    h.pending[0].resolve({ parsed: parsedFor('first'), cacheKey: 'first' });
+    h.pending[0].resolve({ parsed: parsedFor('first'), cacheKey: 'netease:first:320k' });
     await flushMicrotasks();
     const next = startPlayback(h, song('next'));
     await flushMicrotasks();
-    h.pending[1].resolve({ parsed: parsedFor('next'), cacheKey: 'next' });
+    h.pending[1].resolve({ parsed: parsedFor('next'), cacheKey: 'netease:next:320k' });
     await next.done;
     const dispose = vi.fn();
     prepared.resolve({ url: 'blob:stale', dispose });
@@ -263,7 +263,7 @@ describe("executeSongPlayback 竞态与取消", () => {
     vi.spyOn(playbackMedia, 'preparePlaybackMedia').mockReturnValueOnce(prepared.promise);
     const playback = startPlayback(h, song('a'));
     await flushMicrotasks();
-    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'a' });
+    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'netease:a:320k' });
     await flushMicrotasks();
     h.double.refs.audio.current = null;
     const dispose = vi.fn();
@@ -280,13 +280,13 @@ describe("executeSongPlayback 竞态与取消", () => {
     prepare.mockRejectedValueOnce(abortError());
     const first = startPlayback(h, song('a'));
     await flushMicrotasks();
-    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'a' });
+    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'netease:a:320k' });
     await first.done;
     expect(h.runRecovery).not.toHaveBeenCalled();
     prepare.mockRejectedValueOnce(new Error('unreadable FLAC'));
     const next = startPlayback(h, song('b'));
     await flushMicrotasks();
-    h.pending[1].resolve({ parsed: parsedFor('b'), cacheKey: 'b' });
+    h.pending[1].resolve({ parsed: parsedFor('b'), cacheKey: 'netease:b:320k' });
     await next.done;
     expect(h.runRecovery).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'playRejected' }));
     expect(h.double.audio.play).not.toHaveBeenCalled();
@@ -296,10 +296,10 @@ describe("executeSongPlayback 竞态与取消", () => {
     const h = createHarness();
     const dispose = vi.fn();
     vi.spyOn(playbackMedia, 'preparePlaybackMedia').mockResolvedValueOnce({ url: 'blob:prepared', dispose });
-    h.double.audio.load.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('load failed'); });
+    h.double.audio.load.mockImplementationOnce(() => { throw new Error('load failed'); });
     const playback = startPlayback(h, song('a'));
     await flushMicrotasks();
-    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'a' });
+    h.pending[0].resolve({ parsed: parsedFor('a'), cacheKey: 'netease:a:320k' });
     await playback.done;
     expect(dispose).toHaveBeenCalledOnce();
     expect(h.double.audio.play).not.toHaveBeenCalled();
@@ -345,7 +345,7 @@ describe("executeSongPlayback 竞态与取消", () => {
     expect(harness.signals[0]).not.toBe(harness.signals[1]);
 
     harness.pending[0].reject(abortError());
-    harness.pending[1].resolve({ parsed: parsedFor("b"), cacheKey: null });
+    harness.pending[1].resolve({ parsed: parsedFor("b"), cacheKey: 'netease:b:320k' });
     await Promise.all([firstPlay.done, secondPlay.done]);
   });
 
@@ -386,7 +386,7 @@ describe("executeSongPlayback 竞态与取消", () => {
     const secondPlay = startPlayback(harness, song("b"));
     await flushMicrotasks();
     harness.pending[0].reject(new Error("旧请求失败"));
-    harness.pending[1].resolve({ parsed: parsedFor("b"), cacheKey: null });
+    harness.pending[1].resolve({ parsed: parsedFor("b"), cacheKey: 'netease:b:320k' });
     await Promise.all([firstPlay.done, secondPlay.done]);
 
     expect(harness.runRecovery).not.toHaveBeenCalled();
@@ -408,7 +408,7 @@ describe("executeSongPlayback 竞态与取消", () => {
     expect(harness.runRecovery.mock.calls[0][0]).toMatchObject({ trigger: "missingUrl" });
   });
 
-  it("成功播放后预加载下一首并写回解析结果", async () => {
+  it("成功播放后只对当前录音发布解析结果，不用临时地址和歌词重写队列", async () => {
     const target = song("a");
     const harness = createHarness({ queue: [target, song("b")] });
 
@@ -420,11 +420,12 @@ describe("executeSongPlayback 竞态与取消", () => {
     expect(harness.double.audio.src).toBe("https://cdn.example.com/a.mp3");
     expect(harness.double.setIsPlaying).toHaveBeenCalledWith(true);
     expect(harness.double.setIsLoading).toHaveBeenLastCalledWith(false);
-    expect(harness.preloadNextSong).toHaveBeenCalledTimes(1);
-    expect(harness.double.refs.activeParsedCacheKey.current).toBe("netease:a:320k");
-    expect(harness.double.refs.queue.current[0]).toMatchObject({
+    expect(harness.double.refs.attempt.current.candidate?.cacheKey).toBe("netease:a:320k");
+    expect(harness.double.refs.currentSong.current).toMatchObject({
       id: "a", url: "https://cdn.example.com/a.mp3",
     });
+    expect(harness.double.refs.queue.current[0]).toEqual(target);
+    expect(harness.double.queueWrites()).toBe(0);
   });
 
   it("恢复链路的刷新跳过缓存，并把刚播放失败的地址交给解析器排除", async () => {
@@ -433,42 +434,41 @@ describe("executeSongPlayback 竞态与取消", () => {
     const normal = executeSongPlayback(harness.dependencies, target);
     await flushMicrotasks();
     expect(harness.resolveParsedSong.mock.calls[0][2]).not.toHaveProperty("forceRefresh");
-    harness.pending[0].resolve({ parsed: parsedFor("a"), cacheKey: null });
+    harness.pending[0].resolve({ parsed: parsedFor("a"), cacheKey: 'netease:a:320k' });
     await normal;
 
-    harness.double.refs.refreshedResolutions.current.set("netease:a:320k", ["https://cdn.example.com/dead.mp3", "", "https://cdn.example.com/403.mp3"]);
-    const refresh = executeSongPlayback(harness.dependencies, target, "320k");
+    harness.double.refs.attempt.current.rejectedUrls.push("https://cdn.example.com/dead.mp3", "https://cdn.example.com/403.mp3");
+    const refresh = executeSongPlayback(harness.dependencies, target, "320k", 'retryRefresh');
     await flushMicrotasks();
     expect(harness.resolveParsedSong).toHaveBeenLastCalledWith(target, "320k", expect.objectContaining({
       forceRefresh: true, rejectedUrls: ["https://cdn.example.com/dead.mp3", "https://cdn.example.com/403.mp3"],
     }));
-    harness.pending[1].resolve({ parsed: parsedFor("a"), cacheKey: null });
+    harness.pending[1].resolve({ parsed: parsedFor("a"), cacheKey: 'netease:a:320k' });
     await refresh;
 
-    harness.double.refs.refreshedResolutions.current.set("netease:a:128k", [""]);
-    const unknownUrl = executeSongPlayback(harness.dependencies, target, "128k");
+    const downgrade = executeSongPlayback(harness.dependencies, target, "128k", 'downgradeQuality');
     await flushMicrotasks();
     expect(harness.resolveParsedSong).toHaveBeenLastCalledWith(target, "128k", expect.objectContaining({
-      forceRefresh: true, rejectedUrls: [],
+      forceRefresh: true, rejectedUrls: ["https://cdn.example.com/dead.mp3", "https://cdn.example.com/403.mp3"],
     }));
-    harness.pending[2].resolve({ parsed: parsedFor("a"), cacheKey: null });
-    await unknownUrl;
+    harness.pending[2].resolve({ parsed: parsedFor("a"), cacheKey: 'netease:a:128k' });
+    await downgrade;
   });
 
   it('同曲换音质由跨源录音回到原平台ID时清掉旧逐字歌词，延后元数据期间不串词', async () => {
     const target = song('original', { url: 'https://cdn.example.com/qq.mp3',
       lrc: '[1000,1000](1000,1000,0)前一录音' });
-    const h = createHarness({ queue: [target], currentSong: target });
+    const h = createHarness({ queue: [song('original')], currentSong: target });
     h.double.audio.src = target.url!;
     const previousBinding = { source: 'qq', id: 'cross-source', lyricId: 'qq-lyric' };
     h.double.refs.lyricBindings.current.set('netease:original', previousBinding);
     const done = executeSongPlayback(h.dependencies, target, '128k');
     await flushMicrotasks();
     expect(h.double.refs.lyricBindings.current.get('netease:original')).toBe(previousBinding);
-    h.pending[0].resolve({ parsed: parsedFor('original', { lrc: '' }), cacheKey: 'original-128k' });
+    h.pending[0].resolve({ parsed: parsedFor('original', { lrc: '' }), cacheKey: 'netease:original:128k' });
     await done;
     expect(h.double.refs.currentSong.current?.lrc).toBe('');
-    expect(h.double.refs.queue.current[0].lrc).toBe('');
+    expect(h.double.refs.queue.current[0].lrc).toBeUndefined();
     expect(h.double.refs.lyricBindings.current.get('netease:original')).toMatchObject({
       source: 'netease', id: 'original', lyricId: 'original',
     });
@@ -483,7 +483,6 @@ describe("executeSongPlayback 竞态与取消", () => {
     await executeSongPlayback(harness.dependencies, target);
 
     expect(harness.resolveParsedSong).not.toHaveBeenCalled();
-    expect(harness.double.refs.playRequestId.current).toBe(0);
-    expect(harness.preloadNextSong).toHaveBeenCalledTimes(1);
+    expect(harness.double.audio.load).not.toHaveBeenCalled();
   });
 });

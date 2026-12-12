@@ -6,7 +6,6 @@ import { PlayerProvider } from '../core/contexts/PlayerContext';
 import { ThemeProvider } from '../core/contexts/ThemeContext';
 import { invokeCommand, isTauri, toIpcError } from '../core/ipc';
 import { setLocalServerInfo } from '../core/services/config';
-import { verifyProxyAllowlist } from '../core/services/serverAllowlist';
 import { DialogProvider } from './components/DialogHost';
 import DesktopShell from './components/DesktopShell';
 import { DesktopShortcuts } from './components/DesktopShortcuts';
@@ -30,18 +29,14 @@ const viewPaths: Record<DesktopView, string> = {
   about: '/library/about',
 };
 
+const routeViews = (Object.keys(viewPaths) as DesktopView[])
+  .filter((view) => view !== 'home')
+  .sort((left, right) => viewPaths[right].length - viewPaths[left].length);
+
 const getViewFromPath = (fallback: DesktopView): DesktopView => {
   if (typeof window === 'undefined') return fallback;
   const path = window.location.pathname;
-  if (path.startsWith('/search')) return 'search';
-  if (path.startsWith('/library/playlists')) return 'playlists';
-  if (path.startsWith('/library/downloads')) return 'downloads';
-  if (path.startsWith('/library/sources')) return 'sources';
-  if (path.startsWith('/library/accounts')) return 'accounts';
-  if (path.startsWith('/library/settings')) return 'settings';
-  if (path.startsWith('/library/about')) return 'about';
-  if (path.startsWith('/library')) return 'favorites';
-  return fallback;
+  return routeViews.find((view) => path.startsWith(viewPaths[view])) ?? fallback;
 };
 
 export default function DesktopApp({ initialView = 'home' }: { initialView?: DesktopView }) {
@@ -59,8 +54,6 @@ export default function DesktopApp({ initialView = 'home' }: { initialView?: Des
         if (cancelled) return;
         setLocalServerInfo(info);
         setServerReady(true);
-        // 端口与令牌就位后才能带鉴权访问 /api/allowed-hosts；失败只告警，不阻断启动。
-        void verifyProxyAllowlist();
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -101,21 +94,14 @@ export default function DesktopApp({ initialView = 'home' }: { initialView?: Des
   useEffect(() => {
     if (!isTauri()) return;
 
-    const handleContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
+    const handleContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === 'F5' ||
-        (e.ctrlKey && e.key === 'r') ||
-        (e.ctrlKey && e.key === 'R') ||
-        (e.ctrlKey && e.shiftKey && e.key === 'I') ||
-        (e.ctrlKey && e.shiftKey && e.key === 'i') ||
-        (e.ctrlKey && e.shiftKey && e.key === 'R') ||
-        (e.ctrlKey && e.shiftKey && e.key === 'r')
-      ) {
-        e.preventDefault();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (event.key === 'F5' || (event.ctrlKey && (key === 'r' || (event.shiftKey && key === 'i')))) {
+        event.preventDefault();
       }
     };
 

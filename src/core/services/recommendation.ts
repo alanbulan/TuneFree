@@ -1,4 +1,4 @@
-import { invokeCommand } from '../ipc/commands';
+import { invokeCommand, type CommandMap } from '../ipc/commands';
 import { isTauri } from '../ipc/env';
 import type {
   LibraryDelta,
@@ -21,10 +21,10 @@ import { stripRuntimeSongFields } from './songStorage';
 import { notifyListeningEvidenceChanged } from './listeningPortrait';
 
 export const RECOMMENDATION_CHANGED_EVENT = 'tunefree:recommendation-changed';
-export type RecommendationChangeReason = 'config' | 'cleared';
+export type RecommendationChange = 'cleared' | { version: number; localRecommendationEnabled: boolean };
 let configCacheVersion = 0;
-const notifyRecommendationChanged = (reason: RecommendationChangeReason) => {
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(RECOMMENDATION_CHANGED_EVENT, { detail: reason }));
+const notifyRecommendationChanged = (detail: RecommendationChange) => {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(RECOMMENDATION_CHANGED_EVENT, { detail }));
 };
 
 const cacheRecommendationEnabled = (enabled: boolean) => {
@@ -81,23 +81,16 @@ export async function logRecommendationEvent(event: RecommendationEvent): Promis
   if (event.eventType === 'play_start') notifyListeningEvidenceChanged();
 }
 
-export async function syncRecommendationLibrary(snapshot: LibrarySnapshot): Promise<boolean> {
+export async function syncRecommendationLibrary({ snapshot, ...revision }: CommandMap['sync_recommendation_library']['args']): Promise<boolean> {
   if (!isTauri()) return false;
   const stableSnapshot = {
     ...snapshot, favorites: snapshot.favorites.map(stripRuntimeSongFields),
     playlists: snapshot.playlists.map((playlist) => ({ ...playlist, songs: playlist.songs.map(stripRuntimeSongFields) })),
-    queue: snapshot.queue.map(stripRuntimeSongFields),
-    currentSong: snapshot.currentSong ? stripRuntimeSongFields(snapshot.currentSong) : null,
     ...(snapshot.delta ? { delta: { ...snapshot.delta, upsertSongs: snapshot.delta.upsertSongs.map(stripRuntimeSongFields) } } : {}),
   };
-  const synced = await invokeCommand('sync_recommendation_library', { snapshot: stableSnapshot });
+  const synced = await invokeCommand('sync_recommendation_library', { ...revision, snapshot: stableSnapshot });
   if (synced) notifyListeningEvidenceChanged();
   return synced;
-}
-
-export async function getRecommendationJob(jobId: string): Promise<RecommendationJob | null> {
-  if (!isTauri()) return null;
-  return invokeCommand('get_recommendation_job', { jobId });
 }
 
 export async function getLatestRecommendationJob(): Promise<RecommendationJob | null> {
@@ -121,11 +114,6 @@ export async function getSimilarSongs(
   });
 }
 
-export async function dismissRecommendation(song: Song, reason?: string): Promise<void> {
-  if (!isTauri() || !isLocalRecommendationEnabled()) return;
-  await invokeCommand('dismiss_recommendation', { song: stripRuntimeSongFields(song), reason });
-}
-
 export async function saveRecommendationFeedback(
   feedback: RecommendationFeedback,
 ): Promise<void> {
@@ -138,36 +126,35 @@ export async function rebuildRecommendationIndex(): Promise<void> {
   await invokeCommand('rebuild_recommendation_index');
 }
 
+export const defaultLlmConfig: LlmConfigView = {
+  localRecommendationEnabled: true,
+  enabled: false,
+  baseUrl: '',
+  model: '',
+  timeoutMs: 60000,
+  maxCandidates: 80,
+  maxResults: 30,
+  cacheTtlSeconds: 86400,
+  uploadRecentEvents: false,
+  hasApiKey: false,
+  databaseSizeBytes: 0,
+  llmCacheEntries: 0,
+  lastError: null,
+};
+
 export async function getLlmConfig(): Promise<LlmConfigView> {
-  if (!isTauri()) {
-    return {
-      localRecommendationEnabled: true,
-      enabled: false,
-      baseUrl: '',
-      model: '',
-      timeoutMs: 60000,
-      maxCandidates: 80,
-      maxResults: 30,
-      cacheTtlSeconds: 86400,
-      uploadRecentEvents: false,
-      hasApiKey: false,
-      databaseSizeBytes: 0,
-      llmCacheEntries: 0,
-      lastError: null,
-    };
-  }
+  if (!isTauri()) return { ...defaultLlmConfig };
   const request = ++configCacheVersion;
   const config = await invokeCommand('get_llm_config');
   if (request === configCacheVersion) cacheRecommendationEnabled(config.localRecommendationEnabled);
   return config;
 }
 
-export async function saveLlmConfig(config: LlmConfigInput): Promise<void> {
+export async function saveLlmConfig(config: LlmConfigInput & { localRecommendationEnabled: boolean }): Promise<void> {
   if (!isTauri()) return;
   await invokeCommand('save_llm_config', { config });
-  configCacheVersion += 1;
-  if (config.localRecommendationEnabled !== undefined) cacheRecommendationEnabled(config.localRecommendationEnabled);
-  notifyRecommendationChanged('config');
+  cacheRecommendationEnabled(config.localRecommendationEnabled);
+  notifyRecommendationChanged({ version: ++configCacheVersion, localRecommendationEnabled: config.localRecommendationEnabled });
 }
 
 export async function testLlmProvider(config?: LlmConfigInput): Promise<LlmProviderTestResult> {

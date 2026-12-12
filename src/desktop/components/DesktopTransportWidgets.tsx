@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Lock } from 'lucide-react';
 import { usePlayerNowPlaying, usePlayerProgress } from '../../core/contexts/PlayerContext';
@@ -41,18 +41,30 @@ function MiniLyric({ onExpand }: { onExpand: () => void }) {
 export const TransportMiniLyric = memo(MiniLyric);
 
 function LyricToggle() {
-  const { showDesktopLyric, setShowDesktopLyric, lockDesktopLyric, setLockDesktopLyric, desktopLyricError } = useTheme();
+  const { showDesktopLyric, pendingDesktopLyric, setShowDesktopLyric, lockDesktopLyric, setLockDesktopLyric, desktopLyricError } = useTheme();
   const { showToast } = useToast();
+  const closing = useRef(false);
   useEffect(() => {
-    if (desktopLyricError) showToast(desktopLyricError, 'error');
-  }, [desktopLyricError, showToast]);
+    if (desktopLyricError) {
+      closing.current = false;
+      showToast(desktopLyricError, 'error');
+    } else if (closing.current && !showDesktopLyric) {
+      closing.current = false;
+      setLockDesktopLyric(false);
+      showToast('桌面歌词已关闭', 'success');
+    }
+  }, [desktopLyricError, showDesktopLyric, setLockDesktopLyric, showToast]);
   const state = !showDesktopLyric ? 'off' : lockDesktopLyric ? 'locked' : 'floating';
   const label = state === 'off' ? 'LRC' : state === 'floating' ? '浮动' : '锁定';
-  const title = state === 'off' ? '打开桌面歌词' :
-    state === 'floating' ? '锁定桌面歌词（鼠标穿透）' : '关闭桌面歌词';
-  const ariaLabel = state === 'off' ? '打开桌面歌词' :
-    state === 'floating' ? '锁定桌面歌词' : '关闭桌面歌词';
+  const busy = pendingDesktopLyric !== null;
+  const action = state === 'off' ? '打开' : state === 'floating' ? '锁定' : '关闭';
+  const ariaLabel = busy ? `取消${pendingDesktopLyric ? '打开' : '关闭'}桌面歌词` : `${action}桌面歌词`;
+  const title = state === 'floating' ? `${ariaLabel}（鼠标穿透）` : ariaLabel;
   const cycle = () => {
+    if (busy) {
+      closing.current = false;
+      setShowDesktopLyric(!pendingDesktopLyric); return;
+    }
     if (state === 'off') {
       setLockDesktopLyric(false); setShowDesktopLyric(true);
       return;
@@ -60,15 +72,16 @@ function LyricToggle() {
     if (state === 'floating') {
       setLockDesktopLyric(true); showToast('桌面歌词已锁定（鼠标穿透）', 'success'); return;
     }
-    setLockDesktopLyric(false); setShowDesktopLyric(false);
-    showToast('桌面歌词已关闭', 'success');
+    closing.current = true;
+    setShowDesktopLyric(false);
   };
   return (
-    <Tooltip label={`${title}；右击可单独${lockDesktopLyric ? '解锁' : '锁定'}`}>
-    <button type="button" className={`lyric-toggle-btn ${showDesktopLyric ? 'active' : ''} ${lockDesktopLyric ? 'locked' : ''}`}
-      aria-label={ariaLabel} onClick={cycle}
+    <Tooltip label={busy ? ariaLabel : `${title}；右击可单独${lockDesktopLyric ? '解锁' : '锁定'}`}>
+    <button type="button" className={`lyric-toggle-btn ${showDesktopLyric ? 'active' : ''} ${state === 'locked' ? 'locked' : ''}`}
+      aria-label={ariaLabel} aria-busy={busy} onClick={cycle}
       onContextMenu={(event) => {
         event.preventDefault();
+        if (busy) return;
         if (!showDesktopLyric) {
           setLockDesktopLyric(false); setShowDesktopLyric(true); return;
         }

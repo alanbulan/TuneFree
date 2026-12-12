@@ -142,6 +142,49 @@ async fn verified_platform_discovery_is_merged_ranked_and_persisted() {
 }
 
 #[tokio::test]
+async fn dismissed_recordings_never_reach_cloud_reranking_or_replace_live_versions() {
+    let _credentials = Credentials::new().await;
+    let model = LlmServer::contents(&[
+        r#"{"queries":[{"keyword":"新歌手","source":"qq","reason":"歌手偏好"}]}"#,
+        r#"{"items":[{"track_key":"qq:live","rank":1,"reason":"现场版"}]}"#,
+    ])
+    .await;
+    let platform = HttpsServer::start(json!([{
+        "host":"u.y.qq.com", "path":"/cgi-bin/musicu.fcg",
+        "body":json!({"req":{"data":{"body":{"song":{"list":[
+            {"mid":"blocked", "name":"同一首歌", "singer":[{"name":"新歌手"}]},
+            {"mid":"live", "name":"同一首歌 (Live)", "singer":[{"name":"新歌手"}]}
+        ]}}}}}).to_string()
+    }]));
+    let app = mock_app();
+    let mut task = prepared_task(&app, &model.base_url);
+    task.client = platform.client.clone();
+    let dismissed: RecSong = serde_json::from_value(json!({
+        "id":"other", "source":"netease", "name":"同一首歌", "artist":"新歌手", "album":"专辑"
+    }))
+    .unwrap();
+    {
+        let guard = task.conn.lock();
+        let key = catalog::upsert_track(&guard, &dismissed).unwrap();
+        guard.execute(
+            "INSERT INTO dismissed_recommendations(track_key,created_at,expires_at) VALUES(?1,0,?2)",
+            params![key, catalog::now_ms() + 60_000],
+        ).unwrap();
+    }
+    let (_sender, receiver) = watch::channel(false);
+    run_cloud_job(task.clone(), receiver).await;
+    let job = current_job(&task);
+    assert!(matches!(job.status, RecommendationJobStatus::Done));
+    assert_eq!(job.items[0].song.name, "同一首歌 (Live)");
+    assert!(job.items.iter().all(|item| item.song.id != "blocked"));
+    let calls = model.calls.lock();
+    assert_eq!(calls.len(), 2);
+    let payload = calls[1].to_string();
+    assert!(payload.contains("qq:live"));
+    assert!(!payload.contains("qq:blocked"));
+}
+
+#[tokio::test]
 async fn failed_reranking_preserves_the_previous_result_or_local_candidates() {
     let _credentials = Credentials::new().await;
     for has_previous_result in [false, true] {

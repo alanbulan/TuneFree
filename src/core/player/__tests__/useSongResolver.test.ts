@@ -161,12 +161,12 @@ describe("useSongResolver 解析缓存", () => {
 
     const { cacheKey } = await resolver.current.resolveParsedSong(target, "320k");
     for (let refresh = 0; refresh < MAX_URL_REFRESHES; refresh += 1) {
-      double.refs.activeParsedCacheKey.current = cacheKey;
+      double.refs.attempt.current.candidate = { cacheKey: cacheKey!, url: parsed('a').url! };
       expect(recovery.current.retryCachedSongResolution(target, "320k")).toBe(true);
     }
     expect(double.refs.parsedSongCache.current.has(cacheKey as string)).toBe(false);
-    expect(double.refs.playSong.current).toHaveBeenCalledWith(target, "320k");
-    double.refs.activeParsedCacheKey.current = cacheKey;
+    expect(double.refs.playSong.current).toHaveBeenCalledWith(target, "320k", 'retryRefresh');
+    double.refs.attempt.current.candidate = { cacheKey: cacheKey!, url: parsed('a').url! };
     expect(recovery.current.retryCachedSongResolution(target, "320k")).toBe(false);
   });
 });
@@ -198,19 +198,17 @@ describe("useSongResolver 预加载", () => {
     expect(api.parseSongFull.mock.calls[1][2]).toBe("flac");
   });
 
-  it("预加载结果写回队列，且重复补丁不制造新的队列引用", async () => {
+  it("预加载只在有新封面时写回队列，地址和歌词留在缓存", async () => {
     const first = song("a");
     const next = song("b");
     const double = createRuntimeDouble({ queue: [first, next] });
-    api.parseSongFull.mockResolvedValue(parsed("b"));
+    api.parseSongFull.mockResolvedValue(parsed("b", { pic: 'https://cdn.test/cover.jpg' }));
     const resolver = mountResolver(double);
 
     resolver.current.preloadNextSong(first);
     await flush();
     expect(double.queueWrites()).toBe(1);
-    expect(double.refs.queue.current[1]).toMatchObject({
-      id: "b", url: "https://cdn.example.com/b.mp3", lrc: "[00:01.00]b",
-    });
+    expect(double.refs.queue.current[1]).toEqual({ ...next, pic: 'https://cdn.test/cover.jpg' });
 
     // 第二轮补丁不带来任何字段变化，必须返回原引用，否则会触发 setQueue → effect → 再预加载。
     double.refs.preloadedResolutionKey.current = null;
@@ -250,7 +248,10 @@ describe("useSongResolver 预加载", () => {
     api.parseSongFull.mockResolvedValue(parsed("b"));
     resolver.current.preloadNextSong(first);
     await flush();
-    expect(double.refs.queue.current[1]).toMatchObject({ url: "https://cdn.example.com/b.mp3" });
+    expect(double.refs.queue.current[1]).toEqual(song('b'));
+    expect(double.queueWrites()).toBe(0);
+    expect((await resolver.current.resolveParsedSong(song('b'), '320k')).parsed?.url).toBe('https://cdn.example.com/b.mp3');
+    expect(api.parseSongFull).toHaveBeenCalledTimes(2);
   });
 
   it("队列只剩当前歌曲时不做预加载", async () => {

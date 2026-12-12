@@ -5,11 +5,11 @@ const APP_COMMANDS: &[&str] = &[
     "download_song_to_local",
     "cancel_download",
     "scan_download_dir",
+    "get_download_summary",
     "delete_download_file",
     "resolve_local_playback",
     "open_download_dir",
     "get_download_dir",
-    "get_default_download_dir",
     "reset_download_dir",
     "select_download_dir",
     // 系统、更新与窗口控制
@@ -31,10 +31,8 @@ const APP_COMMANDS: &[&str] = &[
     "generate_listening_portrait",
     "sync_recommendation_library",
     "get_similar_songs",
-    "get_recommendation_job",
     "get_latest_recommendation_job",
     "refresh_recommendations",
-    "dismiss_recommendation",
     "save_recommendation_feedback",
     "rebuild_recommendation_index",
     "get_llm_config",
@@ -54,6 +52,7 @@ const APP_COMMANDS: &[&str] = &[
     "list_platform_playlists",
     "import_platform_playlist",
     "preview_platform_playlist",
+    "cancel_platform_playlist",
     "resolve_platform_account_url",
 ];
 

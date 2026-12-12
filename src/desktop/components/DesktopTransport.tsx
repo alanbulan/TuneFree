@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import {
   CloseIcon,
   DownloadIcon,
@@ -12,7 +12,7 @@ import {
   RepeatOneIcon,
   ShuffleIcon,
 } from '../../core/components/Icons';
-import { useLibrary } from '../../core/contexts/LibraryContext';
+import { useFavoriteAction } from '../hooks/useFavoriteAction';
 import {
   usePlayerActions,
   usePlayerNowPlaying,
@@ -22,37 +22,29 @@ import {
 import { Radio } from 'lucide-react';
 import AudioVisualizer from '../../core/components/AudioVisualizer';
 import CoverArt from './CoverArt';
-import { useToast } from './ToastHost';
+import type { SimilarPlayback } from './DesktopPlayers';
 import ConnectedProgressSlider from './ConnectedProgressSlider';
 import { useSongDownload } from '../hooks/useSongDownload';
 import QualitySelector from './QualitySelector';
 import Tooltip from './Tooltip';
 import PlaybackOriginLabel from './PlaybackOriginLabel';
-import {
-  attachRecommendationMeta,
-  getSimilarSongs,
-  recommendationFeedbackFromSong,
-  saveRecommendationFeedback,
-} from '../../core/services/recommendation';
 import { DesktopLyricToggle, TransportMiniLyric } from './DesktopTransportWidgets';
 import { extractCoverPalette, getCachedCoverPalette } from '../utils/coverPalette';
 
 interface DesktopTransportProps {
   onExpand: () => void;
+  similar: SimilarPlayback;
   /** 全屏播放器打开时底栏被完全遮挡，据此停掉这里的可视化绘制。 */
   suspended?: boolean;
 }
 
-export default function DesktopTransport({ onExpand, suspended = false }: DesktopTransportProps) {
+export default function DesktopTransport({ onExpand, similar, suspended = false }: DesktopTransportProps) {
   const { currentSong, isPlaying, isLoading, playbackOrigin } = usePlayerNowPlaying();
   const { playMode } = usePlayerPlayMode();
   const { audioQuality } = usePlayerSettings();
-  const { toggleFavorite, isFavorite } = useLibrary();
-  const { togglePlay, playNext, playPrev, togglePlayMode, setAudioQuality, playQueue } = usePlayerActions();
-  const { showToast } = useToast();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
+  const { togglePlay, playNext, playPrev, togglePlayMode, setAudioQuality } = usePlayerActions();
   const { isDownloading, isCancelling, downloadProgress, handleDownload, cancelDownload } = useSongDownload();
-
-  const [loadingSimilar, setLoadingSimilar] = useState(false);
 
   // 切歌时预先提取并缓存 32×32 缩略图与氛围色，点开全屏播放器时首帧即可同步命中。
   useEffect(() => {
@@ -63,31 +55,7 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
     return () => controller.abort();
   }, [currentSong?.pic]);
 
-  const handleStartSimilarFlow = async () => {
-    if (!currentSong || loadingSimilar) return;
-    setLoadingSimilar(true);
-    showToast(`正在寻找《${currentSong.name}》的相似歌曲…`, 'info');
-    try {
-      const items = await getSimilarSongs(currentSong, { limit: 20 });
-      const songs = attachRecommendationMeta(items);
-      if (songs.length === 0) {
-        showToast('未找到相似歌曲，换首其它歌曲试试吧', 'info');
-      } else {
-        const first = songs[0];
-        const feedback = first ? recommendationFeedbackFromSong(first, 'play', 'similar') : null;
-        if (feedback) void saveRecommendationFeedback(feedback).catch(() => {});
-        await playQueue(songs, songs[0]);
-        showToast(`已载入 ${songs.length} 首相似歌曲`, 'success');
-      }
-    } catch (err) {
-      console.error(err);
-      showToast('开启相似歌曲流失败，请稍后再试', 'error');
-    } finally {
-      setLoadingSimilar(false);
-    }
-  };
-
-  const favoriteActive = !!currentSong && isFavorite(currentSong.id, currentSong.source);
+  const favoriteActive = isFavorite(currentSong);
   const modeIcon =
     playMode === 'shuffle' ? (
       <ShuffleIcon size={17} />
@@ -96,15 +64,6 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
     ) : (
       <RepeatIcon size={17} />
     );
-  const handleToggleFavorite = () => {
-    if (!currentSong) return;
-    const wasFavorite = isFavorite(currentSong.id, currentSong.source);
-    if (!toggleFavorite(currentSong)) return;
-    showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-      label: '撤销',
-      onClick: () => currentSong && toggleFavorite(currentSong),
-    });
-  };
 
   return (
     <div className="transport mini-player">
@@ -161,10 +120,10 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
               type="button"
               className="ai-radar-btn-mini"
               aria-label="播放相似音乐"
-              onClick={handleStartSimilarFlow}
-              disabled={loadingSimilar}
+              onClick={similar.start}
+              disabled={similar.pending}
             >
-              {loadingSimilar ? (
+              {similar.pending ? (
                 <span className="ai-radar-btn-pending">…</span>
               ) : (
                 <Radio size={14} aria-hidden="true" />
@@ -177,7 +136,7 @@ export default function DesktopTransport({ onExpand, suspended = false }: Deskto
           className={`icon-button transport-like-button ${favoriteActive ? 'active' : ''}`}
           aria-label={favoriteActive ? '取消喜欢' : '喜欢当前歌曲'}
           disabled={!currentSong}
-          onClick={handleToggleFavorite}
+          onClick={() => handleFavorite(currentSong)}
         >
           {favoriteActive ? <HeartFillIcon size={16} /> : <HeartIcon size={16} />}
         </button>

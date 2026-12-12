@@ -68,20 +68,19 @@ fn should_forward_response_header(name: &HeaderName, connection_tokens: &HashSet
         && !normalized.starts_with("access-control-")
 }
 
-/// 仅允许精确匹配的 API 主机（禁止泛子域访问 gdstudio / sayqz 等第三方服务）。
-const EXACT_ALLOWED_HOSTS: [&str; 22] = [
+const API_HOSTS: &[&str] = &[
     "music.163.com",
     "interface.music.163.com",
     "interface3.music.163.com",
     "u.y.qq.com",
     "c.y.qq.com",
     "shc.y.qq.com",
-    "y.gtimg.cn",
+    "kuwo.cn",
     "search.kuwo.cn",
     "www.kuwo.cn",
     "artistpicserver.kuwo.cn",
     "kbangserver.kuwo.cn",
-    "kwcdn.kuwo.cn",
+    "nplserver.kuwo.cn",
     "mobi.kuwo.cn",
     "nmobi.kuwo.cn",
     "musicpay.kuwo.cn",
@@ -94,50 +93,21 @@ const EXACT_ALLOWED_HOSTS: [&str; 22] = [
     "c.musicapp.migu.cn",
 ];
 
-/// 允许精确匹配及点边界子域匹配的媒体 CDN 主机。
-const SUFFIX_ALLOWED_HOSTS: [&str; 5] = [
-    "kuwo.cn",
-    "sycdn.kuwo.cn",
-    "hdslb.com",
-    "music.126.net",
-    "qqmusic.qq.com",
-];
+const BINARY_HOSTS: &[&str] = &["newlyric.kuwo.cn", "y.gtimg.cn"];
+const MEDIA_DOMAINS: &[&str] = &["kuwo.cn", "hdslb.com", "music.126.net", "qqmusic.qq.com"];
 
-/// Whitelist of host domains exposed by `/api/allowed-hosts` for frontend startup checks.
-const ALLOWED_HOSTS: [&str; 27] = [
-    "music.163.com",
-    "interface.music.163.com",
-    "interface3.music.163.com",
-    "u.y.qq.com",
-    "c.y.qq.com",
-    "shc.y.qq.com",
-    "y.gtimg.cn",
-    "search.kuwo.cn",
-    "www.kuwo.cn",
-    "kuwo.cn",
-    "artistpicserver.kuwo.cn",
-    "kbangserver.kuwo.cn",
-    "kwcdn.kuwo.cn",
-    "mobi.kuwo.cn",
-    "nmobi.kuwo.cn",
-    "musicpay.kuwo.cn",
-    "m.kuwo.cn",
-    "music-api.gdstudio.xyz",
-    "music.gdstudio.org",
-    "music-api.gdstudio.org",
-    "tunehub.sayqz.com",
-    "complexsearch.kugou.com",
-    "c.musicapp.migu.cn",
-    "hdslb.com",
-    "music.126.net",
-    "qqmusic.qq.com",
-    "sycdn.kuwo.cn",
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetKind {
+    Api,
+    Binary,
+    Media,
+}
 
-/// Returns the proxy host whitelist for the `/api/allowed-hosts` endpoint,
-/// letting the frontend self-check instead of keeping a manual copy.
-pub(crate) fn allowed_hosts() -> &'static [&'static str] {
-    &ALLOWED_HOSTS
+pub(crate) fn allowed_hosts() -> Vec<&'static str> {
+    let mut hosts = [API_HOSTS, BINARY_HOSTS, MEDIA_DOMAINS].concat();
+    hosts.sort_unstable();
+    hosts.dedup();
+    hosts
 }
 
 fn matches_dot_boundary(host: &str, domain: &str) -> bool {
@@ -147,25 +117,22 @@ fn matches_dot_boundary(host: &str, domain: &str) -> bool {
             && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
 }
 
-fn is_media_cdn_host(host: &str) -> bool {
-    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
-    SUFFIX_ALLOWED_HOSTS
+fn target_kind(host: &str) -> Option<TargetKind> {
+    let host = host.trim_end_matches('.');
+    if API_HOSTS.contains(&host) {
+        return Some(TargetKind::Api);
+    }
+    if BINARY_HOSTS.contains(&host) {
+        return Some(TargetKind::Binary);
+    }
+    MEDIA_DOMAINS
         .iter()
-        .any(|&allowed| matches_dot_boundary(&normalized, allowed))
+        .any(|domain| matches_dot_boundary(host, domain))
+        .then_some(TargetKind::Media)
 }
 
-/// Checks if `host` is in the allowed-hosts whitelist.
-///
-/// Exact API hosts match only verbatim; media CDN hosts match exact domains
-/// and dot-boundary subdomains.
 pub(crate) fn is_allowed_host(host: &str) -> bool {
-    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
-    EXACT_ALLOWED_HOSTS
-        .iter()
-        .any(|&allowed| normalized == allowed)
-        || SUFFIX_ALLOWED_HOSTS
-            .iter()
-            .any(|&allowed| matches_dot_boundary(&normalized, allowed))
+    target_kind(&host.to_ascii_lowercase()).is_some()
 }
 
 /// Query parameters for the CORS proxy endpoint.
@@ -202,10 +169,21 @@ fn upstream_referer(host: &str, parsed_url: &reqwest::Url) -> String {
 async fn build_proxy_response(
     resp: reqwest::Response,
     parts: axum::http::request::Parts,
-    streaming_media: bool,
+    target: TargetKind,
     max_api_bytes: usize,
     max_media_bytes: usize,
 ) -> Response {
+    let status = resp.status();
+    if !status.is_success() {
+        let mut headers = collect_forwarded_response_headers(resp.headers());
+        headers.remove("content-length");
+        let body = read_bounded_bytes(resp, max_api_bytes.min(8192))
+            .await
+            .unwrap_or_default();
+        return (status, headers, body).into_response();
+    }
+    let streaming_media = target == TargetKind::Media
+        && resp.url().host_str().and_then(target_kind) == Some(TargetKind::Media);
     let max_bytes = if streaming_media {
         max_media_bytes
     } else {
@@ -223,7 +201,6 @@ async fn build_proxy_response(
             .into_response();
     }
 
-    let status = resp.status();
     let response_headers = collect_forwarded_response_headers(resp.headers());
     let body = if streaming_media {
         // 复用挂载在路由上的 DefaultBodyLimit 限制流式媒体体上限，避免整首无损音频进内存。
@@ -292,13 +269,13 @@ async fn handle_cors_proxy_with_limits(
     }
 
     let host = match parsed_url.host_str() {
-        Some(h) => h.trim_end_matches('.').to_ascii_lowercase(),
+        Some(host) => host.trim_end_matches('.'),
         None => return (StatusCode::BAD_REQUEST, "Target URL missing host").into_response(),
     };
 
-    if !is_allowed_host(&host) {
+    let Some(target) = target_kind(host) else {
         return (StatusCode::FORBIDDEN, format!("Host not allowed: {}", host)).into_response();
-    }
+    };
 
     let body = if method != Method::GET && method != Method::HEAD {
         match to_bytes(req_body, MAX_PROXY_REQUEST_BYTES).await {
@@ -329,10 +306,10 @@ async fn handle_cors_proxy_with_limits(
         "User-Agent",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
     );
-    req_builder = req_builder.header("Referer", upstream_referer(&host, &parsed_url));
+    req_builder = req_builder.header("Referer", upstream_referer(host, &parsed_url));
 
     if matches!(
-        host.as_str(),
+        host,
         "music-api.gdstudio.xyz" | "music.gdstudio.org" | "music-api.gdstudio.org"
     ) {
         req_builder = req_builder.header("Accept", "application/json,text/plain,*/*");
@@ -343,16 +320,7 @@ async fn handle_cors_proxy_with_limits(
     }
 
     match req_builder.send().await {
-        Ok(resp) => {
-            build_proxy_response(
-                resp,
-                parts,
-                is_media_cdn_host(&host),
-                max_api_bytes,
-                max_media_bytes,
-            )
-            .await
-        }
+        Ok(resp) => build_proxy_response(resp, parts, target, max_api_bytes, max_media_bytes).await,
         Err(e) => {
             // reqwest error strings can embed upstream URLs and tokens; strip URL before logging.
             log::warn!("Proxy upstream request failed: {}", e.without_url());

@@ -1,7 +1,7 @@
 import { throwIfAborted } from './proxy';
 import { Song, TopList } from "../types";
 import {
-  aggregatePlatforms,
+  liveSearchPlatforms,
   getTopListDetail as getRegistryTopListDetail,
   getTopLists as getRegistryTopLists,
   searchSongs as searchRegistrySongs,
@@ -31,7 +31,6 @@ export const searchSongs = async (
 };
 
 export interface AggregateSearchOptions {
-  includeExtendedSources?: boolean;
   signal?: AbortSignal;
   onPartial?: (songs: Song[], failedSources: string[]) => void;
 }
@@ -48,30 +47,36 @@ const interleaveSearchResults = (results: Song[][]): Song[] => {
   return merged;
 };
 
-/** 聚合搜索：参与的平台来自注册表（core 常开，extended 由开关控制）。 */
 export const searchAggregate = async (
   keyword: string, page: number = 1, options: AggregateSearchOptions = {},
 ): Promise<Song[]> => {
   throwIfAborted(options.signal);
-  const platforms = aggregatePlatforms(options.includeExtendedSources === true);
+  const platforms = liveSearchPlatforms();
   const results: Song[][] = platforms.map(() => []);
   const failedSources: string[] = [];
-  let succeeded = 0;
+  let merged: Song[] = [];
   await Promise.all(platforms.map(async (platform, index) => {
+    let songs: Song[];
     try {
-      results[index] = await searchSongs(keyword, platform, page, options.signal);
-      succeeded += 1;
+      songs = await searchSongs(keyword, platform, page, options.signal);
     } catch (error) {
       throwIfAborted(options.signal);
       failedSources.push(platform);
       console.warn(`搜索音源 ${platform} 失败`, error);
+      options.onPartial?.(merged, [...failedSources]);
+      return;
     }
     throwIfAborted(options.signal);
-    options.onPartial?.(interleaveSearchResults(results), [...failedSources]);
+    if (!songs.length) return;
+    results[index] = songs;
+    if (options.onPartial) {
+      merged = interleaveSearchResults(results);
+      options.onPartial(merged, [...failedSources]);
+    }
   }));
   throwIfAborted(options.signal);
-  if (succeeded === 0) throw new Error('所有搜索音源均暂不可用，请稍后重试');
-  return interleaveSearchResults(results);
+  if (failedSources.length === platforms.length) throw new Error('所有搜索音源均暂不可用，请稍后重试');
+  return options.onPartial ? merged : interleaveSearchResults(results);
 };
 
 export const getTopLists = async (platform: string): Promise<TopList[]> =>

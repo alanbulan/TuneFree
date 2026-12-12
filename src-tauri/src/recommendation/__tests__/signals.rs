@@ -108,10 +108,15 @@ fn local_ranking_respects_seed_quality_and_exclusions_with_deterministic_ties() 
         [],
     )
     .unwrap();
-    let candidates = recall::collect_candidates(&conn, Some(&seed), 10).unwrap();
     conn.execute("INSERT INTO dismissed_recommendations(track_key,created_at,expires_at) VALUES('qq:1',0,?1)",[catalog::now_ms()+60000]).unwrap();
     events::insert_event(&conn, &event(2, "play_complete")).unwrap();
-    let ranked = rank::rank_candidates(&conn, candidates, Some(&seed)).unwrap();
+    let tokens = profile::top_profile_tokens(&conn, 30).unwrap();
+    let candidates = recall::collect_candidates(&conn, None, &tokens, 10).unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert!(candidates
+        .iter()
+        .all(|item| item.track_key != "qq:1" && item.track_key != "qq:2"));
+    let ranked = rank::rank_candidates(candidates, Some(&seed), &tokens);
     assert_eq!(ranked.len(), 3);
     assert!(ranked
         .iter()
@@ -134,4 +139,49 @@ fn local_ranking_respects_seed_quality_and_exclusions_with_deterministic_ties() 
     for id in [json!(u64::MAX), json!(1.5), json!(true), json!(null)] {
         assert_eq!(catalog::id_to_string(&id), id.to_string());
     }
+}
+
+#[test]
+fn completed_recordings_are_skipped_across_sources_for_two_hours() {
+    let conn = database();
+    let mut alternate = song(1);
+    alternate.source = "netease".into();
+    catalog::upsert_track(&conn, &alternate).unwrap();
+    catalog::upsert_track(&conn, &song(2)).unwrap();
+    let completed = events::insert_event(&conn, &event(1, "play_complete")).unwrap();
+    let candidates = recall::collect_candidates(&conn, None, &[], 10).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].track_key, "qq:2");
+    conn.execute(
+        "UPDATE play_events SET created_at = ?1 WHERE id = ?2",
+        params![catalog::now_ms() - 2 * 60 * 60 * 1000, completed.id],
+    )
+    .unwrap();
+    let restored = recall::collect_candidates(&conn, None, &[], 10).unwrap();
+    assert_eq!(restored.len(), 3);
+}
+
+#[test]
+fn a_dismissed_match_cannot_distort_other_scores_or_tie_breaking() {
+    let conn = database();
+    let seed = song(0);
+    for index in 1..=3 {
+        catalog::upsert_track(&conn, &song(index)).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO item_cooccurrence VALUES ('qq:0', 'qq:1', 100, 0),
+         ('qq:0', 'qq:2', 2, 0), ('qq:0', 'qq:3', 2, 0)",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO dismissed_recommendations(track_key,created_at,expires_at) VALUES('qq:1',0,?1)",
+        [catalog::now_ms() + 60_000],
+    )
+    .unwrap();
+    let candidates = recall::collect_candidates(&conn, Some(&seed), &[], 10).unwrap();
+    let ranked = rank::rank_candidates(candidates, Some(&seed), &[]);
+    assert_eq!(ranked.len(), 2);
+    assert_eq!(ranked[0].track_key, "qq:2");
+    assert_eq!(ranked[1].track_key, "qq:3");
+    assert!(ranked.iter().all(|candidate| candidate.itemcf_score == 1.0));
 }

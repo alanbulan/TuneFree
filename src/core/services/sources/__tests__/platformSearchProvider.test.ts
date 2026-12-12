@@ -15,12 +15,11 @@ describe('platformSearchProvider', () => {
     mocks.searchMigu.mockReset().mockResolvedValue([miguSong]);
   });
 
-  it('只声明搜索能力：没有解析与歌词，并标记为扩展源', () => {
+  it('只声明搜索能力，跨源解析需有自定义音源', () => {
     expect(platformSearchProvider.platforms).toEqual([]);
     expect(platformSearchProvider.searchPlatforms).toEqual(['kugou', 'migu']);
     expect(platformSearchProvider.getUrl).toBeUndefined();
     expect(platformSearchProvider.getLyrics).toBeUndefined();
-    expect(platformSearchProvider.searchTier).toBe('extended');
     // kg / mg 没有内置解析入口，只有存在自定义音源时才值得参与兜底
     expect(platformSearchProvider.fallback).toBe('with-custom');
   });

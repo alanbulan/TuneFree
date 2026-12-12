@@ -1,4 +1,4 @@
-import { SELF_HOSTED_PROXY } from './config';
+import { localMediaUrl } from './config';
 import { stableMusicUrl } from './musicUrl';
 
 /** 仅声明稳定的公共媒体 CDN；自定义音源地址保持原样，后端仍校验相同白名单。 */
@@ -14,7 +14,7 @@ export const normalizeProxyPlayableUrl = (value: string): string => {
   let url: URL;
   try { url = new URL(stable); } catch { return value; }
   if (!['http:', 'https:'].includes(url.protocol) || !covered(url.hostname)) return value;
-  return `${SELF_HOSTED_PROXY}${encodeURIComponent(stable)}`;
+  return localMediaUrl(stable);
 };
 
 export const canAnalyseMediaUrl = (value: string): boolean => {

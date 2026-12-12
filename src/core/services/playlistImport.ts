@@ -1,9 +1,11 @@
-import { Song } from "../types";
+import type { Song } from "../types";
 import { FORBIDDEN_HEADERS } from "./config";
 import { proxyFetch, proxyFetchJson, proxyFetchJsonWithValidator } from "./proxy";
 import { qqMusicuFetch } from "./qq";
-import { batchFetchKuwoCovers } from "./kuwo";
-import { fixUrl, normalizeSongs } from "./utils";
+import { parseKuwoResponse } from "./kuwo";
+import { findId, fixUrl, normalizeSongs } from "./utils";
+import { getPlatformSongDuration } from './songDuration';
+import { stripRuntimeSongFields } from './songStorage';
 import {
   PlaylistImportError,
   TUNEHUB_API_BASE,
@@ -23,16 +25,9 @@ export {
   type PlaylistImportErrorCode,
 } from './playlistImportInput';
 
-// ==============================
-// 在线歌单导入（与 Flutter 版 playlist_import_repository 对齐）
-// 直连 netease / qq / kuwo 歌单接口，失败时回落 TuneHub methods 描述符。
-// ==============================
-
-// ==============================
-// 直连：网易云歌单（v6 detail，tracks 截断时按 trackIds 分批补齐）
-// ==============================
-
 const NETEASE_SONG_DETAIL_BATCH = 100;
+const PAGE_SIZE = 500;
+const MAX_SONGS = 10_000;
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
@@ -40,156 +35,157 @@ const asRecord = (value: unknown): Record<string, unknown> | null =>
 const asRecordArray = (value: unknown): Record<string, unknown>[] =>
   Array.isArray(value) ? (value as Record<string, unknown>[]) : [];
 
-const neteaseSongFromTrack = (raw: unknown): Song => {
-  const s = asRecord(raw) ?? {};
-  const artists = Array.isArray(s.ar) ? s.ar : Array.isArray(s.artists) ? s.artists : [];
-  const album = asRecord(s.al) ?? asRecord(s.album);
+const totalCount = (raw: unknown): number | undefined => {
+  if (raw === null || raw === undefined) return undefined;
+  const count = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > MAX_SONGS) {
+    throw new PlaylistImportError('remoteFormat');
+  }
+  return count;
+};
+
+const playlistResult = (
+  name: string, songs: Song[], missing: number | null, unavailable: number, duplicates: number,
+  retry?: () => Promise<ImportedPlaylistPayload>,
+): ImportedPlaylistPayload => {
+  if (missing === 0 && !unavailable && !duplicates) return { name, songs };
+  return { name, songs, gaps: { missing, unavailable, duplicates, retry } };
+};
+
+const neteaseSongFromTrack = (track: Record<string, unknown>): Song | null => {
+  if (!track.name || Number(asRecord(track.privilege)?.st ?? track.st) < 0) return null;
+  const artists = asRecordArray(track.ar ?? track.artists);
+  const album = asRecord(track.al ?? track.album);
   return {
-    id: String(s.id),
-    name: String(s.name || ""),
-    artist: artists.map((a) => String(asRecord(a)?.name ?? "")).join(", "),
+    id: String(track.id),
+    name: String(track.name),
+    artist: artists.map((artist) => artist?.name).join(", "),
     album: String(album?.name || ""),
     pic: fixUrl(String(album?.picUrl || "")),
-    source: "netease" as const,
+    source: "netease",
+    durationSeconds: getPlatformSongDuration(track, 'netease'),
   };
 };
 
-const fetchNeteaseSongsByIds = async (ids: string[]): Promise<Song[]> => {
-  const result: Song[] = [];
-  for (let i = 0; i < ids.length; i += NETEASE_SONG_DETAIL_BATCH) {
-    const batch = ids.slice(i, i + NETEASE_SONG_DETAIL_BATCH);
-    try {
-      const data = asRecord(await proxyFetchJson(
-        `https://music.163.com/api/song/detail?ids=[${batch.join(",")}]`,
-      ));
-      const songs = data?.songs;
-      if (Array.isArray(songs)) {
-        result.push(...songs.map(neteaseSongFromTrack));
+const importNeteasePlaylist = (id: string, playlist: Record<string, unknown>) => {
+  const tracks = asRecordArray(playlist.tracks);
+  const order = asRecordArray(playlist.trackIds);
+  const expected = totalCount(playlist.trackCount);
+  const ids = (order.length ? order : tracks).map((item) => String(item?.id));
+  const total = expected ?? ids.length;
+  if (ids.length > MAX_SONGS || ids.some((key) => !/^[1-9]\d*$/.test(key))) throw new PlaylistImportError('remoteFormat');
+  const keys = [...new Set(ids)];
+  const byId = new Map<string, Song | null>();
+  for (const track of tracks) if (track) byId.set(String(track.id), neteaseSongFromTrack(track));
+
+  const complete = async (): Promise<ImportedPlaylistPayload> => {
+    const pending = keys.filter((key) => !byId.has(key));
+    for (let start = 0; start < pending.length; start += NETEASE_SONG_DETAIL_BATCH) {
+      const batch = pending.slice(start, start + NETEASE_SONG_DETAIL_BATCH);
+      const details = asRecord(await proxyFetchJson(
+        `https://music.163.com/api/song/detail?ids=[${batch.join(',')}]`,
+      ).catch(() => null));
+      const requested = new Set(batch);
+      for (const track of asRecordArray(details?.songs)) {
+        const key = String(track?.id);
+        if (requested.has(key)) byId.set(key, neteaseSongFromTrack(track));
       }
-    } catch {
-      /* 跳过失败批次，部分结果依然可用 */
     }
-  }
-  return result;
+    const songs: Song[] = [];
+    let unavailable = 0;
+    for (const key of keys) {
+      const track = byId.get(key);
+      if (track) songs.push(track);
+      else if (track === null) unavailable++;
+    }
+    const unresolved = keys.length - songs.length - unavailable;
+    const missing = total < ids.length || (!order.length && expected === undefined)
+      ? null : total - ids.length + unresolved;
+    return playlistResult(String(playlist.name || id), songs, missing, unavailable, ids.length - keys.length,
+      unresolved ? complete : undefined);
+  };
+  return complete();
 };
 
-const importNeteasePlaylist = async (
-  id: string,
-): Promise<ImportedPlaylistPayload | null> => {
-  const data = asRecord(await proxyFetchJson(
-    `https://music.163.com/api/v6/playlist/detail?id=${id}&n=1000`,
-  ));
-  const playlist = asRecord(data?.playlist);
-  if (!playlist) return null;
+const unwrapJsonp = (text: string) => text.match(/^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s)?.[1] ?? text;
 
-  const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
-  const songs: Song[] = tracks.map(neteaseSongFromTrack);
-
-  // tracks 被接口截断时，用 trackIds 走 song/detail 分批补齐
-  const allTrackIds: string[] = Array.isArray(playlist.trackIds)
-    ? playlist.trackIds.map((t) => String(asRecord(t)?.id ?? "")).filter(Boolean)
-    : [];
-  if (allTrackIds.length > songs.length) {
-    const existing = new Set(songs.map((s) => String(s.id)));
-    const missing = allTrackIds.filter((tid) => !existing.has(tid));
-    songs.push(...(await fetchNeteaseSongsByIds(missing)));
+const fetchPage = async (source: 'qq' | 'kuwo', id: string, offset: number, page: number) => {
+  if (source === 'qq') {
+    return qqMusicuFetch({
+      module: 'srf_diss_info.DissInfoServer', method: 'CgiGetDiss',
+      param: { disstid: /^\d+$/.test(id) ? Number(id) : id, dirid: 0, song_begin: offset, song_num: PAGE_SIZE },
+    });
   }
-
-  if (songs.length === 0) return null;
-  return { name: String(playlist.name || id), songs };
+  const response = await proxyFetch(
+    `https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=${id}&pn=${page}&rn=${PAGE_SIZE}&encode=utf-8&keyset=pl2012&identity=kuwo`,
+  );
+  return response?.ok ? asRecord(parseKuwoResponse(unwrapJsonp(await response.text()))) : null;
 };
 
-// ==============================
-// 直连：QQ 音乐歌单（srf_diss_info CgiGetDiss，单次最多 500 首）
-// ==============================
-
-const importQQPlaylist = async (
-  id: string,
-): Promise<ImportedPlaylistPayload | null> => {
-  const numericId = /^\d+$/.test(id) ? Number(id) : id;
-  const data = await qqMusicuFetch({
-    module: "srf_diss_info.DissInfoServer",
-    method: "CgiGetDiss",
-    param: {
-      disstid: numericId,
-      dirid: 0,
-      song_begin: 0,
-      song_num: 500,
-    },
+const importSongs = (rows: Record<string, unknown>[], source: string): Song[] => {
+  const valid = rows.flatMap((row) => {
+    const track = asRecord(row?.songInfo ?? row?.data ?? row);
+    if (!track || !(track.name || track.title || track.songname)) return [];
+    const key = findId(track, source);
+    if (!key || !/^[\w-]+$/.test(key)) return [];
+    if (source === 'kuwo') {
+      const rid = key.replace(/^MUSIC_/, '');
+      return /^[1-9]\d*$/.test(rid) ? [{ ...track, rid }] : [];
+    }
+    return [track];
   });
-  if (!data) return null;
-
-  const nested = asRecord(data.data);
-  const list = asRecordArray(
-    data.songlist ||
-      data.songList ||
-      nested?.songlist ||
-      nested?.songList,
-  );
-  const songs = normalizeSongs(list, "qq");
-  if (songs.length === 0) return null;
-
-  const name =
-    asRecord(data.dirinfo)?.title ||
-    asRecord(data.dirInfo)?.title ||
-    data.title ||
-    data.name ||
-    id;
-  return { name: String(name), songs };
+  return normalizeSongs(valid, source).map(stripRuntimeSongFields);
 };
 
-// ==============================
-// 直连：酷我歌单（nplserver pl.svc，单引号 dict 容错）
-// ==============================
-
-const fetchTolerantJson = async (rawUrl: string): Promise<unknown> => {
-  const resp = await proxyFetch(rawUrl);
-  if (!resp) return null;
-  const text = await resp.text();
-  try {
-    return JSON.parse(text);
-  } catch {
-    /* 继续尝试 */
-  }
-  try {
-    return JSON.parse(text.replace(/'/g, '"'));
-  } catch {
-    /* 继续尝试 */
-  }
-  const m = text.match(/^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s);
-  if (m?.[1]) {
-    try {
-      return JSON.parse(m[1]);
-    } catch {
-      /* 放弃 */
+const importPaged = (source: 'qq' | 'kuwo', id: string) => {
+  const songs = new Map<string, Song>();
+  let name = id;
+  let total: number | undefined;
+  let unavailable = 0;
+  let duplicates = 0;
+  let offset = 0;
+  let page = 0;
+  const resume = async (): Promise<ImportedPlaylistPayload> => {
+    const interrupted = () => playlistResult(name, [...songs.values()], total && total > offset ? total - offset : null,
+      unavailable, duplicates, resume);
+    while (page < 100 && offset < MAX_SONGS) {
+      const data = await fetchPage(source, id, offset, page).catch((error) => {
+        if (!page) throw error;
+        return null;
+      });
+      if (!data) return interrupted();
+      const nested = asRecord(data.data);
+      const info = asRecord(data.dirinfo ?? data.dirInfo ?? nested?.dirinfo);
+      const nextTotal = totalCount(data.total_song_num ?? nested?.total_song_num ?? info?.songnum ?? data.total ?? nested?.total);
+      if (total !== undefined && nextTotal !== undefined && total !== nextTotal) return interrupted();
+      total ??= nextTotal;
+      if (!page) name = String(info?.title || data.title || data.name || asRecord(data.playlist)?.name || nested?.name || id);
+      const raw = data.songlist ?? data.songList ?? nested?.songlist ?? nested?.songList ?? data.musiclist ?? data.musicList
+        ?? data.list ?? nested?.musiclist ?? nested?.musicList ?? nested?.list;
+      if (!Array.isArray(raw)) return interrupted();
+      const rows = asRecordArray(raw);
+      const more = data.hasmore ?? nested?.hasmore;
+      const hasMore = more === true || more === 1 || more === '1';
+      if (!rows.length && (hasMore || total !== undefined && offset < total)) return interrupted();
+      if (offset + rows.length > (total ?? MAX_SONGS)) return interrupted();
+      const batch = importSongs(rows, source);
+      if (batch.length && batch.every((song) => songs.has(String(song.id)))) return interrupted();
+      unavailable += rows.length - batch.length;
+      for (const song of batch) {
+        const key = String(song.id);
+        if (songs.has(key)) duplicates++;
+        else songs.set(key, song);
+      }
+      offset += rows.length;
+      page++;
+      if (total !== undefined ? offset === total : !hasMore && (more !== undefined || rows.length < PAGE_SIZE)) {
+        const unverified = hasMore || (total === undefined && more === undefined && rows.length > 0);
+        return playlistResult(name, [...songs.values()], unverified ? null : 0, unavailable, duplicates);
+      }
     }
-  }
-  return null;
-};
-
-const importKuwoPlaylist = async (
-  id: string,
-): Promise<ImportedPlaylistPayload | null> => {
-  const data = asRecord(await fetchTolerantJson(
-    `http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=${id}&pn=0&rn=500&encode=utf-8&keyset=pl2012&identity=kuwo`,
-  ));
-  if (!data) return null;
-
-  const nested = asRecord(data.data);
-  const list = asRecordArray(
-    data.musiclist ||
-      data.musicList ||
-      data.list ||
-      nested?.musiclist ||
-      nested?.musicList ||
-      nested?.list,
-  );
-  const songs = await batchFetchKuwoCovers(normalizeSongs(list, "kuwo"));
-  if (songs.length === 0) return null;
-
-  const name =
-    data.title || data.name || asRecord(data.playlist)?.name || nested?.name || id;
-  return { name: String(name), songs };
+    return playlistResult(name, [...songs.values()], total === undefined ? null : total - offset, unavailable, duplicates);
+  };
+  return resume();
 };
 
 // ==============================
@@ -362,39 +358,34 @@ const importViaTuneHub = async (
   }
 
   const resp = await proxyFetch(url, options);
-  if (!resp) return null;
-  const text = await resp.text();
-  let payload: unknown = null;
+  if (!resp?.ok) return null;
+  let payload: unknown;
   try {
-    payload = JSON.parse(text);
+    payload = JSON.parse(unwrapJsonp(await resp.text()));
   } catch {
-    const m = text.match(/^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s);
-    if (m?.[1]) {
-      try {
-        payload = JSON.parse(m[1]);
-      } catch {
-        return null;
-      }
-    }
+    return null;
   }
-  if (!payload) return null;
-
-  const songs = normalizeSongs(extractImportSongList(payload), source);
+  const record = asRecord(payload);
+  const playlist = asRecord(record?.playlist);
+  if (source === 'netease' && Array.isArray(playlist?.trackIds)) return importNeteasePlaylist(id, playlist);
+  const rows = extractImportSongList(payload);
+  const songs = importSongs(rows, source);
   if (songs.length === 0) return null;
-  return { name: String(extractImportPlaylistName(payload) || id), songs };
+  const unique = new Map(songs.map((song) => [song.id, song]));
+  const total = totalCount(record?.total ?? record?.total_song_num ?? playlist?.trackCount);
+  return playlistResult(extractImportPlaylistName(payload) || id, [...unique.values()],
+    total !== undefined && total >= rows.length ? total - rows.length : null, rows.length - songs.length, songs.length - unique.size);
 };
 
 // ==============================
 // 组合入口：直连优先 → TuneHub 兜底
 // ==============================
 
-const importDirect = (
-  source: PlaylistImportSource,
-  id: string,
-): Promise<ImportedPlaylistPayload | null> => {
-  if (source === "netease") return importNeteasePlaylist(id);
-  if (source === "qq") return importQQPlaylist(id);
-  return importKuwoPlaylist(id);
+const importDirect = async (source: PlaylistImportSource, id: string): Promise<ImportedPlaylistPayload | null> => {
+  if (source !== 'netease') return importPaged(source, id);
+  const data = asRecord(await proxyFetchJson(`https://music.163.com/api/v6/playlist/detail?id=${id}&n=1000`));
+  const playlist = asRecord(data?.playlist);
+  return playlist ? importNeteasePlaylist(id, playlist) : null;
 };
 
 export const importPlaylist = async (
@@ -406,14 +397,9 @@ export const importPlaylist = async (
   let primaryError: unknown = null;
   try {
     const payload = await importDirect(parsed.source, parsed.id);
-    if (payload && payload.songs.length > 0) return payload;
+    if (payload && (payload.songs.length || payload.gaps?.missing || payload.gaps?.unavailable)) return payload;
   } catch (error) {
-    if (
-      error instanceof PlaylistImportError &&
-      error.code === "unsupportedSource"
-    ) {
-      throw error;
-    }
+    if (error instanceof PlaylistImportError) throw error;
     primaryError = error;
   }
 

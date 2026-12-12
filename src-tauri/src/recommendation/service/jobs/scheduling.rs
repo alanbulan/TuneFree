@@ -24,8 +24,11 @@ impl RecommendationService {
     fn invalidate_tasks_with_dismissal(&self, dismissed: Option<&RecSong>) {
         let now = catalog::now_ms();
         // `cloud_cancel` 仅保护纯内存状态：先完成作废与取消信号并释锁，再持久化 DB 和推送事件。
-        let transitions = {
+        let (transitions, generation) = {
             let cancel = self.cloud_cancel.lock();
+            if self.clearing.load(Ordering::SeqCst) {
+                return;
+            }
             if let Some(song) = dismissed {
                 self.remove_dismissed_from_jobs(song);
             }
@@ -38,9 +41,12 @@ impl RecommendationService {
                 &self.dynamic_refresh_pending,
             );
             let _ = cancel.send(true);
-            transitions
+            (
+                transitions,
+                self.recommendation_generation.load(Ordering::SeqCst),
+            )
         };
-        self.persist_preference_changed_at(now);
+        self.persist_preference_changed_at(now, generation);
         for payload in transitions {
             emit_job_payload(self.app_handle(), payload);
         }
@@ -53,6 +59,9 @@ impl RecommendationService {
         if self.dynamic_refresh_pending.load(Ordering::SeqCst) {
             return;
         }
+        let Ok(generation) = self.preparation_generation() else {
+            return;
+        };
         // 在拿 `cloud_cancel` 锁之前读取数据库与凭据状态，确保锁内没有任何 I/O。
         let enabled = self.is_recommendation_enabled();
         let cloud_enabled = enabled && self.has_cloud_recommendation_config();
@@ -62,27 +71,22 @@ impl RecommendationService {
             None
         };
 
-        let (generation, waiting_job) = {
+        {
             let _publication_guard = self.cloud_cancel.lock();
-            if self.dynamic_refresh_pending.swap(true, Ordering::SeqCst) {
+            if self.recommendation_generation.load(Ordering::SeqCst) != generation
+                || self.dynamic_refresh_pending.swap(true, Ordering::SeqCst)
+            {
                 return;
             }
-            let generation = self.recommendation_generation.load(Ordering::SeqCst);
-            let waiting_job =
-                self.record_refresh_waiting_in_memory(enabled, cloud_enabled, persisted);
+            if let Some(job) =
+                self.record_refresh_waiting_in_memory(enabled, cloud_enabled, persisted)
+            {
+                updates::emit_job_update(self.app_handle(), &job);
+            }
             if !enabled {
                 self.dynamic_refresh_pending.store(false, Ordering::SeqCst);
-                (generation, waiting_job)
-            } else {
-                (generation, waiting_job)
+                return;
             }
-        };
-
-        if let Some(job) = waiting_job {
-            updates::emit_job_update(self.app_handle(), &job);
-        }
-        if !enabled {
-            return;
         }
 
         let service = self.clone();

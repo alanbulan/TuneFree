@@ -31,6 +31,9 @@ describe('原生无损播放容器', () => {
     const result = await preparePlaybackMedia('https://audio.test/stream', 'flac24bit', new AbortController().signal);
     const output = create.mock.calls[0]![0] as Blob;
     expect(output.type).toBe('audio/mp4');
+    const spectrum = result.spectrum!(8.2, new AbortController().signal);
+    expect((await spectrum.next()).value).toMatchObject({ timestamp: expect.closeTo(8.17, 2) });
+    await spectrum.return();
     expect(new TextDecoder().decode((await output.arrayBuffer()).slice(4, 8))).toBe('ftyp');
     expect(result.url).toBe('blob:indexed'); result.dispose();
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:indexed');

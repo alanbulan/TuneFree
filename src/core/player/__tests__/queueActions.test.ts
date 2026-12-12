@@ -11,7 +11,7 @@ import type { PlayMode } from '../../types';
 const handlers = new Map<string, MediaSessionActionHandler | null>();
 const harness = () => {
   const h = createRuntimeDouble({ queue: [song('1'), song('2'), song('3')], currentSong: song('1') });
-  const audio = { updateMediaSession: vi.fn(), updateCurrentTimeState: vi.fn(), updatePositionState: vi.fn() } as unknown as AudioLifecycle;
+  const audio = { updateMediaSession: vi.fn(), updateCurrentTimeState: vi.fn(), updatePositionState: vi.fn(), clearActiveAudioSource: vi.fn() } as unknown as AudioLifecycle;
   const playback = { resumePlayback: vi.fn().mockResolvedValue(undefined), pausePlayback: vi.fn(), seek: vi.fn() } as unknown as PlaybackControls;
   const recommendation = { logEarlySkipIfNeeded: vi.fn(), startPlaybackSession: vi.fn() } as unknown as RecommendationPlayback;
   const resolver = { preloadNextSong: vi.fn() } as unknown as SongResolver;
@@ -33,7 +33,7 @@ describe('队列播放与媒体控制', () => {
     h.audio.src = 'https://audio.test/1.mp3'; h.audio.paused = false;
     const updated = song('1', { name: '更新标题' });
     await act(() => result.current.playQueue([updated, song('2')]));
-    expect(h.refs.currentSong.current?.name).toBe('更新标题'); expect(h.resolver.preloadNextSong).toHaveBeenCalledWith(updated);
+    expect(h.refs.currentSong.current?.name).toBe('更新标题'); expect(h.refs.playSong.current).toHaveBeenCalledOnce();
     h.audio.paused = true; await act(() => result.current.playQueue([song('1')], song('missing')));
     expect(h.refs.playSong.current).toHaveBeenLastCalledWith(song('1'));
   });
@@ -46,12 +46,12 @@ describe('队列播放与媒体控制', () => {
     act(() => result.current.playNext(false)); await act(async () => {}); expect(console.error).toHaveBeenCalled();
     h.refs.playMode.current = 'sequence'; act(() => result.current.playNext());
     expect(h.refs.playSong.current).toHaveBeenLastCalledWith(song('2')); expect(h.recommendation.logEarlySkipIfNeeded).toHaveBeenCalledOnce();
-    h.refs.queue.current = [song('1')]; h.refs.refreshedResolutions.current.set('stale', []);
+    h.refs.queue.current = [song('1')];
     h.refs.activeQuality.current = '128k'; h.audio.currentTime = 180;
     act(() => result.current.playNext());
     expect(h.audio.currentTime).toBe(0);
     expect(h.refs.playSong.current).toHaveBeenLastCalledWith(song('1'), '320k');
-    expect(h.recommendation.startPlaybackSession).toHaveBeenCalledOnce(); expect(h.refs.refreshedResolutions.current.size).toBe(0);
+    expect(h.recommendation.startPlaybackSession).toHaveBeenCalledOnce();
     h.refs.queue.current = []; act(() => { result.current.playNext(); result.current.playPrev(); });
   });
 
@@ -60,11 +60,11 @@ describe('队列播放与媒体控制', () => {
     act(() => result.current.removeFromQueue('missing')); expect(h.queueWrites()).toBe(0);
     act(() => result.current.removeFromQueue('1', 'netease')); expect(h.refs.playSong.current).not.toHaveBeenCalled();
     act(() => result.current.removeFromQueue('2', 'netease')); expect(h.refs.playSong.current).toHaveBeenCalledWith(song('3'));
-    h.refs.currentSong.current = song('3'); h.refs.playAbort.current = new AbortController(); const signal = h.refs.playAbort.current.signal;
+    h.refs.currentSong.current = song('3');
     act(() => result.current.removeFromQueue('3'));
-    expect(signal.aborted).toBe(true); expect(h.refs.queue.current).toEqual([]); expect(h.refs.currentSong.current).toBeNull();
-    expect(h.audio.pause).toHaveBeenCalledOnce(); expect(h.audio.load).toHaveBeenCalledOnce();
-    expect(h.setDuration).toHaveBeenCalledWith(0); expect(h.setIsLoading).toHaveBeenCalledWith(false);
+    expect(h.refs.queue.current).toEqual([]); expect(h.refs.currentSong.current).toBeNull();
+    expect(h.audioLifecycle.clearActiveAudioSource).toHaveBeenCalledOnce();
+    expect(h.setIsLoading).toHaveBeenCalledWith(false);
     expect(navigator.mediaSession.metadata).toBeNull(); expect(navigator.mediaSession.playbackState).toBe('none');
   });
 
@@ -87,7 +87,7 @@ describe('队列播放与媒体控制', () => {
     unmount(); expect([...handlers.values()].every((handler) => handler === null)).toBe(true);
   });
 
-  it('拖拽重排队列忽略越界或同位移动，生效时持久化并在播放中预加载新下一首', () => {
+  it('拖拽重排队列忽略越界或同位移动，移动期间不重启播放', () => {
     const h = harness(); const { result } = h.mount();
     act(() => {
       result.current.reorderQueue(1, 1);
@@ -98,10 +98,9 @@ describe('队列播放与媒体控制', () => {
     h.audio.paused = true;
     act(() => result.current.reorderQueue(2, 0));
     expect(h.refs.queue.current.map((item) => item.id)).toEqual(['3', '1', '2']);
-    expect(h.resolver.preloadNextSong).not.toHaveBeenCalled();
     h.audio.paused = false;
     act(() => result.current.reorderQueue(0, 2));
     expect(h.refs.queue.current.map((item) => item.id)).toEqual(['1', '2', '3']);
-    expect(h.resolver.preloadNextSong).toHaveBeenCalledWith(song('1'));
+    expect(h.refs.playSong.current).not.toHaveBeenCalled();
   });
 });

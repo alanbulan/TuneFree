@@ -27,6 +27,21 @@ fn parses_account_and_classifies_created_vs_collected_playlists() {
 }
 
 #[test]
+fn normalizes_milliseconds_without_using_trial_duration() {
+    let mut data = song(1);
+    data["trialDuration"] = json!(62);
+    assert_eq!(parse_song(&data).unwrap().duration_seconds, None);
+    data["duration"] = json!(240000);
+    data["dt"] = json!(0);
+    assert_eq!(parse_song(&data).unwrap().duration_seconds, Some(240.0));
+    data["dt"] = json!("62250");
+    assert_eq!(
+        serde_json::to_value(parse_song(&data).unwrap()).unwrap()["durationSeconds"],
+        62.25
+    );
+}
+
+#[test]
 fn restores_playlist_order_and_never_reports_missing_songs_as_complete() {
     let ids = vec!["3".into(), "1".into(), "2".into()];
     let songs = [2, 3, 1].map(|id| parse_song(&song(id)).unwrap()).to_vec();

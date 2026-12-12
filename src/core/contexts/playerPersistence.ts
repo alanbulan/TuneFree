@@ -29,16 +29,6 @@ const normalizePlayMode = (value: unknown): PlayMode | null =>
 const normalizeAudioQuality = (value: unknown): AudioQuality | null =>
   AUDIO_QUALITIES.includes(value as AudioQuality) ? (value as AudioQuality) : null;
 
-const readRawItem = (key: string): string | null => {
-  if (typeof window === "undefined") return null;
-  try {
-    return localStorage.getItem(key);
-  } catch (error) {
-    console.warn(`读取本地数据失败: ${key}`, error);
-    return null;
-  }
-};
-
 const persistJson = (key: string, value: unknown): boolean => {
   let payload = "";
   try {
@@ -53,12 +43,8 @@ const persistJson = (key: string, value: unknown): boolean => {
 export const loadStoredQueue = (): Song[] =>
   getStoredJson<Song[]>(PLAYER_STORAGE_KEYS.queue, [], normalizeSongArray);
 
-export const loadStoredCurrentSong = (): Song | null => {
-  const raw = readRawItem(PLAYER_STORAGE_KEYS.currentSong);
-  // "null" 是旧版本写入的合法值，不能当成损坏数据去备份。
-  if (!raw || raw === "null") return null;
-  return getStoredJson<Song | null>(PLAYER_STORAGE_KEYS.currentSong, null, normalizeSong);
-};
+export const loadStoredCurrentSong = (): Song | null =>
+  getStoredJson<Song | null>(PLAYER_STORAGE_KEYS.currentSong, null, normalizeSong, true);
 
 export const loadStoredPlayMode = (): PlayMode =>
   getStoredJson<PlayMode>(PLAYER_STORAGE_KEYS.playMode, DEFAULT_PLAY_MODE, normalizePlayMode);

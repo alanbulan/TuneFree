@@ -2,13 +2,13 @@ import { getSongKey, isSameSong } from "../types";
 import type { AudioQuality, Song } from "../types";
 import {
   getFiniteAudioDuration,
-  getSongQualityKey,
   isAbortError,
   isUnsupportedSourcePlayError,
   restoreAudioPosition,
   shouldUseCors,
 } from "./playerUtils";
-import { applyParsedMetadata } from "./songMetadata";
+import { applyParsedMetadata, queueEntry } from "./songMetadata";
+import { beginAttempt, createPlaybackAttempt, pauseAttempt, type PlaybackRetry } from './playbackAttempt';
 import { readReportedQuality } from '../services/playbackQuality';
 import { normalizeProxyPlayableUrl, canAnalyseMediaUrl } from '../services/playbackMediaUrl';
 import { isMacWebKit, preparePlaybackMedia, type PreparedPlaybackMedia } from '../services/playbackMedia';
@@ -30,101 +30,85 @@ export interface SongPlaybackDependencies {
 }
 
 interface PlaybackRequest {
-  requestId: number;
   targetQuality: AudioQuality;
-  isCurrentSong: boolean;
   isDifferentQuality: boolean;
   fullSong: Song;
   signal: AbortSignal;
 }
 
-const reuseCurrentPlayback = async (
+const reuseCurrentPlayback = (
   dependencies: SongPlaybackDependencies,
   song: Song,
   forceQuality?: AudioQuality,
-): Promise<boolean> => {
+): Promise<void> | null => {
   const { runtime, audio, controls, resolver } = dependencies;
   const isCurrent = isSameSong(runtime.refs.currentSong.current, song);
-  if (!isCurrent || runtime.refs.pendingQualityChange.current || forceQuality) return false;
+  if (!isCurrent || runtime.refs.pendingQualityChange.current || forceQuality) return null;
   const targetQuality = runtime.refs.activeRequestQuality.current;
-  const previousKey = runtime.refs.activeParsedCacheKey.current;
-  if (previousKey && previousKey !== resolver.getParsedSongCacheKey(song, targetQuality)) return false;
+  const previousKey = runtime.refs.attempt.current.candidate?.cacheKey;
+  if (previousKey && previousKey !== resolver.getParsedSongCacheKey(song, targetQuality)) return null;
   const activeAudio = runtime.refs.audio.current;
-  if (!activeAudio?.src || activeAudio.src === window.location.href) return false;
-  if (activeAudio.paused) {
-    await controls.resumePlayback();
-  } else {
-    runtime.setIsPlaying(true);
-    runtime.setIsLoading(false);
-    audio.updateMediaSession(runtime.refs.currentSong.current, "playing");
-    resolver.preloadNextSong(song);
-  }
-  return true;
+  if (!activeAudio?.src || activeAudio.src === window.location.href) return null;
+  if (activeAudio.paused) return controls.resumePlayback();
+  runtime.setIsPlaying(true);
+  runtime.setIsLoading(false);
+  audio.updateMediaSession(runtime.refs.currentSong.current, "playing");
+  return Promise.resolve();
 };
 
 const beginPlaybackRequest = (
   dependencies: SongPlaybackDependencies,
   song: Song,
   forceQuality?: AudioQuality,
+  retry?: PlaybackRetry,
 ): PlaybackRequest => {
   const { runtime, audio, recommendation } = dependencies;
   const { refs } = runtime;
   const targetQuality = forceQuality || refs.audioQuality.current;
   const isCurrentSong = isSameSong(refs.currentSong.current, song);
+  const media = refs.audio.current;
+  const resumeTime = isCurrentSong && !media?.ended
+    ? media?.currentTime || refs.attempt.current.resumeTime : 0;
   if (!isCurrentSong) refs.pendingQualityChange.current = false;
+  pauseAttempt(refs.attempt.current);
+  if (!retry) {
+    refs.attempt.current = createPlaybackAttempt();
+    refs.forceNoCorsPlayback.current = false;
+    refs.recoveryStage.current = 'initial';
+  }
   if (!forceQuality) {
     recommendation.startPlaybackSession();
-    refs.refreshedResolutions.current.clear();
     if (refs.failedRecommendationRequestId.current !== song.recommendationRequestId) {
       refs.failedRecommendationRequestId.current = song.recommendationRequestId || null;
       refs.failedRecommendationSongKeys.current.clear();
     }
     refs.failedRecommendationSongKeys.current.delete(getSongKey(song));
   }
-  const requestId = ++refs.playRequestId.current;
-  // 快速切歌时旧的解析链路必须真正中止，否则会继续占用网络并写回过期结果。
-  refs.playAbort.current?.abort();
-  const controller = new AbortController();
-  refs.playAbort.current = controller;
-  // 同曲换音质/恢复仍需旧绑定，才能识别解析回原ID时录音已变并清掉前一来源歌词。
+  if (refs.audio.current?.src || refs.mediaOrigin.current) audio.clearActiveAudioSource();
+  refs.attempt.current.resumeTime = resumeTime;
+  refs.attempt.current.candidate = null;
+  const signal = beginAttempt(refs.attempt.current);
   if (!isCurrentSong) refs.lyricBindings.current.clear();
   runtime.setIsLoading(true);
-  if (!isCurrentSong) {
-    refs.mediaOrigin.current = null;
-    runtime.setPlaybackOrigin(null);
-  }
-  if (!forceQuality) refs.recoveryStage.current = "initial";
-  if (!isCurrentSong && refs.audio.current) {
-    refs.forceNoCorsPlayback.current = false;
-    refs.activeParsedCacheKey.current = null;
-    refs.audio.current.pause();
-    refs.audio.current.removeAttribute("src");
-    refs.audio.current.load();
-    audio.replacePreparedMedia(null);
-    runtime.setIsPlaying(false);
-    audio.updateCurrentTimeState(0);
-    runtime.setDuration(0);
-  }
-  const fullSong = { ...song };
+  runtime.setIsPlaying(false);
+  runtime.setPlaybackOrigin(null);
+  const fullSong = isCurrentSong ? refs.currentSong.current! : queueEntry(song);
   runtime.commitCurrentSong(fullSong);
   runtime.commitQueue((previous) => previous.some((queued) => isSameSong(queued, song))
-    ? previous : [...previous, fullSong]);
-  return { requestId, targetQuality, isCurrentSong, signal: controller.signal,
+    ? previous : [...previous, queueEntry(song)]);
+  return { targetQuality, signal,
     isDifferentQuality: isCurrentSong && targetQuality !== refs.activeQuality.current, fullSong };
 };
 
 const configureAudioSource = (
   dependencies: SongPlaybackDependencies,
   request: PlaybackRequest,
-  url: string,
-  cacheKey: string | null,
+  prepared: PreparedPlaybackMedia,
   origin: PlaybackOrigin & { quality: AudioQuality },
 ): HTMLAudioElement | null => {
   const { runtime, audio } = dependencies;
   const { refs } = runtime;
-  const resumeTime = request.isCurrentSong && !refs.audio.current?.ended
-    ? refs.audio.current?.currentTime ?? 0 : 0;
-  const mediaUrl = refs.forceNoCorsPlayback.current ? url : normalizeProxyPlayableUrl(url);
+  const mediaUrl = prepared.url;
   const needsCors = !refs.forceNoCorsPlayback.current &&
     (canAnalyseMediaUrl(mediaUrl) || shouldUseCors(mediaUrl));
   const useMacWebKitSpectrum = isMacWebKit() && !refs.isIOS.current;
@@ -141,16 +125,14 @@ const configureAudioSource = (
   refs.activeRequestQuality.current = request.targetQuality;
   refs.activeQuality.current = origin.quality;
   refs.pendingQualityChange.current = false;
-  refs.activeParsedCacheKey.current = cacheKey;
   refs.mediaOrigin.current = origin;
   runtime.setPlaybackOrigin(null);
   activeAudio.src = mediaUrl;
   activeAudio.load();
-  // macOS keeps audible output on the native element. Its analyser duplicate needs
-  // the final URL, including a temporary indexed FLAC object URL.
-  if (useMacWebKitSpectrum) audio.initAudioContext();
-  restoreAudioPosition(activeAudio, resumeTime, () =>
+  if (useMacWebKitSpectrum) audio.initAudioContext(prepared.spectrum);
+  restoreAudioPosition(activeAudio, refs.attempt.current.resumeTime, () =>
     refs.audio.current === activeAudio && refs.mediaOrigin.current === origin);
+  refs.attempt.current.resumeTime = 0;
   return activeAudio;
 };
 
@@ -162,8 +144,13 @@ const handlePlayError = (
 ): void => {
   const { runtime, audio, recovery, recommendation } = dependencies;
   const { refs } = runtime;
-  if (isAbortError(error)) return;
+  if (isAbortError(error)) {
+    pauseAttempt(refs.attempt.current);
+    runtime.setIsLoading(false);
+    return;
+  }
   if (error instanceof Error && error.name === "NotAllowedError") {
+    pauseAttempt(refs.attempt.current);
     recommendation.showPlayerNotice("播放被浏览器阻止，请再次点击播放", "warning");
     runtime.setIsPlaying(false);
     runtime.setIsLoading(false);
@@ -171,8 +158,8 @@ const handlePlayError = (
   }
   recovery.runRecovery({
     song, quality, trigger: "playRejected",
-    canRetryWithoutCors: isUnsupportedSourcePlayError(error) &&
-      !refs.forceNoCorsPlayback.current,
+    canRetryWithoutCors: isUnsupportedSourcePlayError(error) && !refs.forceNoCorsPlayback.current &&
+      !!refs.audio.current?.src,
     onGiveUp: (notice) => {
       audio.clearActiveAudioSource();
       recommendation.showPlayerNotice(notice ?? "播放失败，请稍后再试", "error", "playbackFailed");
@@ -189,9 +176,17 @@ const startResolvedAudio = async (
 ): Promise<void> => {
   const { runtime, audio, recommendation, resolver } = dependencies;
   const { refs } = runtime;
-  const url = request.fullSong.url;
-  if (!url) return;
-  const parsed = resolution.parsed!;
+  const { parsed } = resolution;
+  if (!parsed?.url) return;
+  const { url } = parsed;
+  refs.attempt.current.candidate = resolution.cacheKey === null
+    ? { cacheKey: null, filepath: resolution.filepath } : { cacheKey: resolution.cacheKey, url };
+  const interrupted = () => {
+    if (request.signal.aborted) return true;
+    if (!resolution.cacheKey || resolution.cacheKey === resolver.getParsedSongCacheKey(request.fullSong, request.targetQuality)) return false;
+    void refs.playSong.current(request.fullSong, request.targetQuality);
+    return true;
+  };
   const origin = {
     source: parsed.playbackAccount || parsed.resolvedSource,
     kind: parsed.playbackAccount ? 'account' : resolution.cacheKey === null ? 'offline' : 'source',
@@ -201,27 +196,26 @@ const startResolvedAudio = async (
   try {
     const mediaUrl = refs.forceNoCorsPlayback.current ? url : normalizeProxyPlayableUrl(url);
     prepared = await preparePlaybackMedia(mediaUrl, origin.quality, request.signal);
-    if (request.requestId !== refs.playRequestId.current || request.signal.aborted) return;
-    if (!configureAudioSource(dependencies, request, prepared.url, resolution.cacheKey, origin)) return;
+    if (interrupted() || !configureAudioSource(dependencies, request, prepared, origin)) return;
     audio.replacePreparedMedia(prepared);
     prepared = null;
+    request.fullSong = applyParsedMetadata(runtime, request.fullSong, refs.currentSong.current!, parsed);
     const activeAudio = await audio.resumeAudioContext();
-    if (!activeAudio || request.requestId !== refs.playRequestId.current) return;
+    if (!activeAudio || interrupted()) return;
     await activeAudio.play();
-    if (request.requestId !== refs.playRequestId.current) return;
+    if (interrupted()) return;
     runtime.setPlaybackOrigin(origin);
     recommendation.resetPlaybackState(request.fullSong);
     audio.syncPlaybackTime(true);
     runtime.setIsPlaying(true);
     runtime.setIsLoading(false);
     audio.updateMediaSession(request.fullSong, "playing");
-    resolver.preloadNextSong(request.fullSong);
     recommendation.logPlaybackEvent(
       "play_start", request.fullSong, 0,
       getFiniteAudioDuration(activeAudio), refs.activeQuality.current,
     );
   } catch (error: unknown) {
-    if (request.requestId === refs.playRequestId.current) {
+    if (!interrupted()) {
       handlePlayError(dependencies, request.fullSong, request.targetQuality, error);
     }
   } finally {
@@ -253,40 +247,39 @@ export const executeSongPlayback = async (
   dependencies: SongPlaybackDependencies,
   song: Song,
   forceQuality?: AudioQuality,
+  retry?: PlaybackRetry,
 ): Promise<void> => {
-  if (!dependencies.runtime.refs.audio.current) return;
-  if (await reuseCurrentPlayback(dependencies, song, forceQuality)) return;
-  const request = beginPlaybackRequest(dependencies, song, forceQuality);
-  // 恢复链路的刷新：跳过内部缓存，并让刚刚播放失败的地址不再被采用。
-  const failedUrls = forceQuality === undefined ? undefined : dependencies.runtime.refs
-    .refreshedResolutions.current.get(getSongQualityKey(song, request.targetQuality));
+  const { refs } = dependencies.runtime;
+  if (!refs.audio.current) return;
+  const reused = reuseCurrentPlayback(dependencies, song, forceQuality);
+  if (reused) return reused;
+  const request = beginPlaybackRequest(dependencies, song, forceQuality, retry);
+  const { rejectedUrls, excludedPaths } = refs.attempt.current;
   try {
     const resolution = await dependencies.resolver.resolveParsedSong(
-      song, request.targetQuality, {
+      queueEntry(song), request.targetQuality, {
         signal: request.signal,
-        ...(forceQuality === dependencies.runtime.refs.audioQuality.current && request.isDifferentQuality
+        ...(forceQuality === refs.audioQuality.current && request.isDifferentQuality
           ? { forceRefresh: true } : {}),
-        ...(failedUrls === undefined ? {} : {
-          forceRefresh: true, rejectedUrls: failedUrls.filter(Boolean),
-        }),
+        ...(rejectedUrls.length ? { forceRefresh: true, rejectedUrls } : {}),
+        ...(excludedPaths.length ? { excludedPaths } : {}),
       },
     );
-    if (request.requestId !== dependencies.runtime.refs.playRequestId.current ||
-        !isSameSong(dependencies.runtime.refs.currentSong.current, song)) return;
-    request.fullSong = applyParsedMetadata(
-      dependencies.runtime, song, request.fullSong, resolution.parsed,
-    );
+    if (request.signal.aborted || !isSameSong(refs.currentSong.current, song)) return;
     if (resolution.parsed?.url) {
       await startResolvedAudio(dependencies, request, resolution);
     } else {
       handleMissingUrl(dependencies, song, request.targetQuality, resolution.parsed?.playbackNotice);
     }
   } catch (error) {
-    if (isAbortError(error)) return;
+    if (request.signal.aborted) return;
+    if (isAbortError(error)) {
+      pauseAttempt(refs.attempt.current);
+      dependencies.runtime.setIsLoading(false);
+      return;
+    }
     console.error("Error in playSong", error);
     // 解析链路意外抛错与「没拿到地址」同样处理：降音质、跳到下一首，最后才停下。
-    if (request.requestId === dependencies.runtime.refs.playRequestId.current) {
-      handleMissingUrl(dependencies, song, request.targetQuality);
-    }
+    handleMissingUrl(dependencies, song, request.targetQuality);
   }
 };

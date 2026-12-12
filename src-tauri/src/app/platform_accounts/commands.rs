@@ -1,9 +1,10 @@
 use tauri::{AppHandle, Manager, State};
 
 use super::credentials::CredentialStore;
+use super::playlist_read::PlaylistRead;
 use super::{
-    blocking, cookies, credentials, fetch_account, kuwo, login_window, model::*, netease, preview,
-    qq, PlatformAccountState,
+    blocking, cookies, credentials, fetch_account, kuwo, login_window, model::*, netease, qq,
+    PlatformAccountState,
 };
 use crate::app::error::{CommandError, CommandResult, ErrorCode};
 
@@ -217,23 +218,46 @@ pub async fn list_platform_playlists(
 }
 
 #[tauri::command]
+pub fn cancel_platform_playlist(
+    state: State<'_, PlatformAccountState>,
+    task_id: String,
+) -> CommandResult<bool> {
+    state.0.playlist_reads.lock().cancel(task_id)
+}
+
+async fn open_playlist<'a>(
+    state: &'a PlatformAccountState,
+    platform: Platform,
+    task_id: Option<String>,
+) -> CommandResult<(PlaylistRead<'a>, Session, u64)> {
+    let mut read = PlaylistRead::start(&state.0.client, &state.0.playlist_reads, task_id)?;
+    let (session, revision) = read.request(state.session(platform)).await?;
+    if platform == Platform::Kuwo {
+        if let Err(error) = read
+            .request(kuwo::account(read.client, &session.cookie))
+            .await
+        {
+            state.expire(platform, revision, &error);
+            return Err(error);
+        }
+        state.check_revision(platform, revision)?;
+    }
+    Ok((read, session, revision))
+}
+
+#[tauri::command]
 pub async fn import_platform_playlist(
     state: State<'_, PlatformAccountState>,
     platform: String,
     playlist_id: String,
+    task_id: Option<String>,
 ) -> CommandResult<PlatformPlaylistImport> {
     let platform = Platform::parse(&platform)?;
-    let (session, revision) = state.session(platform).await?;
+    let (mut read, session, revision) = open_playlist(&state, platform, task_id).await?;
     let result = match platform {
-        Platform::Netease => netease::import(&state.0.client, &session, &playlist_id).await,
-        Platform::Qq => qq::import(&state.0.client, &session, &playlist_id).await,
-        Platform::Kuwo => {
-            async {
-                kuwo::account(&state.0.client, &session.cookie).await?;
-                kuwo::import(&state.0.client, &session, &playlist_id).await
-            }
-            .await
-        }
+        Platform::Netease => netease::import(&mut read, &session, &playlist_id).await,
+        Platform::Qq => qq::import(&mut read, &session, &playlist_id).await,
+        Platform::Kuwo => kuwo::import(&mut read, &session, &playlist_id).await,
     };
     state.check_revision(platform, revision)?;
     if let Err(error) = &result {
@@ -248,19 +272,16 @@ pub async fn preview_platform_playlist(
     platform: String,
     playlist_id: String,
     page: usize,
+    task_id: Option<String>,
 ) -> CommandResult<PlatformPlaylistPreview> {
     let platform = Platform::parse(&platform)?;
-    let (session, revision) = state.session(platform).await?;
+    let (mut read, session, revision) = open_playlist(&state, platform, task_id).await?;
     let result = match platform {
-        Platform::Netease => preview::netease(&state.0.client, &session, &playlist_id, page).await,
-        Platform::Qq => preview::qq(&state.0.client, &session, &playlist_id, page).await,
-        Platform::Kuwo => {
-            async {
-                kuwo::account(&state.0.client, &session.cookie).await?;
-                kuwo::preview(&state.0.client, &session, &playlist_id, page).await
-            }
-            .await
+        Platform::Netease => {
+            netease::read_playlist(&mut read, &session, &playlist_id, Some(page)).await
         }
+        Platform::Qq => qq::read_playlist(&mut read, &session, &playlist_id, Some(page)).await,
+        Platform::Kuwo => kuwo::preview(&mut read, &session, &playlist_id, page).await,
     };
     state.check_revision(platform, revision)?;
     if let Err(error) = &result {

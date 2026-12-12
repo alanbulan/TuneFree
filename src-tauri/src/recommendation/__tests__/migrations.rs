@@ -142,3 +142,81 @@ fn profile_and_cooccurrence_rebuilds_can_be_resumed_independently() {
         assert!(!run_pending_rebuilds(&conn).unwrap());
     }
 }
+
+#[test]
+fn profile_upgrade_rebuilds_only_membership_data_once_across_database_reopens() {
+    let dir = crate::test_support::TempDir::new();
+    let path = dir.0.join("profile-upgrade.sqlite");
+    let conn = Connection::open(&path).unwrap();
+    run_migrations(&conn).unwrap();
+    conn.execute_batch(
+        "DELETE FROM recommendation_schema_migrations WHERE version = 9;
+         DROP INDEX idx_library_profile_value_key;
+         INSERT INTO tracks(track_key, source, source_id, name, artist, first_seen_at, last_seen_at)
+         VALUES('qq:one', 'qq', 'one', '单曲', '歌手', 30, 31),
+               ('qq:two', 'qq', 'two', '历史', '路人', 40, 41);
+         INSERT INTO library_membership VALUES ('favorite','favorites','qq:one',10),
+             ('playlist','list','qq:one',11);
+         INSERT INTO user_profile VALUES ('event', 4.5, 12);
+         INSERT INTO library_profile VALUES ('old', -0.6, 13);
+         UPDATE recommendation_settings SET enabled = 0;",
+    )
+    .unwrap();
+    run_migrations(&conn).unwrap();
+    assert!(!library_profile_current(&conn).unwrap());
+    assert_eq!(
+        conn.query_row("SELECT key FROM library_profile", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "old"
+    );
+    conn.execute_batch(
+        "UPDATE recommendation_settings SET enabled = 1;
+         CREATE TRIGGER reject_profile BEFORE INSERT ON library_profile
+         BEGIN SELECT RAISE(ABORT, 'test'); END;",
+    )
+    .unwrap();
+    assert!(run_migrations(&conn).is_err());
+    assert!(!library_profile_current(&conn).unwrap());
+    assert_eq!(
+        conn.query_row(
+            "SELECT value FROM library_profile WHERE key = 'old'",
+            [],
+            |row| row.get::<_, f64>(0)
+        )
+        .unwrap(),
+        -0.6
+    );
+    conn.execute_batch("DROP TRIGGER reject_profile").unwrap();
+    run_migrations(&conn).unwrap();
+    assert!(library_profile_current(&conn).unwrap());
+    conn.execute_batch(
+        "CREATE TRIGGER forbid_second_rebuild BEFORE DELETE ON library_profile
+         BEGIN SELECT RAISE(ABORT, 'second rebuild'); END;",
+    )
+    .unwrap();
+    drop(conn);
+    let conn = Connection::open(path).unwrap();
+    run_migrations(&conn).unwrap();
+    let result: (f64, i64, f64, i64, i64) = conn
+        .query_row(
+            "SELECT
+           (SELECT value FROM library_profile WHERE key = 'artist:歌手'),
+           (SELECT COUNT(*) FROM library_profile WHERE key IN ('old', 'artist:路人')),
+           (SELECT value FROM user_profile WHERE key = 'event'),
+           (SELECT COUNT(*) FROM tracks),
+           (SELECT COUNT(*) FROM library_membership)",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(result, (2.1, 0, 4.5, 2, 2));
+}

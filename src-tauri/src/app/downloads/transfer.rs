@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
     Arc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{Emitter, Runtime, State};
 use tokio::io::AsyncWriteExt;
 
@@ -13,11 +13,10 @@ use crate::app::error::{CommandError, CommandResult};
 use super::commands::run_downloads_blocking;
 use super::meta::{save_download_metadata, DownloadMetadataInput};
 use super::path::{
-    checked_downloaded_size, cleanup_stale_partials, download_failed, partial_path_for,
-    resolve_safe_download_dir, unique_download_path, validate_download_size,
-    validate_download_task_id, AUDIO_FILE_EXTENSIONS, DOWNLOAD_IDLE_TIMEOUT,
-    MAX_AUDIO_DOWNLOAD_BYTES,
+    checked_downloaded_size, download_failed, resolve_safe_download_dir, validate_download_size,
+    validate_download_task_id, DOWNLOAD_IDLE_TIMEOUT, MAX_AUDIO_DOWNLOAD_BYTES,
 };
+use super::staging::{cleanup_stale_partials, StagedDownload};
 use super::target_url::resolve_download_url;
 use super::DownloadMetaStore;
 
@@ -40,18 +39,46 @@ pub(crate) struct DownloadClient(pub(crate) reqwest::Client);
 
 #[derive(Debug, Default)]
 pub(crate) struct DownloadCancellation {
-    cancelled: AtomicBool,
+    phase: AtomicU8,
     notify: tokio::sync::Notify,
 }
 
 impl DownloadCancellation {
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        self.notify.notify_one();
+    const ACTIVE: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const COMMITTING: u8 = 2;
+
+    fn cancel(&self) -> bool {
+        if self
+            .phase
+            .compare_exchange(
+                Self::ACTIVE,
+                Self::CANCELLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.notify.notify_one();
+            return true;
+        }
+        self.is_cancelled()
+    }
+
+    fn begin_commit(&self) -> CommandResult<()> {
+        self.phase
+            .compare_exchange(
+                Self::ACTIVE,
+                Self::COMMITTING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(|_| ())
+            .map_err(|_| CommandError::cancelled("下载已取消"))
     }
 
     fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.phase.load(Ordering::Acquire) == Self::CANCELLED
     }
 
     async fn cancelled(&self) {
@@ -69,18 +96,26 @@ fn ensure_download_not_cancelled(cancellation: &DownloadCancellation) -> Command
     Ok(())
 }
 
-/// Tracks in-flight download tasks: cancellation handles keyed by task id,
-/// plus the set of partial file paths owned by running transfers so the stale
-/// cleanup pass never deletes an active temp file.
 #[derive(Default)]
 pub(crate) struct DownloadTaskRegistry {
     tasks: parking_lot::Mutex<HashMap<String, Arc<DownloadCancellation>>>,
-    active_partials: parking_lot::Mutex<HashSet<PathBuf>>,
+    early_cancellations: parking_lot::Mutex<HashMap<String, Instant>>,
+    swept: Arc<parking_lot::Mutex<HashSet<PathBuf>>>,
 }
 
 impl DownloadTaskRegistry {
+    const EARLY_CANCEL_WINDOW: Duration = Duration::from_secs(60);
+
     fn register(&self, task_id: &str) -> CommandResult<Arc<DownloadCancellation>> {
         let mut tasks = self.tasks.lock();
+        if self
+            .early_cancellations
+            .lock()
+            .remove(task_id)
+            .is_some_and(|sent| sent.elapsed() <= Self::EARLY_CANCEL_WINDOW)
+        {
+            return Err(CommandError::cancelled("下载已取消"));
+        }
         if tasks.contains_key(task_id) {
             return Err(CommandError::busy("下载任务已存在"));
         }
@@ -91,27 +126,19 @@ impl DownloadTaskRegistry {
 
     fn cancel(&self, task_id: &str) -> bool {
         let tasks = self.tasks.lock();
-        let Some(cancellation) = tasks.get(task_id) else {
-            return false;
-        };
-        cancellation.cancel();
-        true
+        if let Some(cancellation) = tasks.get(task_id) {
+            return cancellation.cancel();
+        }
+        let mut pending = self.early_cancellations.lock();
+        pending.retain(|_, sent| sent.elapsed() <= Self::EARLY_CANCEL_WINDOW);
+        if pending.len() < 256 {
+            pending.insert(task_id.to_owned(), Instant::now());
+        }
+        false
     }
 
     fn finish(&self, task_id: &str) {
         self.tasks.lock().remove(task_id);
-    }
-
-    fn track_partial(&self, path: &Path) {
-        self.active_partials.lock().insert(path.to_path_buf());
-    }
-
-    fn untrack_partial(&self, path: &Path) {
-        self.active_partials.lock().remove(path);
-    }
-
-    fn active_partial_snapshot(&self) -> HashSet<PathBuf> {
-        self.active_partials.lock().clone()
     }
 }
 
@@ -139,52 +166,34 @@ fn emit_download_progress<R: Runtime>(
 
 async fn persist_download_response<F>(
     response: reqwest::Response,
-    file_path: &Path,
-    partial_path: &Path,
+    staged: StagedDownload,
     idle_timeout: Duration,
     max_bytes: u64,
     cancellation: &DownloadCancellation,
     mut on_progress: F,
-) -> CommandResult<()>
+) -> CommandResult<(PathBuf, String)>
 where
     F: FnMut(u8),
 {
     ensure_download_not_cancelled(cancellation)?;
-    if let Some(parent) = file_path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| download_failed(format!("创建下载目录失败: {}", e)))?;
-    }
-    let result = stream_response_to_partial(
+    stream_response_to_partial(
         response,
-        partial_path,
+        staged.writer()?,
         idle_timeout,
         max_bytes,
         cancellation,
         &mut on_progress,
     )
-    .await
-    .and_then(|_| ensure_download_not_cancelled(cancellation));
-
-    let result = match result {
-        Ok(()) => commit_partial_download(partial_path, file_path, cancellation).await,
-        Err(error) => Err(error),
-    };
-
-    if result.is_ok() {
-        on_progress(100);
-    }
-
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(partial_path).await;
-    }
-
-    result
+    .await?;
+    cancellation.begin_commit()?;
+    let published = run_downloads_blocking(move || staged.publish()).await?;
+    on_progress(100);
+    Ok(published)
 }
 
 async fn stream_response_to_partial<F>(
     mut response: reqwest::Response,
-    partial_path: &Path,
+    mut file: tokio::fs::File,
     idle_timeout: Duration,
     max_bytes: u64,
     cancellation: &DownloadCancellation,
@@ -197,12 +206,6 @@ where
     if total_size > 0 {
         validate_download_size(total_size, max_bytes)?;
     }
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(partial_path)
-        .await
-        .map_err(|e| download_failed(format!("创建本地文件失败: {}", e)))?;
     let mut downloaded = 0_u64;
     let mut last_progress = 0_u8;
     on_progress(0);
@@ -245,40 +248,14 @@ where
         .map_err(|e| download_failed(format!("同步本地文件失败: {}", e)))
 }
 
-async fn commit_partial_download(
-    partial_path: &Path,
-    file_path: &Path,
-    cancellation: &DownloadCancellation,
-) -> CommandResult<()> {
-    ensure_download_not_cancelled(cancellation)?;
-    // `rename` replaces an existing destination on both Windows and Unix, so
-    // the old file is only ever swapped out atomically once the new one is
-    // fully written — never deleted up front.
-    tokio::fs::rename(partial_path, file_path)
-        .await
-        .map_err(|e| download_failed(format!("完成下载文件写入失败: {}", e)))?;
-    if let Err(error) = ensure_download_not_cancelled(cancellation) {
-        let _ = tokio::fs::remove_file(file_path).await;
-        return Err(error);
-    }
-    Ok(())
-}
-
-/// Downloads a file with streaming writes and progress reporting.
-///
-/// Streams response chunks directly to disk (avoiding loading the entire
-/// file into memory) and emits progress events via `app_handle.emit()`.
-/// The transfer is written to a temporary `.partial-*` file and renamed only
-/// after the full response is saved.
 async fn download_with_progress<R: Runtime>(
     client: &reqwest::Client,
     url: &url::Url,
-    file_path: &Path,
-    partial_path: &Path,
+    staged: StagedDownload,
     task_id: &str,
     cancellation: &DownloadCancellation,
     app_handle: &tauri::AppHandle<R>,
-) -> CommandResult<()> {
+) -> CommandResult<(PathBuf, String)> {
     ensure_download_not_cancelled(cancellation)?;
     let mut request = client.get(url.clone()).header(
         "User-Agent",
@@ -311,8 +288,7 @@ async fn download_with_progress<R: Runtime>(
 
     persist_download_response(
         response,
-        file_path,
-        partial_path,
+        staged,
         DOWNLOAD_IDLE_TIMEOUT,
         MAX_AUDIO_DOWNLOAD_BYTES,
         cancellation,
@@ -321,38 +297,19 @@ async fn download_with_progress<R: Runtime>(
     .await
 }
 
-struct PreparedDownload {
-    download_dir: PathBuf,
-    file_path: PathBuf,
-    filename: String,
-    partial_path: PathBuf,
-}
-
-/// Resolves the target paths on a blocking thread and runs the stale-partial
-/// cleanup pass, skipping partials owned by in-flight downloads.
 async fn prepare_download_paths<R: Runtime>(
     app_handle: tauri::AppHandle<R>,
     filename: String,
-    active_partials: HashSet<PathBuf>,
-) -> CommandResult<PreparedDownload> {
+    registry: &DownloadTaskRegistry,
+    now: SystemTime,
+) -> CommandResult<StagedDownload> {
+    let swept = registry.swept.clone();
     run_downloads_blocking(move || {
         let download_dir = resolve_safe_download_dir(&app_handle)?;
-        cleanup_stale_partials(&download_dir, &active_partials);
-        let (file_path, filename) =
-            unique_download_path(&download_dir, &filename, Some("mp3"), AUDIO_FILE_EXTENSIONS)?;
-        let partial_path = match partial_path_for(&file_path) {
-            Ok(path) => path,
-            Err(error) => {
-                let _ = std::fs::remove_file(&file_path);
-                return Err(error);
-            }
-        };
-        Ok(PreparedDownload {
-            download_dir,
-            file_path,
-            filename,
-            partial_path,
-        })
+        if swept.lock().insert(download_dir.clone()) {
+            cleanup_stale_partials(&download_dir, now);
+        }
+        StagedDownload::create(&download_dir, &filename)
     })
     .await
 }
@@ -371,53 +328,41 @@ async fn download_song_to_local_inner<R: Runtime>(
     let target_url = resolve_download_url(&url)?;
 
     let cancellation = registry.register(&task_id)?;
-    let prepared = match prepare_download_paths(
-        app_handle.clone(),
-        filename,
-        registry.active_partial_snapshot(),
-    )
-    .await
-    {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            registry.finish(&task_id);
-            return Err(error);
-        }
-    };
-
-    registry.track_partial(&prepared.partial_path);
-    let result = download_with_progress(
-        client,
-        &target_url,
-        &prepared.file_path,
-        &prepared.partial_path,
-        &task_id,
-        &cancellation,
-        &app_handle,
-    )
-    .await;
-    registry.untrack_partial(&prepared.partial_path);
-    registry.finish(&task_id);
-    if let Err(error) = result {
-        // 清理尚未提交的 0 字节占位文件，避免下载失败或取消留下空文件。
-        let _ = tokio::fs::remove_file(&prepared.file_path).await;
-        return Err(error);
+    let result = async {
+        let staged =
+            prepare_download_paths(app_handle.clone(), filename, registry, SystemTime::now())
+                .await?;
+        download_with_progress(
+            client,
+            &target_url,
+            staged,
+            &task_id,
+            &cancellation,
+            &app_handle,
+        )
+        .await
     }
+    .await;
+    registry.finish(&task_id);
+    let (file_path, filename) = result?;
     let store = DownloadMetaStore::resolve(&app_handle);
-    let dir = prepared.download_dir;
-    let saved_name = prepared.filename.clone();
+    let dir = file_path
+        .parent()
+        .ok_or_else(super::files::changed)?
+        .to_owned();
+    let saved_name = filename.clone();
     run_downloads_blocking(move || save_download_metadata(&dir, &store, saved_name, metadata))
         .await
         .map_err(|error| {
             CommandError::io(format!(
                 "音频已保存为 {}，但下载记录保存失败: {}",
-                prepared.filename, error
+                filename, error
             ))
         })?;
 
     Ok(DownloadedFile {
-        filepath: prepared.file_path.to_string_lossy().to_string(),
-        filename: prepared.filename,
+        filepath: file_path.to_string_lossy().to_string(),
+        filename,
     })
 }
 

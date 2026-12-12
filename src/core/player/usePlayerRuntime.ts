@@ -13,6 +13,7 @@ import {
 import type { ShuffleOrder } from "../contexts/playerQueue";
 import type { AudioHandlers, ParsedSongCacheEntry, PlaybackOrigin, PlayerNotice, PlayerRefs } from "./types";
 import type { RecoveryStage } from "./playbackRecovery";
+import { createPlaybackAttempt } from './playbackAttempt';
 
 const QUEUE_PERSIST_DEBOUNCE_MS = 500;
 
@@ -28,8 +29,7 @@ const createPlayerRefs = (
     audio: ref<HTMLAudioElement | null>(null),
     audioContext: ref<AudioContext | null>(null),
     sourceNode: ref<MediaElementAudioSourceNode | null>(null),
-    audioContextConnected: ref(false), playRequestId: ref(0),
-    playAbort: ref<AbortController | null>(null),
+    audioContextConnected: ref(false), attempt: ref(createPlaybackAttempt()),
     preloadAbort: ref<AbortController | null>(null),
     parsedSongCache: ref<Map<string, ParsedSongCacheEntry>>(new Map()),
     preloadedResolutionKey: ref<string | null>(null),
@@ -41,11 +41,10 @@ const createPlayerRefs = (
     activeRequestQuality: ref<AudioQuality>(audioQuality), mediaOrigin: ref<PlaybackOrigin | null>(null),
     progressFrame: ref<number | null>(null), lastProgressTime: ref(0),
     play30LoggedKey: ref<string | null>(null), completeLoggedKey: ref<string | null>(null),
-    lyricRefreshKey: ref<string | null>(null), lyricBindings: ref(new Map()),
+    lyricBindings: ref(new Map()),
     lyricMismatchNoticedKey: ref<string | null>(null),
     recoveryStage: ref<RecoveryStage>("initial"),
-    forceNoCorsPlayback: ref(false), activeParsedCacheKey: ref<string | null>(null),
-    pendingQualityChange: ref(false), refreshedResolutions: ref<Map<string, string[]>>(new Map()),
+    forceNoCorsPlayback: ref(false), pendingQualityChange: ref(false),
     playbackSessionId: ref<string | null>(null),
     failedRecommendationRequestId: ref<string | null>(null),
     failedRecommendationSongKeys: ref<Set<string>>(new Set()),

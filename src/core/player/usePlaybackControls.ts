@@ -4,6 +4,7 @@ import type { PlaybackRecovery } from "./usePlaybackRecovery";
 import type { PlayerRuntime } from "./usePlayerRuntime";
 import type { RecommendationPlayback } from "./useRecommendationPlayback";
 import type { SongResolver } from "./useSongResolver";
+import { beginAttempt, pauseAttempt } from './playbackAttempt';
 
 export const usePlaybackControls = (
   runtime: PlayerRuntime,
@@ -14,8 +15,7 @@ export const usePlaybackControls = (
 ) => {
   const { refs, setIsLoading, setIsPlaying, setPlaybackOrigin } = runtime;
   const {
-    audio: audioRef, currentSong: currentSongRef, playRequestId: playRequestIdRef,
-    playAbort: playAbortRef,
+    audio: audioRef, currentSong: currentSongRef, attempt: attemptRef,
     pendingQualityChange: pendingQualityChangeRef, activeQuality: activeQualityRef, audioQuality: audioQualityRef,
     playSong: playSongRef,
   } = refs;
@@ -23,22 +23,20 @@ export const usePlaybackControls = (
     const audio = audioRef.current;
     const song = currentSongRef.current;
     if (!audio || !song) return;
-    playRequestIdRef.current += 1;
-    // 暂停时同步中止在途解析，避免解析完成后又自动起播。
-    playAbortRef.current?.abort();
-    playAbortRef.current = null;
+    pauseAttempt(attemptRef.current);
     audio.pause();
     setIsPlaying(false);
     setIsLoading(false);
     audioLifecycle.updateMediaSession(song, "paused");
-  }, [audioLifecycle, setIsLoading, setIsPlaying, audioRef, currentSongRef, playAbortRef, playRequestIdRef]);
+  }, [audioLifecycle, setIsLoading, setIsPlaying, audioRef, currentSongRef, attemptRef]);
 
   const resumePlayback = useCallback(async () => {
     const audio = audioRef.current;
     const song = currentSongRef.current;
     if (!song) return;
-    const previousKey = refs.activeParsedCacheKey.current;
-    if (previousKey && previousKey !== resolver.getParsedSongCacheKey(song, refs.activeRequestQuality.current)) {
+    const previousKey = attemptRef.current.candidate?.cacheKey;
+    const stale = () => previousKey && previousKey !== resolver.getParsedSongCacheKey(song, refs.activeRequestQuality.current);
+    if (stale()) {
       await playSongRef.current(song);
       return;
     }
@@ -51,44 +49,52 @@ export const usePlaybackControls = (
       await playSongRef.current(song);
       return;
     }
-    const requestId = ++playRequestIdRef.current;
+    const signal = beginAttempt(attemptRef.current);
     setIsLoading(true);
+    const interrupted = () => {
+      if (signal.aborted) return true;
+      if (!stale()) return false;
+      audioLifecycle.clearActiveAudioSource();
+      void playSongRef.current(song);
+      return true;
+    };
     try {
       const playable = await audioLifecycle.resumeAudioContext();
-      if (!playable || requestId !== playRequestIdRef.current) return;
+      if (!playable || interrupted()) return;
       await playable.play();
-      if (requestId !== playRequestIdRef.current) return;
+      if (interrupted()) return;
       setPlaybackOrigin(refs.mediaOrigin.current);
       audioLifecycle.syncPlaybackTime(true);
       setIsPlaying(true);
       setIsLoading(false);
       audioLifecycle.updateMediaSession(song, "playing");
-      resolver.preloadNextSong(song);
     } catch (error: unknown) {
-      if (requestId !== playRequestIdRef.current) return;
+      if (interrupted()) return;
       console.error("Resume playback failed:", error);
       const isNotAllowed = error instanceof Error && error.name === "NotAllowedError";
       if (isNotAllowed) {
+        pauseAttempt(attemptRef.current);
         recommendation.showPlayerNotice("播放被浏览器阻止，请再次点击播放", "warning");
         setIsPlaying(false);
         setIsLoading(false);
         return;
       }
+      if (recovery.retryCachedSongResolution(song, refs.activeRequestQuality.current)) return;
       recovery.evictActiveParsedSong();
       audioLifecycle.clearActiveAudioSource();
       await playSongRef.current(song);
     }
-  }, [audioLifecycle, recommendation, recovery, resolver, refs, setIsLoading, setIsPlaying, setPlaybackOrigin, audioRef, currentSongRef, playRequestIdRef, pendingQualityChangeRef, activeQualityRef, audioQualityRef, playSongRef]);
+  }, [audioLifecycle, recommendation, recovery, resolver, refs, setIsLoading, setIsPlaying, setPlaybackOrigin, audioRef, currentSongRef, attemptRef, pendingQualityChangeRef, activeQualityRef, audioQualityRef, playSongRef]);
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !currentSongRef.current) return;
-    if (audio.src && audio.src !== window.location.href && !audio.paused) {
+    if (attemptRef.current.controller) {
       pausePlayback();
     } else {
       void resumePlayback();
     }
-  }, [pausePlayback, resumePlayback, audioRef, currentSongRef]);
+  }, [pausePlayback, resumePlayback, audioRef, currentSongRef, attemptRef]);
 
   const seek = useCallback((time: number) => {
     if (!audioRef.current) return;

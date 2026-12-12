@@ -3,6 +3,60 @@ use axum::{body::to_bytes, extract::Request, Router};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+#[test]
+fn bundled_api_urls_use_non_streaming_targets() {
+    for source in [
+        include_str!("../../../../src/core/services/config.ts"),
+        include_str!("../../../../src/core/services/kuwo.ts"),
+        include_str!("../../../../src/core/services/kuwoCovers.ts"),
+        include_str!("../../../../src/core/services/netease.ts"),
+        include_str!("../../../../src/core/services/qq.ts"),
+        include_str!("../../../../src/core/services/migu.ts"),
+        include_str!("../../../../src/core/services/kugou.ts"),
+        include_str!("../../../../src/core/services/playlistImport.ts"),
+        include_str!("../../../../src/core/services/playlistImportInput.ts"),
+    ] {
+        let targets: Vec<_> = source
+            .split(['\'', '"', '`'])
+            .filter_map(|token| {
+                token
+                    .strip_prefix("https://")
+                    .or_else(|| token.strip_prefix("http://"))
+                    .and_then(|target| target.split_once('/'))
+                    .map(|(host, _)| host)
+            })
+            .collect();
+        assert!(!targets.is_empty());
+        for host in targets {
+            assert!(
+                matches!(
+                    target_kind(host),
+                    Some(TargetKind::Api | TargetKind::Binary)
+                ),
+                "missing bounded API policy for {host}"
+            );
+        }
+    }
+}
+
+#[test]
+fn media_policy_covers_streaming_hosts_but_not_kuwo_apis() {
+    for host in [
+        "audio.kwcdn.kuwo.cn",
+        "audio.sycdn.kuwo.cn",
+        "kwcdn.kuwo.cn",
+        "m10.music.126.net",
+        "i0.hdslb.com",
+        "stream.qqmusic.qq.com",
+    ] {
+        assert_eq!(target_kind(host), Some(TargetKind::Media));
+    }
+    assert_eq!(target_kind("newlyric.kuwo.cn"), Some(TargetKind::Binary));
+    assert_eq!(target_kind("search.kuwo.cn."), Some(TargetKind::Api));
+    assert_eq!(target_kind("nplserver.kuwo.cn"), Some(TargetKind::Api));
+    assert_eq!(target_kind("kuwo.cn"), Some(TargetKind::Api));
+}
+
 fn build_request(method: Method, headers: HeaderMap, body: Vec<u8>) -> Request {
     let mut builder = Request::builder().method(method).uri("/api/cors-proxy");
     for (name, value) in &headers {
@@ -233,6 +287,9 @@ async fn proxy_enforces_response_body_size_caps() {
     });
     for (host, max_api, max_media) in [
         ("music-api.gdstudio.xyz", 8, 64),
+        ("search.kuwo.cn", 8, 64),
+        ("newlyric.kuwo.cn", 8, 64),
+        ("kwcdn.kuwo.cn", 64, 8),
         ("m10.music.126.net", 64, 8),
     ] {
         let client = reqwest::Client::builder()
@@ -275,7 +332,7 @@ async fn proxy_enforces_response_body_size_caps() {
     });
     let client = reqwest::Client::builder()
         .no_proxy()
-        .resolve("music-api.gdstudio.xyz", chunked_address)
+        .resolve("search.kuwo.cn", chunked_address)
         .build()
         .unwrap();
     let state = ServerState {
@@ -288,10 +345,7 @@ async fn proxy_enforces_response_body_size_caps() {
     let response = handle_cors_proxy_with_limits(
         state,
         ProxyQuery {
-            url: format!(
-                "http://music-api.gdstudio.xyz:{}/chunked",
-                chunked_address.port()
-            ),
+            url: format!("http://search.kuwo.cn:{}/chunked", chunked_address.port()),
         },
         build_request(Method::GET, HeaderMap::new(), Vec::new()),
         8,
@@ -300,6 +354,56 @@ async fn proxy_enforces_response_body_size_caps() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     chunked_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn redirected_media_obeys_api_limit_and_large_error_keeps_status() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = Router::new().fallback(move |request: Request| async move {
+        match request.uri().path() {
+            "/redirect" => {
+                let target = format!("http://search.kuwo.cn:{}/result", address.port());
+                (StatusCode::FOUND, [("location", target)]).into_response()
+            }
+            "/limited" => (StatusCode::TOO_MANY_REQUESTS, "rate limit").into_response(),
+            _ => (StatusCode::OK, "0123456789abcdef").into_response(),
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("audio.sycdn.kuwo.cn", address)
+        .resolve("search.kuwo.cn", address)
+        .build()
+        .unwrap();
+    let state = ServerState {
+        api_client: client.clone(),
+        proxy_client: client.clone(),
+        source_proxy_client: client,
+        token: "local-token".into(),
+        port: 0,
+    };
+    for (path, expected) in [
+        ("redirect", StatusCode::BAD_GATEWAY),
+        ("limited", StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        let response = handle_cors_proxy_with_limits(
+            state.clone(),
+            ProxyQuery {
+                url: format!("http://audio.sycdn.kuwo.cn:{}/{path}", address.port()),
+            },
+            build_request(Method::GET, HeaderMap::new(), Vec::new()),
+            8,
+            64,
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::TOO_MANY_REQUESTS {
+            assert!(to_bytes(response.into_body(), 8).await.unwrap().is_empty());
+        }
+    }
+    server.abort();
 }
 
 fn proxy_request_headers() -> HeaderMap {

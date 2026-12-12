@@ -2,12 +2,14 @@
 export const bindResponseLifetime = (
   response: Response,
   linked: { signal: AbortSignal; cleanup: () => void },
+  maxBytes = Infinity,
 ): Response => {
   if (!response.body) {
     linked.cleanup();
     return response;
   }
   const reader = response.body.getReader();
+  let remaining = maxBytes;
   let finished = false;
   let abortBody: () => void;
   const finish = () => {
@@ -36,7 +38,17 @@ export const bindResponseLifetime = (
           finish();
           reader.releaseLock();
           controller.close();
+        } else if (result.value.byteLength > remaining) {
+          finish();
+          if (response.ok) {
+            controller.error(new RangeError('代理响应超过大小限制'));
+          } else {
+            if (remaining > 0) controller.enqueue(result.value.slice(0, remaining));
+            controller.close();
+          }
+          void reader.cancel().catch(() => {}).finally(() => reader.releaseLock());
         } else {
+          remaining -= result.value.byteLength;
           controller.enqueue(result.value);
         }
       } catch (error) {

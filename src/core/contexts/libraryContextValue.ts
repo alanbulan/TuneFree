@@ -1,8 +1,7 @@
-import { createContext, useContext, useMemo, type Context } from 'react';
+import { createContext, useContext, type Context } from 'react';
 
 import type {
   LibraryActions,
-  LibraryContextValue,
   LibraryData,
   LibraryProxy,
 } from './libraryData';
@@ -28,14 +27,3 @@ export const useLibraryActions = (): LibraryActions =>
 
 export const useLibraryProxy = (): LibraryProxy =>
   useLibrarySlice(LibraryProxyContext, 'useLibraryProxy');
-
-/**
- * Transitional aggregate hook. Subscribing to it re-renders on every library change, so prefer the
- * narrow `useLibraryData` / `useLibraryActions` / `useLibraryProxy` hooks in new code.
- */
-export const useLibrary = (): LibraryContextValue => {
-  const data = useLibraryData();
-  const actions = useLibraryActions();
-  const proxy = useLibraryProxy();
-  return useMemo(() => ({ ...data, ...actions, ...proxy }), [actions, data, proxy]);
-};

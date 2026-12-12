@@ -37,7 +37,6 @@ const gdLikeProvider: MusicProvider = {
   searchPlatforms: ['joox'],
   priority: 10,
   lyricsPriority: 20,
-  searchTier: 'extended',
   gdStudioQuota: true,
   fallback: true,
   search: vi.fn().mockResolvedValue([]),
@@ -79,11 +78,11 @@ describe('搜索请求生命周期', () => {
   });
 
   it('读取命令查询并防抖，播放完整结果、收藏和撤销，分页去重后结束', async () => {
-    localStorage.setItem('tunefree_desktop_pending_query', '夜曲'); renderSearch();
-    expect((input() as HTMLInputElement).value).toBe('夜曲'); expect(localStorage.getItem('tunefree_desktop_pending_query')).toBeNull();
+    renderSearch('夜曲');
+    expect((input() as HTMLInputElement).value).toBe('夜曲');
     await act(() => vi.advanceTimersByTimeAsync(299)); expect(searchAggregate).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(searchAggregate).toHaveBeenCalledWith('夜曲', 1, expect.objectContaining({ includeExtendedSources: true }));
+    expect(searchAggregate).toHaveBeenCalledWith('夜曲', 1, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     fireEvent.click(screen.getByRole('button', { name: '立即播放 歌曲 1' })); expect(mocks.play).toHaveBeenCalledWith([song('1')], song('1'));
     fireEvent.click(screen.getByRole('button', { name: '收藏歌曲 歌曲 1' }));
     expect(screen.getByRole('button', { name: '取消收藏 歌曲 1' })).toBeTruthy();
@@ -99,6 +98,24 @@ describe('搜索请求生命周期', () => {
     fireEvent.scroll(document.querySelector('.song-virtual-list')!, { target: { scrollTop: 10 } }); await debounce();
     expect(screen.queryByRole('button', { name: '加载更多结果' })).toBeNull();
     expect(JSON.parse(localStorage.getItem('tunefree_search_history')!)).toEqual(['夜曲']);
+  });
+
+  it('同词重新提交总从第一页开始，旧版待搜词不跨窗口恢复', async () => {
+    localStorage.setItem('tunefree_desktop_pending_query', '过期命令');
+    const view = renderSearch();
+    await debounce();
+    expect(searchAggregate).not.toHaveBeenCalled();
+    view.rerender(<DesktopSearch commandQuery="歌曲" commandNonce={1} />);
+    await debounce();
+    vi.mocked(searchAggregate).mockResolvedValueOnce([song('2')]);
+    fireEvent.click(screen.getByRole('button', { name: '加载更多结果' }));
+    await debounce();
+    expect(screen.getByText('歌曲 2')).toBeTruthy();
+    await searchNow();
+    expect(screen.queryByText('歌曲 2')).toBeNull();
+    view.rerender(<DesktopSearch commandQuery="歌曲" commandNonce={2} />);
+    await debounce();
+    expect(vi.mocked(searchAggregate).mock.calls.map((args) => args[1])).toEqual([1, 2, 1, 1]);
   });
 
   it('输入变化立即取消旧请求，迟到的局部及最终结果不能回写', async () => {
@@ -124,11 +141,9 @@ describe('搜索请求生命周期', () => {
     await searchNow(); expect(mocks.toast).toHaveBeenCalledWith('请输入关键词后再搜索', 'warning');
     fireEvent.change(input(), { target: { value: ' 首歌 ' } }); await searchNow();
     await debounce(); expect(searchAggregate).toHaveBeenCalledTimes(1);
-    localStorage.setItem('tunefree_desktop_pending_query', '首歌');
     fireEvent.click(screen.getByRole('button', { name: '清空搜索词' }));
     expect((input() as HTMLInputElement).value).toBe('');
     expect(onClearQuery).toHaveBeenCalledTimes(1);
-    expect(localStorage.getItem('tunefree_desktop_pending_query')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '清空历史' })); expect(screen.getByText('暂无历史记录')).toBeTruthy();
     act(() => mocks.toast.mock.lastCall![2].onClick()); expect(screen.getByRole('button', { name: '首歌' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '首歌' })); await searchNow();

@@ -1,6 +1,7 @@
 import { getSongKey, type AudioQuality, type Song } from "../types";
 import { hasTranslatedLyrics, parseLyrics, supportsTranslatedLyricFallback } from "../utils/lyrics";
 import type { ParsedSongCacheEntry } from "./types";
+import type { PlaybackCandidate } from './playbackAttempt';
 import { hasRealTimedWords, isLyricImprovement } from '../utils/lyrics/quality';
 
 export const PARSED_SONG_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -22,17 +23,12 @@ export const isAbortError = (error: unknown): boolean =>
   typeof error === "object" && error !== null &&
   (error as { name?: unknown }).name === "AbortError";
 
-/**
- * Drop every quality variant cached for one song. Clearing the whole map would also throw away the
- * already preloaded next track.
- */
-export const evictParsedCacheForSong = (
+export const evictFailedCandidate = (
   cache: Map<string, ParsedSongCacheEntry>,
-  song: Pick<Song, "id" | "source">,
+  candidate: PlaybackCandidate | null,
 ): void => {
-  const prefix = `${getSongKey(song)}:`;
-  for (const key of Array.from(cache.keys())) {
-    if (key.startsWith(prefix)) cache.delete(key);
+  if (candidate?.cacheKey && cache.get(candidate.cacheKey)?.data.url === candidate.url) {
+    cache.delete(candidate.cacheKey);
   }
 };
 

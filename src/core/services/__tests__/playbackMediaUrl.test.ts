@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { setLocalServerInfo, SELF_HOSTED_PROXY } from '../config';
+import { setLocalServerInfo } from '../config';
 import { canAnalyseMediaUrl, normalizeProxyPlayableUrl, PLAYBACK_PROXY_HOSTS } from '../playbackMediaUrl';
 
 afterEach(() => setLocalServerInfo({ port: 3002, token: '' }));
@@ -9,13 +9,13 @@ describe('播放媒体的可信代理与签名URL', () => {
     setLocalServerInfo({ port: 51001, token: 'session/+&token' });
     const upstream = 'https://stream.qqmusic.qq.com/a%2Fb.mp3?sig=a%2Fb+c&empty=&key=x%26y&key=second';
     const playable = normalizeProxyPlayableUrl(upstream);
-    expect(playable).toBe(`${SELF_HOSTED_PROXY}${encodeURIComponent(upstream)}`);
+    expect(new URL(playable).origin).toBe('http://127.0.0.1:51001');
     expect(new URL(playable).searchParams.get('url')).toBe(upstream);
     expect(new URL(playable).searchParams.get('token')).toBe('session/+&token');
     expect(normalizeProxyPlayableUrl(playable)).toBe(playable);
     const nested = `http://127.0.0.1:51001/api/cors-proxy?token=old&url=${encodeURIComponent(playable)}`;
     setLocalServerInfo({ port: 51002, token: 'new-session' });
-    expect(normalizeProxyPlayableUrl(nested)).toBe(`${SELF_HOSTED_PROXY}${encodeURIComponent(upstream)}`);
+    expect(normalizeProxyPlayableUrl(nested)).toBe(`http://127.0.0.1:51002/api/cors-proxy?token=new-session&url=${encodeURIComponent(upstream)}`);
     expect(normalizeProxyPlayableUrl(nested)).not.toContain('old');
   });
 

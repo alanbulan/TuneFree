@@ -1,4 +1,4 @@
-import { API_PREFIX, buildLocalServerHeaders } from '../config';
+import { getLocalServerBase, buildLocalServerHeaders } from '../config';
 import { abortReasonError } from '../resolverMatch';
 import { readReportedQuality } from '../playbackQuality';
 
@@ -36,7 +36,7 @@ export const fetchNativeUrl = async (
   const timeoutId = setTimeout(() => controller.abort(), NATIVE_URL_TIMEOUT_MS);
   try {
     const resp = await fetch(
-      `${API_PREFIX}/api/url?platform=${encodeURIComponent(platform)}&id=${encodeURIComponent(id)}&quality=${encodeURIComponent(quality)}${mediaMid ? `&mediaMid=${encodeURIComponent(mediaMid)}` : ''}`,
+      `${getLocalServerBase()}/api/url?platform=${encodeURIComponent(platform)}&id=${encodeURIComponent(id)}&quality=${encodeURIComponent(quality)}${mediaMid ? `&mediaMid=${encodeURIComponent(mediaMid)}` : ''}`,
       { signal: controller.signal, headers: buildLocalServerHeaders() },
     );
     const data = await readJsonBody(resp);

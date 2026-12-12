@@ -27,7 +27,7 @@ async fn ready_notification_releases_all_waiters_and_future_calls_return_immedia
 }
 
 #[tokio::test]
-async fn missing_first_paint_times_out_and_missing_windows_return_typed_errors() {
+async fn missing_first_paint_times_out_and_missing_windows_are_already_hidden() {
     let state = DesktopLyricRenderState::default();
     assert_eq!(
         wait_for_desktop_lyric_ready(&state).await.unwrap_err().code,
@@ -49,11 +49,5 @@ async fn missing_first_paint_times_out_and_missing_windows_return_typed_errors()
             .code,
         ErrorCode::WindowUnavailable
     );
-    assert_eq!(
-        hide_desktop_lyric_window_inner(handle)
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::WindowUnavailable
-    );
+    hide_desktop_lyric_window_inner(handle).await.unwrap();
 }

@@ -23,7 +23,7 @@ export default function StorageAndBackupColumn({ model }: { model: SettingsViewM
             <div className="panel-actions backup-actions">
               <button type="button" className="primary-button" onClick={() => void model.applyPendingImport('replace')}>覆盖导入</button>
               <button type="button" className="soft-button" onClick={() => void model.applyPendingImport('merge')}>合并导入</button>
-              <button type="button" className="soft-button" onClick={() => model.setPendingImport(null)}>取消</button>
+              <button type="button" className="soft-button" onClick={model.cancelImport}>取消</button>
             </div>
           </div>
         )}

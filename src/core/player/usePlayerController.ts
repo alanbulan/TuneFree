@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { getSongKey } from '../types';
 import { NEAR_END_PROGRESS_RATIO } from "./playerUtils";
 import type {
   PlayerActions,
@@ -58,13 +59,21 @@ export const usePlayerController = (): PlayerController => {
   // 布尔量而不是进度本身进入低频 context，翻转时才会触发订阅方重渲染。
   const isNearEnd = runtime.duration > 0 &&
     runtime.currentTime / runtime.duration > NEAR_END_PROGRESS_RATIO;
-  const nowPlayingValue = useMemo<PlayerNowPlaying>(() => ({
-    currentSong: runtime.currentSong,
-    isPlaying: runtime.isPlaying,
-    isLoading: runtime.isLoading,
-    playbackOrigin: runtime.playbackOrigin,
-    isNearEnd,
-  }), [isNearEnd, runtime.currentSong, runtime.isLoading, runtime.isPlaying, runtime.playbackOrigin]);
+  const { currentSong, refs } = runtime;
+  const nowPlayingValue = useMemo<PlayerNowPlaying>(() => {
+    const key = currentSong && getSongKey(currentSong);
+    const binding = key && refs.lyricBindings.current.get(key);
+    const recordingKey = binding && (binding.source !== currentSong?.source ||
+      String(binding.id) !== String(currentSong.id) || String(binding.lyricId ?? binding.id) !== String(currentSong.lyricId ?? currentSong.id))
+      ? JSON.stringify([key, binding.source, binding.id, binding.lyricId]) : undefined;
+    return {
+      currentSong, recordingKey,
+      isPlaying: runtime.isPlaying,
+      isLoading: runtime.isLoading,
+      playbackOrigin: runtime.playbackOrigin,
+      isNearEnd,
+    };
+  }, [isNearEnd, currentSong, refs, runtime.isLoading, runtime.isPlaying, runtime.playbackOrigin]);
   const queueStateValue = useMemo(() => ({
     queue: runtime.queue, playMode: runtime.playMode,
   }), [runtime.playMode, runtime.queue]);

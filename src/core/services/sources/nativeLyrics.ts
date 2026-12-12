@@ -15,7 +15,7 @@ const LYRICS_CACHE_LIMIT = 200;
 const LYRICS_CACHE_TTL_MS = 30 * 60_000;
 
 const lyricsCache = new BoundedCache<string, string>(LYRICS_CACHE_LIMIT, LYRICS_CACHE_TTL_MS);
-const lyricsPending = new Map<string, Promise<string>>();
+const lyricsPending = new Map<string, { promise: Promise<string>; shared: boolean }>();
 
 interface NativeLyricsOptions {
   signal?: AbortSignal;
@@ -35,7 +35,7 @@ export const fetchNativeLyrics = async (
 
     // 可取消请求不共享 in-flight Promise，避免一次 abort 波及其它调用方。
     const pending = lyricsPending.get(cacheKey);
-    if (pending && !options?.signal) return pending;
+    if (pending?.shared && !options?.signal) return pending.promise;
   }
 
   const request = (async () => {
@@ -52,18 +52,20 @@ export const fetchNativeLyrics = async (
       if (options?.signal?.aborted) throw abortReasonError(options.signal);
       console.warn(`[Sources] 原生歌词获取失败 (${source}:${id}):`, error);
     }
-    // 部分旧接口不遵循 AbortSignal，返回时再核对，不能缓存已取消的迟到结果。
-    if (options?.signal?.aborted) throw abortReasonError(options.signal);
-    if (lrc) lyricsCache.set(cacheKey, lrc);
-    else if (options?.forceRefresh) lyricsCache.delete(cacheKey);
     return lrc;
   })();
 
-  if (!options?.signal) {
-    lyricsPending.set(cacheKey, request);
-    void request.finally(() => {
-      if (lyricsPending.get(cacheKey) === request) lyricsPending.delete(cacheKey);
-    }).catch(() => {});
+  const pending = { promise: request, shared: !options?.signal };
+  lyricsPending.set(cacheKey, pending);
+  try {
+    const lrc = await request;
+    if (options?.signal?.aborted) throw abortReasonError(options.signal);
+    if (lyricsPending.get(cacheKey) === pending) {
+      if (lrc) lyricsCache.set(cacheKey, lrc);
+      else if (options?.forceRefresh) lyricsCache.delete(cacheKey);
+    }
+    return lrc;
+  } finally {
+    if (lyricsPending.get(cacheKey) === pending) lyricsPending.delete(cacheKey);
   }
-  return request;
 };

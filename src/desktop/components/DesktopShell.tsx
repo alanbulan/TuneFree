@@ -1,13 +1,11 @@
 import { FormEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AnimatePresence } from 'framer-motion';
 import { useDesktopPreferences } from '../../core/contexts/DesktopPreferencesContext';
 import { usePlayerActions, usePlayerNotice } from '../../core/contexts/PlayerContext';
 import { useTheme } from '../../core/contexts/ThemeContext';
 import { getCurrentWindow, invokeCommand, isTauri } from '../../core/ipc';
 import DesktopHome from '../features/home/DesktopHome';
 import type { DesktopView, LibraryView } from '../types';
-import DesktopFullPlayer from './DesktopFullPlayer';
-import DesktopTransport from './DesktopTransport';
+import DesktopPlayers from './DesktopPlayers';
 import LyricSyncBridge from './LyricSyncBridge';
 import BloubCompanion from './BloubCompanion';
 import { useToast } from './ToastHost';
@@ -187,15 +185,14 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
   const submitSearch = useCallback((query: string) => {
     const clean = query.trim();
     if (!clean) return;
+    setFullPlayerOpen(false);
     setCommandQuery('');
-    localStorage.setItem('tunefree_desktop_pending_query', clean);
     setSearchRequest((prev) => ({ query: clean, nonce: prev.nonce + 1 }));
     viewChangeRef.current('search');
   }, []);
 
   const clearSearchRequest = useCallback(() => {
     setCommandQuery('');
-    localStorage.removeItem('tunefree_desktop_pending_query');
     setSearchRequest((prev) => (prev.query ? { query: '', nonce: prev.nonce } : prev));
   }, []);
 
@@ -234,7 +231,7 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
         <div className="view-scroll" ref={containerRef} onScroll={handleScroll}>
           <MotionPanel className="view-transition-panel" transitionKey={view}>
             {view === 'home' && <DesktopHome onViewChange={onViewChange} onAiBusyChange={setAiBusy} />}
-            <Suspense fallback={<LoadingSpinner />}>
+            <Suspense key={view === 'search' ? 'search' : 'library'} fallback={<LoadingSpinner />}>
               {view === 'search' && (
                 <DesktopSearch
                   commandQuery={searchRequest.query}
@@ -250,12 +247,7 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
 
       {!fullPlayerOpen && <BloubCompanion aiBusy={aiBusy} />}
       <LyricSyncBridge />
-      <DesktopTransport onExpand={openFullPlayer} suspended={fullPlayerOpen} />
-      <AnimatePresence>
-        {fullPlayerOpen && (
-          <DesktopFullPlayer isOpen={fullPlayerOpen} onClose={closeFullPlayer} onSearch={submitSearch} />
-        )}
-      </AnimatePresence>
+      <DesktopPlayers expanded={fullPlayerOpen} onExpand={openFullPlayer} onClose={closeFullPlayer} onSearch={submitSearch} />
 
       <ClosePrompt open={closePromptOpen} rememberChoice={rememberCloseChoice}
         onRememberChoiceChange={setRememberCloseChoice} onResolve={resolveClosePrompt} />

@@ -3,6 +3,7 @@ import type { AudioQuality } from '../types';
 export interface PreparedPlaybackMedia {
   url: string;
   dispose: () => void;
+  spectrum?: (start: number, signal: AbortSignal) => AsyncGenerator<{ timestamp: number; data: ArrayBuffer }, void>;
 }
 
 export const isMacWebKit = (): boolean => /Macintosh/.test(navigator.userAgent)
@@ -21,12 +22,14 @@ export const preparePlaybackMedia = async (
   const file = await response.blob();
   const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
   let media = file;
+  let spectrum: PreparedPlaybackMedia['spectrum'];
   // Providers sometimes return MP3 for a requested lossless quality. Preserve the actual format.
   if (signature[0] === 0x66 && signature[1] === 0x4c && signature[2] === 0x61 && signature[3] === 0x43) {
-    const { indexFlacForPlayback } = await import('./flacContainer');
+    const { indexFlacForPlayback, flacSpectrumSegments } = await import('./flacContainer');
     media = await indexFlacForPlayback(file, signal);
+    spectrum = (start, request) => flacSpectrumSegments(media, start, request);
   }
   signal.throwIfAborted();
   const objectUrl = URL.createObjectURL(media);
-  return { url: objectUrl, dispose: () => URL.revokeObjectURL(objectUrl) };
+  return { url: objectUrl, spectrum, dispose: () => URL.revokeObjectURL(objectUrl) };
 };

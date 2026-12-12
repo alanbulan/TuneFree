@@ -1,4 +1,5 @@
-import { normalizeMusicUrl } from '../musicUrl';
+import { stableMusicUrl } from '../musicUrl';
+import { fetchKuwoCover } from '../kuwoCovers';
 import { searchNetease, getNeteaseTopLists, getNeteaseTopListDetail } from '../netease';
 import { searchQQ, getQQTopLists, getQQTopListDetail } from '../qq';
 import { searchKuwo, getKuwoTopLists, getKuwoTopListDetail } from '../kuwo';
@@ -25,7 +26,6 @@ export const nativeProvider: MusicProvider = {
   topListPlatforms: NATIVE_PLATFORMS,
   priority: 20,
   lyricsPriority: 10,
-  searchTier: 'core',
   fallback: true,
 
   getUrl: async (request: SourceResolveRequest): Promise<string | null> => {
@@ -39,8 +39,10 @@ export const nativeProvider: MusicProvider = {
       request.onResolvedQuality,
     );
     if (!raw) return null;
-    return normalizeMusicUrl(raw) || null;
+    return stableMusicUrl(raw) || null;
   },
+
+  getPic: async (request) => request.platform === 'kuwo' ? fetchKuwoCover(request.id, request.signal) : '',
 
   getLyrics: async (request: SourceResolveRequest): Promise<string> =>
     fetchNativeLyrics(request.lyricId || request.id, request.platform, {

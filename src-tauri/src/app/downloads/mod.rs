@@ -1,6 +1,8 @@
 pub(crate) mod commands;
+mod files;
 mod meta;
 mod path;
+mod staging;
 mod target_url;
 pub(crate) mod transfer;
 

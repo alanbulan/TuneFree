@@ -2,7 +2,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { propertyConfig } from '@/core/__tests__/propertyConfig';
 import type { Song } from '@/core/types';
-import { mergeSearchPage } from '@/desktop/features/search/searchPagination';
+import { createSearchPage } from '@/desktop/features/search/searchPagination';
 
 const song = fc.record({
   source: fc.constantFrom('netease', 'qq', 'kuwo', 'kugou'),
@@ -22,12 +22,12 @@ describe('search pagination properties', () => {
       const previous = unique(oldPage);
       const before = structuredClone([previous, incoming]);
       const expected = unique([...(replace ? [] : previous), ...incoming]);
-      const result = mergeSearchPage(previous, incoming, replace);
+      const result = createSearchPage(replace ? [] : previous)(incoming);
       expect(result.songs).toEqual(expected);
       expect(result.addedCount).toBe(expected.length - (replace ? 0 : previous.length));
       expect(result.hasMore).toBe(result.addedCount > 0);
       expect([previous, incoming]).toEqual(before);
-      const repeated = mergeSearchPage(result.songs, incoming, false);
+      const repeated = createSearchPage(result.songs)(incoming);
       expect(repeated).toEqual({ songs: expected, addedCount: 0, hasMore: false });
     }), propertyConfig);
   });
@@ -35,7 +35,7 @@ describe('search pagination properties', () => {
   it('page boundaries do not change the accumulated results', () => {
     fc.assert(fc.property(fc.array(page, { maxLength: 8 }), pages => {
       const accumulated = pages.reduce<Song[]>((result, incoming) =>
-        mergeSearchPage(result, incoming, false).songs, []);
+        createSearchPage(result)(incoming).songs, []);
       expect(accumulated).toEqual(unique(pages.flat()));
     }), propertyConfig);
   });
@@ -44,7 +44,7 @@ describe('search pagination properties', () => {
     fc.assert(fc.property(song, value => {
       const first = { ...value, source: 'netease' };
       const second = { ...value, source: 'qq' };
-      expect(mergeSearchPage([], [first, second, first, second], true).songs).toEqual([first, second]);
+      expect(createSearchPage()([first, second, first, second]).songs).toEqual([first, second]);
     }), propertyConfig);
   });
 });

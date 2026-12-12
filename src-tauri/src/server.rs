@@ -189,11 +189,9 @@ pub struct AllowedHostsResponse {
     pub hosts: Vec<&'static str>,
 }
 
-/// Returns the CORS-proxy host whitelist so the frontend can self-check at
-/// startup instead of maintaining a manually synchronized copy.
 async fn handle_allowed_hosts() -> impl IntoResponse {
     Json(AllowedHostsResponse {
-        hosts: crate::api::proxy::allowed_hosts().to_vec(),
+        hosts: crate::api::proxy::allowed_hosts(),
     })
 }
 
@@ -255,10 +253,13 @@ fn validate_local_request(
         .get(LOCAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| constant_time_eq(value.as_bytes(), token.as_bytes()));
+    if header_ok {
+        return Ok(());
+    }
     let query_ok = query
         .and_then(|raw| query_param(raw, "token"))
         .is_some_and(|value| constant_time_eq(value.as_bytes(), token.as_bytes()));
-    if header_ok || query_ok {
+    if query_ok {
         Ok(())
     } else {
         Err(AuthRejection::BadToken)
@@ -296,26 +297,25 @@ async fn require_local_auth(
 
 /// Returns the CORS origin whitelist. Dev-server origins are only trusted
 /// in debug builds; release accepts the Tauri origins alone.
-fn allowed_origins() -> Vec<axum::http::HeaderValue> {
+fn allowed_origins(dev_url: Option<&url::Url>) -> Vec<axum::http::HeaderValue> {
     let mut origins = vec![
         axum::http::HeaderValue::from_static("tauri://localhost"),
         axum::http::HeaderValue::from_static("http://tauri.localhost"),
     ];
-    if cfg!(debug_assertions) {
-        origins.push(axum::http::HeaderValue::from_static(
-            "http://127.0.0.1:3101",
-        ));
-        origins.push(axum::http::HeaderValue::from_static(
-            "http://localhost:3101",
-        ));
+    if let Some(origin) = dev_url
+        .filter(|url| cfg!(debug_assertions) && matches!(url.scheme(), "http" | "https"))
+        .filter(|url| matches!(url.host_str(), Some("127.0.0.1" | "localhost")))
+        .and_then(|url| url.origin().ascii_serialization().parse().ok())
+    {
+        origins.push(origin);
     }
     origins
 }
 
 /// Builds the CORS layer restricting browsers to known frontend origins.
-fn build_cors_layer() -> CorsLayer {
+fn build_cors_layer(dev_url: Option<&url::Url>) -> CorsLayer {
     CorsLayer::new()
-        .allow_origin(AllowOrigin::list(allowed_origins()))
+        .allow_origin(AllowOrigin::list(allowed_origins(dev_url)))
         .allow_methods([
             Method::GET,
             Method::POST,
@@ -345,7 +345,7 @@ fn build_cors_layer() -> CorsLayer {
 
 /// Assembles the router: protected `/api/*` routes behind the auth
 /// middleware, plus the unauthenticated `/health` probe.
-fn build_router(state: ServerState) -> Router {
+fn build_router(state: ServerState, dev_url: Option<&url::Url>) -> Router {
     let cors_proxy = Router::new()
         .route("/api/cors-proxy", any(crate::api::proxy::handle_cors_proxy))
         // `handle_cors_proxy` 显式用 10 MiB 上限读取请求体，并把此处的路由限制用于媒体响应流上限。
@@ -369,7 +369,7 @@ fn build_router(state: ServerState) -> Router {
     Router::new()
         .merge(protected)
         .route("/health", get(health_check))
-        .layer(build_cors_layer())
+        .layer(build_cors_layer(dev_url))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state)
 }
@@ -384,9 +384,10 @@ pub async fn serve_listener(
     state: ServerState,
     listener: tokio::net::TcpListener,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    dev_url: Option<url::Url>,
 ) {
     let port = state.port;
-    let app = build_router(state);
+    let app = build_router(state, dev_url.as_ref());
 
     log::info!("Server listening on 127.0.0.1:{}", port);
 
@@ -407,7 +408,7 @@ pub async fn start_server(
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> std::io::Result<()> {
     let listener = register_listener(listener)?;
-    serve_listener(state, listener, shutdown_rx).await;
+    serve_listener(state, listener, shutdown_rx, None).await;
     Ok(())
 }
 

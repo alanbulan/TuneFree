@@ -40,6 +40,12 @@ const getTrackTypeFromMarker = (line: string): LyricTrackType | null => {
 };
 const createBlock = (type: LyricTrackType | 'auto'): LyricBlock => ({ type, lines: [] });
 
+export const unwrapLyricTrack = (value = ''): string => {
+  const track = value.trim();
+  if (!/^<(?:\?xml|QrcInfos?|LyricInfo|Lyric_\d+)\b/i.test(track)) return track;
+  return track.match(/\bLyricContent\s*=\s*"([^"]*)"/)?.[1]?.trim() ?? '';
+};
+
 export const parseLyricDocument = (
   lrc?: string,
   defaultTrackType: LyricTrackType | 'auto' = 'auto',
@@ -54,9 +60,9 @@ export const parseLyricDocument = (
   let order = 0;
   let offsetSeconds = 0;
   let previousLineTime: number | null = null;
-  if (!lrc?.trim()) return { blocks: [], plainLines, offsetSeconds };
-  const xmlContent = lrc.match(/\bLyricContent="([\s\S]*?)"\s*\/?>/)?.[1];
-  const input = (xmlContent ?? lrc).replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+  const track = unwrapLyricTrack(lrc);
+  if (!track) return { blocks: [], plainLines, offsetSeconds };
+  const input = track.replace(/&quot;/g, '"').replace(/&apos;/g, "'")
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&#(?:13|10);/g, '\n');
   const sourceLines = input.split(/\r?\n/);
   // 无歌词的 marker 前置 offset 为公共值；已有歌词或 marker 内的 offset 只属于该轨。

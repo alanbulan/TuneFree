@@ -15,7 +15,6 @@ const CAPABILITY_LABELS: Record<SourceCapability, string> = {
   lyrics: '歌词',
   pic: '封面',
   search: '搜索',
-  full: '整曲解析',
 };
 
 /** 列表方向键：上下为主（纵向列表），左右保留为等价操作。 */

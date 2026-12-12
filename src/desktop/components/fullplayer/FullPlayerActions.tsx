@@ -9,14 +9,10 @@ import {
   SearchIcon,
   ShareIcon,
 } from '../../../core/components/Icons';
-import { useLibrary } from '../../../core/contexts/LibraryContext';
-import { usePlayerActions, usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
-import {
-  attachRecommendationMeta,
-  getSimilarSongs,
-  recommendationFeedbackFromSong,
-  saveRecommendationFeedback,
-} from '../../../core/services/recommendation';
+import { useLibraryActions, useLibraryData } from '../../../core/contexts/LibraryContext';
+import { usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
+import { useFavoriteAction } from '../../hooks/useFavoriteAction';
+import type { SimilarPlayback } from '../DesktopPlayers';
 import { getSongKey } from '../../../core/types';
 import { useToast } from '../ToastHost';
 import FullPlayerDownloadMenu from './FullPlayerDownloadMenu';
@@ -25,56 +21,24 @@ interface FullPlayerActionsProps {
   showMorePanel: boolean;
   setShowMorePanel: Dispatch<SetStateAction<boolean>>;
   onSearch: (query: string) => void;
+  similar: SimilarPlayback;
 }
 
 function FullPlayerActions({
   showMorePanel,
   setShowMorePanel,
   onSearch,
+  similar,
 }: FullPlayerActionsProps) {
   const { currentSong } = usePlayerNowPlaying();
-  const { playQueue } = usePlayerActions();
-  const { toggleFavorite, isFavorite, playlists, addToPlaylist, createPlaylist } = useLibrary();
+  const { playlists } = useLibraryData();
+  const { addToPlaylist, createPlaylist } = useLibraryActions();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
   const { showToast } = useToast();
   const [newPlaylistName, setNewPlaylistName] = useState('');
-  const [loadingSimilar, setLoadingSimilar] = useState(false);
-
-  const hasSong = !!currentSong;
-  const favoriteActive = hasSong && isFavorite(currentSong.id, currentSong.source);
+  const favoriteActive = isFavorite(currentSong);
   const currentSongKey = currentSong ? getSongKey(currentSong) : '';
   const canCreatePlaylist = newPlaylistName.trim().length > 0;
-
-  const handleToggleFavorite = () => {
-    if (!currentSong) return;
-    const wasFavorite = isFavorite(currentSong.id, currentSong.source);
-    if (!toggleFavorite(currentSong)) return;
-    showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-      label: '撤销',
-      onClick: () => currentSong && toggleFavorite(currentSong),
-    });
-  };
-
-  const handleSimilarSongs = async () => {
-    if (!currentSong || loadingSimilar) return;
-    setLoadingSimilar(true);
-    try {
-      const items = await getSimilarSongs(currentSong, { limit: 20 });
-      const songs = attachRecommendationMeta(items);
-      if (songs.length === 0) {
-        showToast('未找到相似歌曲，换首其它歌曲试试', 'info');
-        return;
-      }
-      const first = songs[0];
-      const feedback = first ? recommendationFeedbackFromSong(first, 'play', 'similar') : null;
-      if (feedback) void saveRecommendationFeedback(feedback).catch(() => {});
-      await playQueue(songs, first);
-      showToast(`已载入 ${songs.length} 首相似歌曲`, 'success');
-    } catch {
-      showToast('相似歌曲暂不可用', 'error');
-    } finally {
-      setLoadingSimilar(false);
-    }
-  };
 
   const handleShare = async () => {
     if (!currentSong) return;
@@ -112,7 +76,7 @@ function FullPlayerActions({
           type="button"
           className={`full-action-button ${favoriteActive ? 'active' : ''}`}
           disabled={!currentSong}
-          onClick={handleToggleFavorite}
+          onClick={() => handleFavorite(currentSong)}
         >
           {favoriteActive ? <HeartFillIcon size={18} /> : <HeartIcon size={18} />}
           {favoriteActive ? '已喜欢' : '喜欢'}
@@ -130,11 +94,11 @@ function FullPlayerActions({
         <button
           type="button"
           className="full-action-button"
-          disabled={!currentSong || loadingSimilar}
-          onClick={handleSimilarSongs}
+          disabled={!currentSong || similar.pending}
+          onClick={similar.start}
         >
           <Radio size={17} aria-hidden="true" />
-          {loadingSimilar ? '计算中' : '相似歌曲'}
+          {similar.pending ? '计算中' : '相似歌曲'}
         </button>
         <FullPlayerDownloadMenu />
       </div>
@@ -207,5 +171,4 @@ function FullPlayerActions({
   );
 }
 
-/** props 只有一个布尔量、setState 与 DesktopShell 里 useCallback 过的 onSearch，引用稳定。 */
 export default memo(FullPlayerActions);

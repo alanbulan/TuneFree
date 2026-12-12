@@ -1,7 +1,8 @@
 import { stripRuntimeSongFields } from '../services/songStorage';
 import { normalizeMusicUrl } from '../services/musicUrl';
+import type { LibraryDelta } from '../services/recommendation';
 import { getSongKey, type Playlist, type Song } from '../types';
-import { notifyStorageWriteFailure } from '../utils/safeStorage';
+import { backupCorruptStorage, notifyStorageWriteFailure } from '../utils/safeStorage';
 
 const EXPORT_URL_REVOKE_DELAY_MS = 1_000;
 
@@ -11,12 +12,10 @@ export interface LibraryBackup {
 }
 
 export interface LibraryImportPreview {
-  version?: number;
-  favorites: Song[];
-  playlists: Playlist[];
-  favoriteCount: number;
-  playlistCount: number;
-  playlistSongCount: number;
+  readonly version?: number;
+  readonly favoriteCount: number;
+  readonly playlistCount: number;
+  readonly playlistSongCount: number;
 }
 
 export type LibraryImportMode = 'replace' | 'merge';
@@ -27,10 +26,11 @@ export type LibraryExportResult =
   | { ok: true; filename: string }
   | { ok: false; error: string };
 export type LibraryApplyImportResult =
-  | { ok: true; backup: LibraryBackup }
+  | { ok: true; undo: () => boolean }
   | { ok: false; error: string };
 
 export const DEFAULT_PROXY = '';
+export const FAVORITES_PLAYLIST_ID = 'favorites';
 export const FAVORITES_KEY = 'tunefree_favorites';
 export const PLAYLISTS_KEY = 'tunefree_playlists';
 export const CORS_PROXY_KEY = 'tunefree_cors_proxy';
@@ -101,13 +101,11 @@ export const normalizePlaylistArray = (value: unknown): Playlist[] | null => {
     .filter((playlist) => !seen.has(playlist.id) && Boolean(seen.add(playlist.id)));
 };
 
-// 损坏数据备份后必须移除原键，否则每次启动都会重新备份一份，最终把配额撑爆。
-const backupCorruptStorage = (key: string, rawValue: string) => {
+export const parseStoredJson = <T>(rawValue: string, normalize: (value: unknown) => T | null) => {
   try {
-    localStorage.setItem(`${key}_corrupt_${Date.now()}`, rawValue);
-    removeStoredValue(key);
-  } catch (error) {
-    console.warn('备份损坏的本地数据失败', error);
+    return normalize(JSON.parse(rawValue));
+  } catch {
+    return null;
   }
 };
 
@@ -146,23 +144,13 @@ export const getStoredJson = <T>(
   key: string,
   fallback: T,
   normalize: (value: unknown) => T | null,
+  allowLegacyNull = false,
 ): T => {
-  if (typeof window === 'undefined') return fallback;
-  let rawValue: string | null = null;
-  try {
-    rawValue = localStorage.getItem(key);
-  } catch (error) {
-    console.warn(`读取本地数据失败: ${key}`, error);
-    return fallback;
-  }
-  if (!rawValue) return fallback;
-  try {
-    const normalized = normalize(JSON.parse(rawValue));
-    if (normalized) return normalized;
-  } catch (error) {
-    console.warn(`读取本地数据失败: ${key}`, error);
-  }
-  backupCorruptStorage(key, rawValue);
+  const rawValue = getStoredValue(key, '');
+  if (!rawValue || (allowLegacyNull && rawValue === 'null')) return fallback;
+  const normalized = parseStoredJson(rawValue, normalize);
+  if (normalized !== null) return normalized;
+  backupCorruptStorage(key, rawValue, localStorage);
   return fallback;
 };
 
@@ -183,6 +171,8 @@ export const mergePlaylists = (base: Playlist[], incoming: Playlist[]) => {
 export interface LibraryData {
   favorites: Song[];
   playlists: Playlist[];
+  change: { baseVersion: number; version: number; delta?: LibraryDelta };
+  syncBlocked?: boolean;
   saveError?: { message: string } | null;
   isFavorite: (songId: number | string, source?: string) => boolean;
 }
@@ -205,8 +195,6 @@ export interface LibraryActions {
   exportData: () => LibraryExportResult;
   parseImportData: (jsonData: string) => LibraryImportResult;
   applyImportData: (data: LibraryImportPreview, mode?: LibraryImportMode) => LibraryApplyImportResult;
-  restoreData: (backup: LibraryBackup) => boolean;
-  importData: (jsonData: string) => boolean;
 }
 
 /** 与曲库数据无关的代理设置，单独一路 context。 */
@@ -215,46 +203,84 @@ export interface LibraryProxy {
   setCorsProxy: (url: string) => boolean;
 }
 
-/** 过渡期聚合类型：供 useLibrary() 兼容 hook 使用。 */
-export type LibraryContextValue = LibraryData & LibraryActions & LibraryProxy;
+const isBackupSong = (value: unknown): value is Song => {
+  if (!isRecord(value)) return false;
+  const { id, source, name, artist, album, durationSeconds, types, qualityHashes } = value;
+  if (typeof id === 'string' ? !id.trim() : !Number.isSafeInteger(id)) return false;
+  if (typeof source !== 'string' || !source.trim() || typeof name !== 'string' ||
+    typeof artist !== 'string' || typeof album !== 'string') return false;
+  if (durationSeconds !== undefined && (typeof durationSeconds !== 'number' ||
+    !Number.isFinite(durationSeconds) || durationSeconds <= 0)) return false;
+  if (types !== undefined && (!Array.isArray(types) || types.some(type => typeof type !== 'string'))) return false;
+  if (qualityHashes !== undefined && (!isRecord(qualityHashes) || Array.isArray(qualityHashes) ||
+    Object.values(qualityHashes).some(item => !isRecord(item) || Array.isArray(item) ||
+      (item.hash !== undefined && typeof item.hash !== 'string') ||
+      (item.size !== undefined && !Number.isFinite(item.size))))) return false;
+  return ['pic', 'picId', 'urlId', 'lyricId', 'strMediaMid', 'hash', 'albumId']
+    .every(key => value[key] === undefined || typeof value[key] === 'string');
+};
 
-export const parseLibraryImport = (jsonData: string): LibraryImportResult => {
+export const readBackupSongs = (rows: unknown, label: string, normalizeCovers = true): Song[] => {
+  if (!Array.isArray(rows)) throw new TypeError(`${label}的歌曲列表格式不正确`);
+  const seen = new Set<string>();
+  return rows.map((row, index) => {
+    if (!isBackupSong(row)) throw new Error(`${label}第 ${index + 1} 首歌曲格式不正确`);
+    const key = getSongKey(row);
+    if (seen.has(key)) throw new Error(`${label}第 ${index + 1} 首歌曲 ID 重复`);
+    seen.add(key);
+    const song = stripRuntimeSongFields(row);
+    if (normalizeCovers && song.pic) song.pic = normalizeMusicUrl(song.pic);
+    return song;
+  });
+};
+
+type ParsedBackup = { ok: true; version?: number; data: LibraryBackup } | { ok: false; error: string };
+
+export function mapLibraryBackup<Rows>(data: unknown, readSongs: (rows: unknown, label: string) => Rows) {
+  if (!isRecord(data) || Array.isArray(data)) throw new TypeError('导入文件不是有效的 TuneFree JSON');
+  if (!('favorites' in data) || !('playlists' in data)) throw new TypeError('导入文件缺少收藏或歌单数据');
+  if (!Array.isArray(data.playlists)) throw new TypeError('歌单列表格式不正确');
+  const favorites = readSongs(data.favorites, '收藏');
+  const seen = new Set<string>();
+  const playlists = data.playlists.map((row, index) => {
+    const label = `第 ${index + 1} 个歌单`;
+    if (!isRecord(row) || typeof row.id !== 'string' || !row.id.trim() || typeof row.name !== 'string' ||
+      (row.createTime !== undefined && !Number.isFinite(row.createTime))) throw new TypeError(`${label}格式不正确`);
+    if (row.id === FAVORITES_PLAYLIST_ID) throw new Error(`${label}使用了收藏的保留 ID`);
+    if (seen.has(row.id)) throw new Error(`${label} ID 重复`);
+    seen.add(row.id);
+    return {
+      id: row.id, name: row.name, createTime: typeof row.createTime === 'number' ? row.createTime : Date.now(),
+      songs: readSongs(row.songs, label),
+    };
+  });
+  return { favorites, playlists };
+}
+
+export const parseLibraryImport = (jsonData: string): ParsedBackup => {
   try {
     const data: unknown = JSON.parse(jsonData);
-    if (!isRecord(data)) return { ok: false, error: '导入文件不是有效的 TuneFree JSON' };
-    if (!('favorites' in data) && !('playlists' in data)) {
-      return { ok: false, error: '导入文件缺少收藏或歌单数据' };
-    }
-    const favorites = 'favorites' in data ? normalizeSongArray(data.favorites) : [];
-    const playlists = 'playlists' in data ? normalizePlaylistArray(data.playlists) : [];
-    if (!favorites || !playlists) return { ok: false, error: '导入文件结构不正确，未修改现有数据' };
-    return {
-      ok: true,
-      data: {
-        version: typeof data.version === 'number' ? data.version : undefined,
-        favorites,
-        playlists,
-        favoriteCount: favorites.length,
-        playlistCount: playlists.length,
-        playlistSongCount: playlists.reduce((total, playlist) => total + playlist.songs.length, 0),
-      },
-    };
-  } catch {
-    return { ok: false, error: 'JSON 解析失败，未修改现有数据' };
+    const snapshot = mapLibraryBackup(data, readBackupSongs);
+    const version = isRecord(data) && typeof data.version === 'number' ? data.version : undefined;
+    return { ok: true, version, data: snapshot };
+  } catch (error) {
+    const reason = error instanceof Error && !(error instanceof SyntaxError) ? error.message : 'JSON 解析失败，未修改现有数据';
+    return { ok: false, error: reason };
   }
 };
 
 export const exportLibraryData = (favorites: Song[], playlists: Playlist[]): LibraryExportResult => {
   if (typeof document === 'undefined') return { ok: false, error: '当前环境不支持导出' };
   const filename = `tunefree_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  let snapshot: LibraryBackup;
+  try {
+    snapshot = mapLibraryBackup({ favorites, playlists }, (songs, label) => readBackupSongs(songs, label, false));
+  } catch (error) {
+    return { ok: false, error: `导出失败：${error instanceof Error ? error.message : '曲库格式不正确'}` };
+  }
   let url = '';
   try {
-    const payload = {
-      version: 4, favorites: favorites.map(stripRuntimeSongFields),
-      playlists: playlists.map((playlist) => ({
-        ...playlist, songs: playlist.songs.map(stripRuntimeSongFields),
-      })), exportDate: new Date().toISOString(),
-    };
+    const payload = { version: 4, ...snapshot, exportDate: new Date().toISOString() };
     url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
     const anchor = document.createElement('a');
     anchor.href = url;

@@ -16,23 +16,13 @@ const LYRIC_TICK_INTERVAL_MS = 500;
 /** 进度跳变超过该秒数视为 seek，立即同步而不等心跳节流。 */
 const SEEK_THRESHOLD_SECONDS = 1.5;
 
-const buildTrackKey = (source?: string, id?: string | number): string =>
-  source && id !== undefined ? getSongKey({ source, id }) : '';
-
-/**
- * Bridges playback state to the desktop lyric window.
- *
- * The full LRC text travels only when the track changes (`lyric-song`); the
- * 500ms heartbeat (`lyric-tick`) carries scalars alone. Both are addressed to
- * the lyric window rather than broadcast, since it is the only consumer.
- */
 export default function LyricSyncBridge() {
-  const { currentSong, isPlaying } = usePlayerNowPlaying();
+  const { currentSong, isPlaying, recordingKey } = usePlayerNowPlaying();
   const { currentTime, duration, lyricOffsetSeconds, getPlaybackClock } = usePlayerProgress();
   const lyricDisplayMode = useLyricDisplayMode();
   const { showDesktopLyric } = useTheme();
 
-  const trackKey = buildTrackKey(currentSong?.source, currentSong?.id);
+  const trackKey = currentSong ? recordingKey ?? getSongKey(currentSong) : '';
   const lrc = currentSong?.lrc ?? null;
 
   const lastTickAtRef = useRef(0);
@@ -56,25 +46,6 @@ export default function LyricSyncBridge() {
       lyricOffsetSeconds, lyricDisplayMode, song: currentSong, getPlaybackClock,
     };
   }, [trackKey, lrc, currentTime, duration, isPlaying, lyricOffsetSeconds, lyricDisplayMode, currentSong, getPlaybackClock]);
-
-  const emitSong = useCallback(async () => {
-    const snapshot = snapshotRef.current;
-    const payload: LyricSongPayload = {
-      trackKey: snapshot.trackKey,
-      id: snapshot.song?.id ?? '',
-      title: snapshot.song?.name ?? '',
-      artist: snapshot.song?.artist ?? '',
-      source: snapshot.song?.source ?? '',
-      pic: snapshot.song?.pic,
-      lrc: snapshot.lrc,
-      duration: snapshot.duration,
-    };
-    try {
-      await emitEventTo(LYRIC_WINDOW, 'lyric-song', payload);
-    } catch (error) {
-      console.error('同步歌词曲目信息失败:', error);
-    }
-  }, []);
 
   const emitTick = useCallback(async () => {
     const snapshot = snapshotRef.current;
@@ -107,13 +78,35 @@ export default function LyricSyncBridge() {
     return () => window.clearInterval(timer);
   }, [showDesktopLyric, getPlaybackClock, emitTick]);
 
-  // 曲目或歌词文本变化时下发一次全量，随后补一拍 tick 让歌词窗口立刻定位。
+  const emitSong = useCallback(async () => {
+    const snapshot = snapshotRef.current;
+    const payload: LyricSongPayload = {
+      trackKey: snapshot.trackKey,
+      id: snapshot.song?.id ?? '',
+      title: snapshot.song?.name ?? '',
+      artist: snapshot.song?.artist ?? '',
+      source: snapshot.song?.source ?? '',
+      pic: snapshot.song?.pic,
+      lrc: snapshot.lrc,
+      duration: snapshot.duration,
+    };
+    lastTickAtRef.current = Date.now();
+    lastTickTimeRef.current = snapshot.currentTime;
+    lastSettingsRef.current = `${snapshot.isPlaying ? 1 : 0}|${snapshot.lyricOffsetSeconds}|${snapshot.lyricDisplayMode}`;
+    try {
+      await emitEventTo(LYRIC_WINDOW, 'lyric-song', payload);
+    } catch (error) {
+      console.error('同步歌词曲目信息失败:', error);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isTauri() || !showDesktopLyric) return;
-    void emitSong().then(emitTick);
-    lastTickAtRef.current = Date.now();
-    lastTickTimeRef.current = snapshotRef.current.currentTime;
-  // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 稳定回调从 ref 读最新值，曲目与歌词变化仍必须触发跨窗口广播。
+    let cancelled = false;
+    void emitSong().then(() => {
+      if (!cancelled && snapshotRef.current.trackKey === trackKey && snapshotRef.current.lrc === lrc) void emitTick();
+    });
+    return () => { cancelled = true; };
   }, [trackKey, lrc, showDesktopLyric, emitSong, emitTick]);
 
   // 进度心跳：节流到 500ms，但 seek、播放状态与歌词设置变化立即同步。
@@ -136,13 +129,14 @@ export default function LyricSyncBridge() {
 
   // 歌词窗口挂载后主动索要一次全量，消除暂停时开窗错过首帧事件的空白。
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || !showDesktopLyric) return;
 
     let unlisten: (() => void) | null = null;
     let cancelled = false;
 
     void listenEvent('desktop-lyric-ready', () => {
-      void emitSong().then(emitTick);
+      if (cancelled) return;
+      void emitSong().then(() => { if (!cancelled) void emitTick(); });
     })
       .then((dispose) => {
         if (cancelled) dispose();
@@ -154,7 +148,7 @@ export default function LyricSyncBridge() {
       cancelled = true;
       unlisten?.();
     };
-  }, [emitSong, emitTick]);
+  }, [showDesktopLyric, emitSong, emitTick]);
 
   return null;
 }

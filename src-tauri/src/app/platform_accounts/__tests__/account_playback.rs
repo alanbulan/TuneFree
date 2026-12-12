@@ -23,6 +23,7 @@ fn state(server: &HttpsServer, session: Session) -> PlatformAccountState {
         initialized: AtomicBool::new(true),
         sessions: parking_lot::Mutex::new(sessions),
         attempts: parking_lot::Mutex::new(Default::default()),
+        playlist_reads: parking_lot::Mutex::default(),
         operations: tokio::sync::Mutex::new(()),
         revisions: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
         profile_repairs: [

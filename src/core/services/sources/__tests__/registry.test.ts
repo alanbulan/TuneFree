@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { BUILTIN_PROVIDERS } from '../builtin';
 import {
-  aggregatePlatforms,
   fallbackPlatformsFor,
   getCustomProviders,
   getNameMatchCandidates,
@@ -13,8 +12,7 @@ import {
   topListPlatforms,
   providersFor,
   registerBuiltinProviders,
-  resolveDirectUrl,
-  resolveFull,
+  resolveDirectPlayback,
   resolveLyrics,
   resolvePic,
   searchSongs,
@@ -23,6 +21,7 @@ import {
   setBuiltinScriptProviders,
   setCustomProviders,
   setSourceOrder,
+  subscribeSourceGeneration,
   usesGDStudioQuota,
 } from '../registry';
 import { CircuitOpenError, getOpenCircuits, recordFailure, resetCircuits } from '../circuitBreaker';
@@ -59,7 +58,6 @@ const fakeBuiltins: MusicProvider[] = [
     topListPlatforms: ['netease'],
     priority: 20,
     lyricsPriority: 10,
-    searchTier: 'core',
     fallback: true,
     getUrl: async () => 'https://native.test/a.mp3',
     getLyrics: async () => '原生歌词',
@@ -74,7 +72,6 @@ const fakeBuiltins: MusicProvider[] = [
     platforms: [],
     searchPlatforms: ['kugou'],
     priority: 30,
-    searchTier: 'extended',
     fallback: 'with-custom',
     search: async () => [{ id: 'k1', source: 'kugou', name: '狗歌', artist: '', album: '' }],
   }),
@@ -86,7 +83,6 @@ const fakeBuiltins: MusicProvider[] = [
     searchPlatforms: ['joox'],
     priority: 10,
     lyricsPriority: 20,
-    searchTier: 'extended',
     gdStudioQuota: true,
     fallback: true,
     getUrl: async () => 'https://gd.test/a.mp3',
@@ -113,10 +109,14 @@ describe('registry', () => {
 
   it('注册与代数：任何变更都让缓存的解析结果失效', () => {
     const before = getSourceGeneration();
+    const changes: number[] = [];
+    const unsubscribe = subscribeSourceGeneration(() => changes.push(getSourceGeneration()));
     setCustomProviders([{ provider: provider({ platforms: ['kuwo'] }), platform: 'kuwo' }]);
     expect(getSourceGeneration()).toBe(before + 1);
+    unsubscribe();
     registerBuiltinProviders(fakeBuiltins);
     expect(getSourceGeneration()).toBe(before + 2);
+    expect(changes).toEqual([before + 1]);
   });
 
   it('provider 排序：解析按 priority，歌词按 lyricsPriority（原生优先于 GD）', () => {
@@ -151,7 +151,7 @@ describe('registry', () => {
     const customGetUrl = vi.fn(async () => 'https://custom.test/a.mp3');
     setCustomProviders([{ provider: provider({ platforms: ['kuwo'], getUrl: customGetUrl }), platform: 'kuwo' }]);
 
-    await expect(resolveDirectUrl(request())).resolves.toBe('https://custom.test/a.mp3');
+    await expect(resolveDirectPlayback(request())).resolves.toEqual({ url: 'https://custom.test/a.mp3', quality: '320k' });
     expect(providersFor('kuwo').map((item) => item.id)).toEqual(['fake', 'native-like']);
     expect(getCustomProviders('kuwo')).toHaveLength(1);
     expect(getCustomProviders('netease')).toHaveLength(0);
@@ -160,7 +160,7 @@ describe('registry', () => {
       throw new Error('源接口 500');
     });
     setCustomProviders([{ provider: provider({ platforms: ['kuwo'], getUrl: failing }), platform: 'kuwo' }]);
-    await expect(resolveDirectUrl(request())).resolves.toBe('https://native.test/a.mp3');
+    await expect(resolveDirectPlayback(request())).resolves.toEqual({ url: 'https://native.test/a.mp3', quality: '320k' });
   });
 
   it('试听片段让位给整曲，且不会把可用音源熔断', async () => {
@@ -171,7 +171,7 @@ describe('registry', () => {
       return 242;
     });
     for (let attempt = 0; attempt < 4; attempt++) {
-      await expect(resolveDirectUrl(request({ verifyMedia, durationSeconds: 242 }))).resolves.toBe('https://native.test/a.mp3');
+      await expect(resolveDirectPlayback(request({ verifyMedia, durationSeconds: 242 }))).resolves.toEqual({ url: 'https://native.test/a.mp3', quality: '320k' });
     }
     expect(preview.getUrl).toHaveBeenCalledTimes(4);
     expect(verifyMedia).toHaveBeenCalledWith('https://native.test/a.mp3', 242, expect.any(AbortSignal));
@@ -188,22 +188,22 @@ describe('registry', () => {
       { provider: provider({ platforms: ['kuwo'], getUrl: failing }), platform: 'kuwo' },
       { provider: provider({ platforms: ['kuwo'], getUrl: succeeding }), platform: 'kuwo' },
     ]);
-    await expect(resolveDirectUrl(request({ signal: controller.signal }))).resolves.toBe(
-      'https://custom.test/ok.mp3',
-    );
+    await expect(resolveDirectPlayback(request({ signal: controller.signal }))).resolves.toEqual({
+      url: 'https://custom.test/ok.mp3', quality: '320k',
+    });
 
     const cancelling = vi.fn(async () => {
       controller.abort();
       throw new Error('aborted');
     });
     setCustomProviders([{ provider: provider({ platforms: ['kuwo'], getUrl: cancelling }), platform: 'kuwo' }]);
-    await expect(resolveDirectUrl(request({ signal: controller.signal }))).rejects.toMatchObject({
+    await expect(resolveDirectPlayback(request({ signal: controller.signal }))).rejects.toMatchObject({
       name: 'AbortError',
     });
   });
 
   it('内置解析：高优先级失败后自动落到下一个 provider，并规范化 URL', async () => {
-    await expect(resolveDirectUrl(request({ platform: 'netease' }))).resolves.toBe('https://gd.test/a.mp3');
+    await expect(resolveDirectPlayback(request({ platform: 'netease' }))).resolves.toEqual({ url: 'https://gd.test/a.mp3', quality: '320k' });
 
     // GD 返回空 → 原生接手
     registerBuiltinProviders([
@@ -211,12 +211,12 @@ describe('registry', () => {
       fakeBuiltins[0],
       fakeBuiltins[1],
     ]);
-    await expect(resolveDirectUrl(request({ platform: 'netease' }))).resolves.toBe(
-      'https://native.test/a.mp3',
-    );
+    await expect(resolveDirectPlayback(request({ platform: 'netease' }))).resolves.toEqual({
+      url: 'https://native.test/a.mp3', quality: '320k',
+    });
 
     // 都不支持 → null
-    await expect(resolveDirectUrl(request({ platform: 'kugou' }))).resolves.toBeNull();
+    await expect(resolveDirectPlayback(request({ platform: 'kugou' }))).resolves.toBeNull();
   });
 
   it('歌词与封面：按序取第一个非空结果，异常被吞掉', async () => {
@@ -302,38 +302,20 @@ describe('registry', () => {
     expect(last).not.toHaveBeenCalled();
   });
 
-  it('整曲解析：只交给声明了 resolveFull 的 provider', async () => {
-    await expect(resolveFull(request({ platform: 'joox' }))).resolves.toBeNull();
-
-    registerBuiltinProviders([
-      fakeBuiltins[0],
-      {
-        ...fakeBuiltins[2],
-        resolveFull: async (input) => ({
-          url: 'https://gd.test/full.mp3',
-          lrc: '词',
-          pic: '图',
-          resolvedSource: input.platform,
-          resolvedId: input.id,
-        }),
-      },
-      fakeBuiltins[1],
-    ]);
-    await expect(resolveFull(request({ platform: 'joox' }))).resolves.toMatchObject({
-      url: 'https://gd.test/full.mp3',
-    });
-
-    registerBuiltinProviders([
-      {
-        ...fakeBuiltins[2],
-        resolveFull: async () => {
-          throw new Error('炸');
-        },
-      },
-      fakeBuiltins[0],
-      fakeBuiltins[1],
-    ]);
-    await expect(resolveFull(request({ platform: 'joox' }))).resolves.toBeNull();
+  it('脚本返回已失败的地址时不再请求该媒体，新签名只核验一次', async () => {
+    const rejected = 'http://sycdn.kuwo.cn/a.mp3?sig=expired';
+    const fresh = 'http://sycdn.kuwo.cn/a.mp3?sig=fresh';
+    const verifyMedia = vi.fn(async () => 221);
+    setCustomProviders([rejected, fresh].map((url) => ({
+      platform: 'kuwo', provider: provider({ kind: 'lx', id: url, platforms: ['kuwo'], getUrl: async (input) => {
+        await input.verifyMedia!(url, input.durationSeconds, input.signal);
+        return url;
+      } }),
+    })));
+    const playback = await resolveDirectPlayback(request({ rejectedUrls: [rejected], verifyMedia, durationSeconds: 221 }));
+    expect(playback).toEqual({ url: fresh, quality: '320k' });
+    expect(verifyMedia).toHaveBeenCalledOnce();
+    expect(verifyMedia).toHaveBeenCalledWith(fresh, 221, expect.any(AbortSignal));
   });
 
   it('搜索分发、可选平台与聚合分组都来自 provider 声明', async () => {
@@ -346,8 +328,7 @@ describe('registry', () => {
     await expect(searchSongs('关键词', 'unknown', 1, 5)).resolves.toEqual([]);
 
     expect(searchablePlatforms()).toEqual(['netease', 'qq', 'kuwo', 'kugou', 'joox']);
-    expect(aggregatePlatforms(false)).toEqual(['netease', 'qq', 'kuwo']);
-    expect(aggregatePlatforms(true)).toEqual(['netease', 'qq', 'kuwo', 'kugou', 'joox']);
+    expect(liveSearchPlatforms()).toEqual(['netease', 'qq', 'kuwo', 'kugou', 'joox']);
   });
 
   it('自定义源提供搜索时也会进入可选平台与聚合分组', () => {
@@ -439,7 +420,6 @@ describe('registry', () => {
       searchPlatforms: ['joox'],
       priority: 5,
       lyricsPriority: 25,
-      searchTier: 'extended',
       fallback: true,
       gdStudioQuota: true,
       getUrl: async () => 'https://script.test/a.mp3',
@@ -450,7 +430,7 @@ describe('registry', () => {
     // 优先级 5 高于静态替身（10），因此排在最前；两者都参与 joox 解析
     expect(providersFor('joox').map((item) => item.id)).toEqual(['builtin:gd', 'gd-like']);
     expect(searchablePlatforms()).toContain('joox');
-    expect(aggregatePlatforms(true)).toContain('joox');
+    expect(liveSearchPlatforms()).toContain('joox');
     expect(searchUsesGDStudioQuota('joox')).toBe(true);
     expect(fallbackPlatformsFor('netease')).toContain('joox');
 
@@ -556,18 +536,17 @@ describe('熔断接入注册表', () => {
     registerBuiltinProviders([
       provider({
         id: 'flaky-search', label: '会挂的搜索源', platforms: [],
-        searchPlatforms: ['kugou'], searchTier: 'extended', priority: 30,
+        searchPlatforms: ['kugou'], priority: 30,
         search: async () => { attempts += 1; throw new Error('上游挂了'); },
       }),
     ]);
-    expect(aggregatePlatforms(true)).toEqual(['kugou']);
+    expect(liveSearchPlatforms()).toEqual(['kugou']);
 
     for (let index = 0; index < 3; index += 1) {
       await expect(searchSongs('歌', 'kugou', 1, 10)).rejects.toThrow('上游挂了');
     }
     expect(attempts).toBe(3);
     // 熔断打开：聚合搜索不再把它列为参与平台，直接搜索也被拒绝且不发请求
-    expect(aggregatePlatforms(true)).toEqual([]);
     expect(liveSearchPlatforms()).toEqual([]);
     await expect(searchSongs('歌', 'kugou', 1, 10)).rejects.toBeInstanceOf(CircuitOpenError);
     expect(attempts).toBe(3);
@@ -589,11 +568,11 @@ describe('熔断接入注册表', () => {
 
     // 前三次都会退回到好源，但坏源仍被尝试
     for (let index = 0; index < 3; index += 1) {
-      expect(await resolveDirectUrl(urlRequest)).toBe('https://good.test/a.mp3');
+      expect(await resolveDirectPlayback(urlRequest)).toEqual({ url: 'https://good.test/a.mp3', quality: '320k' });
     }
     expect(attempts).toBe(3);
     // 熔断后坏源被跳过，尝试次数不再增长
-    expect(await resolveDirectUrl(urlRequest)).toBe('https://good.test/a.mp3');
+    expect(await resolveDirectPlayback(urlRequest)).toEqual({ url: 'https://good.test/a.mp3', quality: '320k' });
     expect(attempts).toBe(3);
   });
 
@@ -605,15 +584,15 @@ describe('熔断接入注册表', () => {
     ]);
     const qq = (rejectedUrls?: string[]) => request({ platform: 'qq', rejectedUrls });
 
-    await expect(resolveDirectUrl(qq())).resolves.toBe('https://dead.test/redirect?id=1&level=standard');
-    await expect(resolveDirectUrl(qq([]))).resolves.toBe('https://dead.test/redirect?id=1&level=standard');
+    await expect(resolveDirectPlayback(qq())).resolves.toEqual({ url: 'https://dead.test/redirect?id=1&level=standard', quality: '320k' });
+    await expect(resolveDirectPlayback(qq([]))).resolves.toEqual({ url: 'https://dead.test/redirect?id=1&level=standard', quality: '320k' });
     // 播放器读回的 audio.src 是规范化后的地址，比较时两边都按 URL 规范化
     for (let index = 0; index < 3; index += 1) {
-      await expect(resolveDirectUrl(qq(['HTTPS://DEAD.TEST/redirect?id=1&level=standard'])))
-        .resolves.toBe('https://good.test/a.mp3');
+      await expect(resolveDirectPlayback(qq(['HTTPS://DEAD.TEST/redirect?id=1&level=standard'])))
+        .resolves.toEqual({ url: 'https://good.test/a.mp3', quality: '320k' });
     }
     // 连续返回死链会触发熔断，之后普通解析也不再采用它
-    await expect(resolveDirectUrl(qq())).resolves.toBe('https://good.test/a.mp3');
+    await expect(resolveDirectPlayback(qq())).resolves.toEqual({ url: 'https://good.test/a.mp3', quality: '320k' });
     expect(deadUrl).toHaveBeenCalledTimes(5);
     expect(isRejectedUrl({ rejectedUrls: ['not a url'] }, 'not a url')).toBe(true);
     expect(isRejectedUrl({}, 'https://good.test/a.mp3')).toBe(false);
@@ -630,20 +609,9 @@ describe('熔断接入注册表', () => {
     const retry = vi.fn(async () => raw);
     registerBuiltinProviders([provider({ id: 'fresh', platforms: ['qq'], getUrl: async () => raw.replace('sig=a%2Fb+c', 'sig=new') })]);
     setCustomProviders([{ platform: 'qq', provider: provider({ id: 'failed', platforms: ['qq'], getUrl: retry }) }]);
-    await expect(resolveDirectUrl(request({ platform: 'qq', rejectedUrls: [failed] }))).resolves.toBe(raw.replace('sig=a%2Fb+c', 'sig=new'));
+    await expect(resolveDirectPlayback(request({ platform: 'qq', rejectedUrls: [failed] })))
+      .resolves.toEqual({ url: raw.replace('sig=a%2Fb+c', 'sig=new'), quality: '320k' });
     expect(retry).toHaveBeenCalledOnce();
-  });
-
-  it('整曲解析返回刚刚播放失败的地址时同样跳过', async () => {
-    registerBuiltinProviders([
-      provider({
-        id: 'full', label: '整曲源', platforms: ['joox'],
-        resolveFull: async (input) => ({ url: 'https://gd.test/full.mp3', lrc: '', pic: '', resolvedSource: input.platform }),
-      }),
-    ]);
-    await expect(resolveFull(request({ platform: 'joox', rejectedUrls: ['https://gd.test/full.mp3'] }))).resolves.toBeNull();
-    await expect(resolveFull(request({ platform: 'joox', rejectedUrls: ['https://gd.test/other.mp3'] })))
-      .resolves.toMatchObject({ url: 'https://gd.test/full.mp3' });
   });
 
   it('返回空结果不算失败，不会误伤没有歌词的歌', async () => {
@@ -694,9 +662,9 @@ describe('通道恢复与用户排序回归', () => {
     ]);
     for (let i = 0; i < 3; i++) recordFailure('b', 'kuwo', 'url', new Error('超时'));
     vi.advanceTimersByTime(300001);
-    await resolveDirectUrl(request());
+    await resolveDirectPlayback(request());
     first.mockResolvedValue(null);
-    await expect(resolveDirectUrl(request())).resolves.toBe('https://next.test/a.mp3');
+    await expect(resolveDirectPlayback(request())).resolves.toEqual({ url: 'https://next.test/a.mp3', quality: '320k' });
     expect(next).toHaveBeenCalledOnce();
   });
   it('取消探测不导致通道永久停在探测中', async () => {
@@ -706,9 +674,9 @@ describe('通道恢复与用户排序回归', () => {
     registerBuiltinProviders([provider({ id: 'a', platforms: ['kuwo'], getUrl })]);
     for (let i = 0; i < 3; i++) recordFailure('a', 'kuwo', 'url', new Error('超时'));
     vi.advanceTimersByTime(300001);
-    await expect(resolveDirectUrl(request({ signal: controller.signal }))).rejects.toThrow();
+    await expect(resolveDirectPlayback(request({ signal: controller.signal }))).rejects.toThrow();
     getUrl.mockImplementation(async () => 'https://ok.test/a.mp3');
-    await expect(resolveDirectUrl(request())).resolves.toBe('https://ok.test/a.mp3');
+    await expect(resolveDirectPlayback(request())).resolves.toEqual({ url: 'https://ok.test/a.mp3', quality: '320k' });
   });
   it('取消冷却后的搜索探测会释放名额，下次可以再次搜索', async () => {
     vi.useFakeTimers();
@@ -738,6 +706,6 @@ describe('通道恢复与用户排序回归', () => {
     setSourceOrder(['builtin:gd', 'custom']);
     expect(providersFor('kuwo').map((p) => p.id)).toEqual(['lx:builtin:gd:kw', 'lx:custom:kw', 'native-like']);
     expect(getOpenCircuits()).toHaveLength(1);
-    await expect(resolveDirectUrl(request())).resolves.toBe('https://gd.test/a.mp3');
+    await expect(resolveDirectPlayback(request())).resolves.toEqual({ url: 'https://gd.test/a.mp3', quality: '320k' });
   });
 });

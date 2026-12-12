@@ -1,3 +1,4 @@
+import { base64ToBytes } from '../../utils/base64';
 import { relaySourceRequest } from './relay';
 import { createSourceRecord, type MusicSourceRecord } from './store';
 import { LxSandbox } from './workerHost';
@@ -110,9 +111,7 @@ export const prepareSourceUpdate = async (
       url: url.href, method: 'GET', headers: {}, bodyBase64: '', timeoutMs: 15_000, requireHttps: true,
     });
     if ('error' in response) throw new Error(response.error);
-    const code = new TextDecoder().decode(
-      Uint8Array.from(atob(response.envelope.bodyBase64), (char) => char.charCodeAt(0)),
-    );
+    const code = new TextDecoder().decode(base64ToBytes(response.envelope.bodyBase64));
     if (response.envelope.status < 200 || response.envelope.status >= 300) {
       let detail = '';
       try {

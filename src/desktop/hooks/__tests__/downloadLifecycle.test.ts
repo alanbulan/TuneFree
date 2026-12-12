@@ -24,10 +24,77 @@ describe('下载取消和失败边界', () => {
     await act(async () => result.current.cancelDownload());
     act(() => { task = result.current.handleDownload(song, 'flac'); });
     await act(async () => result.current.handleDownload(song, '320k')); expect(mocks.url).toHaveBeenCalledTimes(1);
-    vi.spyOn(console, 'error').mockImplementation(() => {}); mocks.invoke.mockRejectedValueOnce(new Error('取消指令失败'));
-    await act(async () => { await result.current.cancelDownload(); await result.current.cancelDownload(); }); expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    const { signal } = mocks.url.mock.calls[0][4];
+    await act(async () => { await result.current.cancelDownload(); await result.current.cancelDownload(); });
+    expect(signal.aborted).toBe(true); expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(result.current.isDownloading).toBe(false);
+    const retry = deferred<void>(); mocks.invoke.mockReturnValueOnce(retry.promise);
+    let next!: Promise<void>;
+    act(() => { next = result.current.handleDownload(song, '320k'); }); await ready();
+    expect(mocks.url.mock.calls[1][4].signal.aborted).toBe(false);
     await act(async () => { pending.resolve({ url: 'https://late.test/a.mp3', quality: 'flac' }); await task; });
-    expect(mocks.invoke.mock.calls.map((c) => c[0])).toEqual(['cancel_download']); expect(result.current.isDownloading).toBe(false); expect(mocks.toast).not.toHaveBeenCalled();
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(['download_song_to_local']);
+    expect(result.current.downloadQuality).toBe('320k'); expect(mocks.toast).not.toHaveBeenCalled();
+    await act(async () => { retry.resolve(); await next; });
+    expect(result.current.isDownloading).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('下载成功'), 'success');
+  });
+  it('传输开始后只取消当前任务，待后端确认再重试，失败的取消允许重发', async () => {
+    const transfer = deferred<void>(); mocks.invoke.mockReturnValueOnce(transfer.promise);
+    const { result } = renderHook(useSongDownload, { wrapper: DownloadProvider });
+    let task!: Promise<void>;
+    act(() => { task = result.current.handleDownload(song, 'flac'); }); await ready();
+    const taskId = mocks.invoke.mock.calls[0][1].taskId;
+    mocks.invoke.mockRejectedValueOnce(new Error('取消指令失败'));
+    await act(() => result.current.cancelDownload());
+    expect(result.current.isCancelling).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledWith('取消指令失败', 'error');
+    mocks.invoke.mockResolvedValueOnce(true);
+    await act(async () => { await result.current.cancelDownload(); await result.current.cancelDownload(); });
+    expect(result.current.isCancelling).toBe(true);
+    expect(mocks.invoke).toHaveBeenCalledTimes(3);
+    expect(mocks.invoke).toHaveBeenLastCalledWith('cancel_download', { taskId });
+    await act(async () => { transfer.reject(new IpcError('CANCELLED', '取消')); await task; });
+    expect(result.current.isDownloading).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+  });
+  it('卸载中止未完成的解析，旧任务错误不显示为失败', async () => {
+    const pending = deferred<never>(); mocks.url.mockReturnValueOnce(pending.promise);
+    const view = renderHook(useSongDownload, { wrapper: DownloadProvider });
+    let task!: Promise<void>; act(() => { task = view.result.current.handleDownload(song, 'flac'); });
+    const { signal } = mocks.url.mock.calls[0][4];
+    view.unmount();
+    expect(signal.aborted).toBe(true);
+    pending.reject(new DOMException('aborted', 'AbortError')); await task;
+    expect(mocks.toast).not.toHaveBeenCalled(); expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+  it('已完成的下载不被迟到的取消覆盖，也不影响另一次传输', async () => {
+    const transfer = deferred<void>(); const cancel = deferred<boolean>(); const next = deferred<void>();
+    mocks.invoke.mockReturnValueOnce(transfer.promise).mockReturnValueOnce(cancel.promise).mockReturnValueOnce(next.promise);
+    const { result } = renderHook(useSongDownload, { wrapper: DownloadProvider });
+    let task!: Promise<void>; let cancellation!: Promise<void>; let retry!: Promise<void>;
+    act(() => { task = result.current.handleDownload(song, 'flac'); }); await ready();
+    act(() => { cancellation = result.current.cancelDownload(); });
+    await act(async () => { transfer.resolve(); await task; });
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('下载成功'), 'success');
+    act(() => { retry = result.current.handleDownload(song, '320k'); }); await ready();
+    expect(mocks.invoke.mock.calls[0][1].taskId).not.toEqual(mocks.invoke.mock.calls[2][1].taskId);
+    mocks.invoke.mockResolvedValueOnce(true);
+    await act(() => result.current.cancelDownload());
+    await act(async () => { cancel.resolve(false); await cancellation; });
+    expect(result.current.isCancelling).toBe(true);
+    await act(async () => { next.reject(new IpcError('CANCELLED', '取消')); await retry; });
+    expect(mocks.toast).toHaveBeenCalledTimes(1);
+  });
+  it('卸载终止在途原生任务，迟到的完成结果不能提示成功', async () => {
+    const pending = deferred<void>(); mocks.invoke.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('closed'));
+    const view = renderHook(useSongDownload, { wrapper: DownloadProvider });
+    let task!: Promise<void>; act(() => { task = view.result.current.handleDownload(song, 'flac'); }); await ready();
+    const { taskId } = mocks.invoke.mock.calls[0][1];
+    view.unmount();
+    expect(mocks.invoke).toHaveBeenLastCalledWith('cancel_download', { taskId });
+    pending.resolve(); await task;
+    expect(mocks.toast).not.toHaveBeenCalled();
   });
   it('只接受当前任务的进度，取消错误静默，空 URL 可见', async () => {
     const pending = deferred<void>(); mocks.invoke.mockReturnValueOnce(pending.promise);
@@ -40,7 +107,7 @@ describe('下载取消和失败边界', () => {
     mocks.url.mockResolvedValueOnce(null); await act(async () => view.result.current.handleDownload(song, '320k')); expect(mocks.toast).toHaveBeenLastCalledWith('无法获取下载地址', 'error');
     view.unmount(); expect(mocks.dispose).toHaveBeenCalledTimes(1); act(() => mocks.progress?.({ taskId, progress: 100 }));
   });
-  it('目录失败提供重新选择，选择成功缓存路径，选择取消或失败不会自动重下', async () => {
+  it('目录失败提供重新选择，选择取消或失败不会自动重下', async () => {
     mocks.invoke.mockRejectedValueOnce(new IpcError('DOWNLOAD_DIR_INVALID', '失效'));
     const { result } = renderHook(useSongDownload, { wrapper: DownloadProvider }); await act(async () => result.current.handleDownload(song, '320k'));
     const pick = mocks.toast.mock.lastCall![2].onClick;

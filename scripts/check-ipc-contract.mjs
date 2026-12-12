@@ -9,6 +9,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseSync } from 'vite';
 import { checkCommandShapes } from './ipc-contract-shapes.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -213,6 +214,34 @@ const readRustTree = (directory) => readdirSync(join(root, directory), { withFil
   .flatMap((entry) => entry.isDirectory() ? readRustTree(join(directory, entry.name))
     : entry.name.endsWith('.rs') ? [read(join(directory, entry.name))] : []);
 
+export function findUncalledCommands(commands, sources) {
+  const remaining = new Set(commands);
+  const visit = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'CallExpression' && node.callee.name === 'invokeCommand') {
+      remaining.delete(node.arguments[0]?.value);
+    }
+    for (const child of Object.values(node)) visit(child);
+  };
+  for (const [file, text] of sources) {
+    if (!text.includes('invokeCommand')) continue;
+    const { program, errors } = parseSync(file, text);
+    if (errors.length) throw new Error(`无法解析 ${file}: ${errors[0].message}`);
+    visit(program);
+  }
+  return [...remaining];
+}
+
+function* productionSources() {
+  for (const directory of ['src', 'app']) {
+    for (const name of readdirSync(join(root, directory), { recursive: true })) {
+      if (!/\.tsx?$/.test(name) || /__tests__|\.(test|spec|d)\.tsx?$/.test(name)) continue;
+      const file = join(directory, name);
+      yield [file, read(file)];
+    }
+  }
+}
+
 const main = () => {
   let rustCommands;
   let tsCommands;
@@ -256,6 +285,8 @@ const main = () => {
       stripComments(readRustTree('src-tauri/src/app').concat(read('src-tauri/src/recommendation/model.rs')).join('\n')),
       stripComments(read(TS_SOURCE)), stripComments(read('src/core/ipc/types.ts')), rustCommands,
     );
+    const uncalled = findUncalledCommands(rustCommands, productionSources());
+    if (uncalled.length) fail(`生产代码缺少显式 invokeCommand 调用：${uncalled.join(', ')}`);
     console.log(
       `IPC 契约检查通过（${rustCommands.length} 条命令名称、参数、返回类型与 ACL，${shapes} 个数据结构，`
       + `desktop-lyric 授权 ${acl.desktopLyricCommands} 条）`,

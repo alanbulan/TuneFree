@@ -1,13 +1,12 @@
 import { Song, TopList } from "../types";
+import { base64ToBytes } from '../utils/base64';
 import { mergeLyricTracks } from "../utils/lyrics";
-import { buildLocalServerHeaders, SELF_HOSTED_PROXY } from "./config";
-import { createLinkedAbort, getProxies, throwIfAborted } from "./proxy";
+import { proxyFetchJson, proxyFetchJsonWithValidator, throwIfAborted } from './proxy';
 import { fixUrl } from "./utils";
 import { getPlatformSongDuration } from './songDuration';
 
 // ==============================
 // QQ 音乐 直连接口
-// 统一通过 u.y.qq.com/cgi-bin/musicu.fcg 端点（移动客户端标识 ct=11）
 // 直接通过 CORS 代理调用
 // ==============================
 
@@ -38,9 +37,7 @@ const decodeQQBase64 = (value: unknown): string => {
   if (typeof value !== "string" || !value) return "";
 
   try {
-    const binary = atob(value);
-    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    return new TextDecoder("utf-8").decode(bytes);
+    return new TextDecoder("utf-8").decode(base64ToBytes(value));
   } catch {
     return "";
   }
@@ -73,54 +70,18 @@ const decodeQQEncryptedQrc = async (value: unknown): Promise<string> => {
   }
 };
 
-/**
- * 通用 QQ 音乐 musicu.fcg 请求封装。
- * 自动包裹 comm 头，通过代理列表轮询，返回 data.req.data（code=0 时）。
- * 失败或 code !== 0 时返回 null。
- *
- * @param reqBody  req 字段内容（module、method、param）
- */
 export const qqMusicuFetch = async (
   reqBody: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> => {
-  const body = {
-    comm: QQ_COMM,
-    req: reqBody,
-  };
-  const proxies = getProxies();
-
-  for (const proxy of proxies) {
-    const linked = createLinkedAbort(signal, 8000);
-    try {
-      const finalUrl = `${proxy}${encodeURIComponent(MUSICU_URL)}`;
-      const isSelfProxy = proxy === SELF_HOSTED_PROXY;
-
-      const resp = await fetch(finalUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(isSelfProxy ? buildLocalServerHeaders() : {}),
-        },
-        body: JSON.stringify(body),
-        ...(isSelfProxy ? {} : { mode: "cors" as RequestMode }),
-        credentials: "omit",
-        signal: linked.signal,
-      });
-
-      if (!resp.ok) { await resp.body?.cancel(); continue; }
-      const data = asRecord(await resp.json());
-      const req = asRecord(data?.req);
-      if (req?.code === 0) return asRecord(req.data);
-    } catch {
-      throwIfAborted(signal);
-      /* 继续下一个代理 */
-    } finally {
-      linked.cleanup();
-    }
-  }
-
-  return null;
+  const data = await proxyFetchJsonWithValidator(MUSICU_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ comm: QQ_COMM, req: reqBody }),
+    signal,
+  });
+  const req = asRecord(asRecord(data)?.req);
+  return req?.code === 0 ? asRecord(req.data) : null;
 };
 
 /**
@@ -140,58 +101,17 @@ const qqSearchFetch = async (
   ).toString();
   const target = `${SEARCH_URL}?${query}`;
 
-  // 上游用业务码表达拒绝（例如 2001 表示匿名请求不被接受）。换代理不会改变这个
-  // 结果，但代理本身也可能回一个带 code 的错误体，所以不立刻中断轮询，
-  // 而是记下来，等所有代理都试完再带着码报错。
-  let businessError: Error | null = null;
-
-  for (const proxy of getProxies()) {
-    const linked = createLinkedAbort(signal, 8000);
-    try {
-      const finalUrl = `${proxy}${encodeURIComponent(target)}`;
-      const isSelfProxy = proxy === SELF_HOSTED_PROXY;
-
-      const resp = await fetch(finalUrl, {
-        method: "GET",
-        headers: {
-          ...(isSelfProxy ? buildLocalServerHeaders() : {}),
-        },
-        ...(isSelfProxy ? {} : { mode: "cors" as RequestMode }),
-        credentials: "omit",
-        signal: linked.signal,
-      });
-
-      if (!resp.ok) { await resp.body?.cancel(); continue; }
-      const data = asRecord(await resp.json());
-      const payload = asRecord(data?.data);
-      if (data?.code === 0 && payload) return payload;
-      if (typeof data?.code === "number" && data.code !== 0) {
-        businessError = new Error(`QQ 音乐搜索失败（业务码 ${data.code}）`);
-      }
-    } catch {
-      throwIfAborted(signal);
-      /* 继续下一个代理 */
-    } finally {
-      linked.cleanup();
-    }
+  const data = asRecord(await proxyFetchJson(target, 8000, signal));
+  if (typeof data?.code === 'number' && data.code !== 0) {
+    throw new Error(`QQ 音乐搜索失败（业务码 ${data.code}）`);
   }
-
-  if (businessError) throw businessError;
-  return null;
+  return data?.code === 0 ? asRecord(data.data) : null;
 };
 
 // ==============================
 // 搜索
 // ==============================
 
-/**
- * QQ 音乐搜索：使用 musicu.fcg DoSearchForQQMusicDesktop（移动客户端标识）。
- * 返回标准化的 Song 列表，封面通过 albumMid 构造高清 URL。
- *
- * @param keyword 搜索关键词
- * @param page    页码（从 1 开始）
- * @param limit   每页数量
- */
 export const searchQQ = async (
   keyword: string,
   page: number,

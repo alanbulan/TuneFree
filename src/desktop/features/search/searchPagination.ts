@@ -1,21 +1,16 @@
 import { getSongKey, type Song } from '../../../core/types';
 
-export const mergeSearchPage = (
-  previous: Song[],
-  incoming: Song[],
-  replace: boolean,
-): { songs: Song[]; addedCount: number; hasMore: boolean } => {
-  const songs = replace ? [] : [...previous];
-  const seen = new Set(songs.map(getSongKey));
-  let addedCount = 0;
-
-  for (const song of incoming) {
-    const key = getSongKey(song);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    songs.push(song);
-    addedCount += 1;
-  }
-
-  return { songs, addedCount, hasMore: incoming.length > 0 && addedCount > 0 };
+export const createSearchPage = (previous: Song[] = []) => {
+  const previousKeys = new Set(previous.map(getSongKey));
+  return (incoming: Song[]) => {
+    const seen = new Set<string>();
+    const added = incoming.filter((song) => {
+      const key = getSongKey(song);
+      if (previousKeys.has(key) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const songs = !added.length ? previous : previous.length ? previous.concat(added) : added;
+    return { songs, addedCount: added.length, hasMore: added.length > 0 };
+  };
 };

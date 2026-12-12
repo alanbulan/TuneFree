@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorIcon } from '../../../core/components/Icons';
-import { useLibrary } from '../../../core/contexts/LibraryContext';
+import { useLibraryData } from '../../../core/contexts/LibraryContext';
+import { useFavoriteAction } from '../../hooks/useFavoriteAction';
 import { usePlayerActions, usePlayerNowPlaying } from '../../../core/contexts/PlayerContext';
 import { getTopListDetail, getTopLists } from '../../../core/services/api';
 import { searchSongsByContext } from '../../../core/services/contextSearch';
@@ -47,7 +48,8 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
   const activeSourceRef = useRef(activeSource);
   const { playQueue } = usePlayerActions();
   const { currentSong, isPlaying } = usePlayerNowPlaying();
-  const { favorites, playlists, toggleFavorite, isFavorite } = useLibrary();
+  const { favorites, playlists } = useLibraryData();
+  const { handleFavorite, isFavorite } = useFavoriteAction();
   const { showToast } = useToast();
   const isRecommendationSource = activeSource === 'recommendation';
   const recommendation = useRecommendationJob(isRecommendationSource, showToast);
@@ -196,13 +198,6 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
     aiAbortRef.current?.abort();
   }, []);
 
-  const handleFavorite = (song: Song) => {
-    const wasFavorite = isFavorite(song.id, song.source);
-    if (!toggleFavorite(song)) return;
-    showToast(wasFavorite ? '已取消收藏' : '已收藏歌曲', 'success', {
-      label: '撤销', onClick: () => toggleFavorite(song),
-    });
-  };
   const handlePlay = (song: Song) => {
     const feedback = recommendationFeedbackFromSong(song, 'play', 'home');
     if (feedback) void saveRecommendationFeedback(feedback).catch(() => {});
@@ -289,7 +284,7 @@ export default function DesktopHome({ onViewChange, onAiBusyChange }: DesktopHom
           ? recommendation.disabled ? '音乐推荐未启用' : recommendation.waiting ? '等待刷新推荐' : '暂无推荐'
           : activeSource === 'embeat' ? '暂时没有找到合适的歌曲，试着换一种描述。' : '选一张榜单，开始发现好音乐。'}</p></div>
       ) : (
-        <SongTable songs={featuredSongs} currentSong={currentSong} isPlaying={isPlaying} emptyText="暂无榜单歌曲" onPlay={handlePlay} onFavorite={handleFavorite} isFavorite={(song) => isFavorite(song.id, song.source)} onDismiss={isRecommendationSource ? handleDismiss : undefined} scrollMode="page" />
+        <SongTable songs={featuredSongs} currentSong={currentSong} isPlaying={isPlaying} emptyText="暂无榜单歌曲" onPlay={handlePlay} onFavorite={handleFavorite} isFavorite={isFavorite} onDismiss={isRecommendationSource ? handleDismiss : undefined} scrollMode="page" />
       ))}
       </MotionPanel>
     </div>

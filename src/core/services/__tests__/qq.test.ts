@@ -1,33 +1,38 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decryptQrc } from 'qrc-decoder';
 import { fetchQQLyrics, getQQTopListDetail, getQQTopLists, qqMusicuFetch, searchQQ } from '../qq';
-import { getProxies } from '../proxy';
-import { SELF_HOSTED_PROXY } from '../config';
+import { setLocalServerInfo } from '../config';
 import { parseLyrics } from '../../utils/lyrics';
 
 vi.mock('qrc-decoder', () => ({ decryptQrc: vi.fn() }));
-vi.mock('../proxy', async (original) => ({ ...await original<typeof import('../proxy')>(), getProxies: vi.fn() }));
 const fetchMock = vi.fn<typeof fetch>();
 const response = (data: unknown, code = 0) => new Response(JSON.stringify({ req: { code, data } }));
 const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
 beforeEach(() => {
   vi.clearAllMocks(); fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock);
-  vi.mocked(getProxies).mockReturnValue([SELF_HOSTED_PROXY, 'https://proxy.test/?url=']);
+  setLocalServerInfo({ port: 3002, token: 'test' });
+  localStorage.setItem('tunefree_cors_proxy', 'https://proxy.test/?url=');
   vi.mocked(decryptQrc).mockReset();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  setLocalServerInfo({ port: 3002, token: '' });
+});
 
 describe('QQ musicu 协议', () => {
-  it('封装客户端参数、带本地鉴权并释放失败响应', async () => {
+  it('封装客户端参数、带本地鉴权并释放失败响应，不重放 POST', async () => {
     const bad = new Response('busy', { status: 503 }); const cancel = vi.spyOn(bad.body!, 'cancel');
     fetchMock.mockResolvedValueOnce(bad).mockResolvedValueOnce(response({ ok: true }));
-    expect(await qqMusicuFetch({ method: 'Example' })).toEqual({ ok: true });
+    expect(await qqMusicuFetch({ method: 'Example' })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledOnce();
     const options = fetchMock.mock.calls[0][1]!;
     expect(options).toMatchObject({ method: 'POST', credentials: 'omit' });
     expect(JSON.parse(options.body as string)).toMatchObject({ comm: { ct: 11 }, req: { method: 'Example' } });
-    expect(fetchMock.mock.calls[1][1]).toMatchObject({ mode: 'cors' });
+    expect(new Headers(options.headers).get('x-tunefree-token')).toBe('test');
+    expect(await qqMusicuFetch({ method: 'Example' })).toEqual({ ok: true });
   });
 
   it('业务拒绝或网络失败尝试完返回 null，取消立即传播', async () => {
@@ -61,6 +66,8 @@ describe('QQ musicu 协议', () => {
 
     fetchMock.mockResolvedValueOnce(searchResponse({ totalnum: 0, list: [] }));
     expect(await searchQQ('空', 1, 10)).toEqual([]);
+    fetchMock.mockResolvedValueOnce(searchResponse({ totalnum: 0 }));
+    expect(await searchQQ('没有列表', 1, 10)).toEqual([]);
     fetchMock.mockResolvedValueOnce(searchResponse({}));
     await expect(searchQQ('错误', 1, 10)).rejects.toThrow('QQ 音乐搜索响应不可用');
   });

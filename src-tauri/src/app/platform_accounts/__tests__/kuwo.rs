@@ -2,6 +2,24 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn accepts_track_lengths_but_not_the_chart_type_or_trial_length() {
+    assert_eq!(
+        duration_seconds(&json!({"duration":1,"trialDuration":62})),
+        None
+    );
+    assert_eq!(duration_seconds(&json!({"song_duration":"62"})), Some(62.0));
+    assert_eq!(
+        duration_seconds(&json!({"songTimeMinutes":"01:02"})),
+        Some(62.0)
+    );
+    assert_eq!(
+        duration_seconds(&json!({"DURATION":"00:01:02.5"})),
+        Some(62.5)
+    );
+    assert_eq!(duration_seconds(&json!({"songTimeMinutes":"01:60"})), None);
+}
+
+#[test]
 fn decodes_official_cookie_names_and_requires_authenticated_identity() {
     assert_eq!(decode_cookie("%u97F3%u4E50%20%uD83C%uDFB5"), "音乐 🎵");
     assert_eq!(decode_cookie("%25E9%259F%25B3%25E4%25B9%2590"), "音乐");
@@ -88,7 +106,9 @@ async fn library_preview_uses_newver_and_complete_import_checks_every_page() {
     let session = parse_account("userid=123; sid=session; uname3=fixture").unwrap();
     let lists = playlists(&server.client, &session).await.unwrap();
     assert_eq!(lists[0].kind, "created");
-    let payload = import(&server.client, &session, "42").await.unwrap();
+    let payload = import(&mut PlaylistRead::fixture(&server.client), &session, "42")
+        .await
+        .unwrap();
     assert_eq!(payload.songs.len(), 21);
     assert_eq!(payload.songs[20].id, "21");
     assert_eq!(payload.songs[0].artist, "artist, guest");
@@ -100,10 +120,20 @@ async fn library_preview_uses_newver_and_complete_import_checks_every_page() {
     let incomplete = HttpsServer::start(
         json!([{"host":"nplserver.kuwo.cn","path":"/pl.svc","body":json!({"result":"ok","title":"fixture","total":21,"validtotal":21,"musiclist":[]}).to_string()}]),
     );
-    assert!(preview(&incomplete.client, &session, "42", 1)
-        .await
-        .is_err());
-    assert!(preview(&incomplete.client, &session, "42", 0)
-        .await
-        .is_err());
+    assert!(preview(
+        &mut PlaylistRead::fixture(&incomplete.client),
+        &session,
+        "42",
+        1
+    )
+    .await
+    .is_err());
+    assert!(preview(
+        &mut PlaylistRead::fixture(&incomplete.client),
+        &session,
+        "42",
+        0
+    )
+    .await
+    .is_err());
 }

@@ -7,7 +7,7 @@ mod login_window;
 mod model;
 mod netease;
 mod playback;
-mod preview;
+mod playlist_read;
 mod profiles;
 mod qq;
 mod qq_sign;
@@ -29,6 +29,7 @@ struct Inner {
     initialized: AtomicBool,
     sessions: Mutex<HashMap<Platform, Session>>,
     attempts: Mutex<HashMap<Platform, PlatformLoginAttempt>>,
+    playlist_reads: Mutex<playlist_read::PlaylistReads>,
     operations: tokio::sync::Mutex<()>,
     revisions: [AtomicU64; 3],
     profile_repairs: [AtomicBool; 3],
@@ -45,6 +46,7 @@ impl Default for PlatformAccountState {
             initialized: AtomicBool::new(false),
             sessions: Mutex::new(HashMap::new()),
             attempts: Mutex::new(HashMap::new()),
+            playlist_reads: Mutex::default(),
             operations: tokio::sync::Mutex::new(()),
             revisions: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
             profile_repairs: [

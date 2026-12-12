@@ -1,51 +1,30 @@
 import { bindResponseLifetime } from './responseLifetime';
-import {
-  buildLocalServerHeaders,
-  DEFAULT_PROXIES,
-  SELF_HOSTED_PROXY,
-} from "./config";
+import { buildLocalServerHeaders, getLocalServerBase, LOCAL_SERVER_TOKEN_HEADER } from './config';
 
-export const isLocalServerProxy = (value: string): boolean => {
+type ProxyOptions = Omit<RequestInit, 'credentials' | 'mode'>;
+type Decoder<T> = (response: Response) => Promise<T | null>;
+type ProxyFailure = 'network' | 'timeout' | 'invalid' | 'upstream' | 'limited' | 'rejected';
+type FailureHandler = (failure: ProxyFailure) => void;
+
+const API_LIMIT = 16 * 1024 * 1024;
+const ERROR_LIMIT = 8 * 1024;
+
+const backupProxy = (): string | null => {
   try {
-    const url = new URL(value);
-    const isLoopback =
-      url.hostname === "127.0.0.1" ||
-      url.hostname === "localhost" ||
-      url.hostname === "[::1]";
-    return (
-      url.protocol === "http:" &&
-      isLoopback &&
-      url.pathname === "/api/cors-proxy" &&
-      url.searchParams.has("url")
-    );
+    const value = localStorage.getItem('tunefree_cors_proxy');
+    if (!value) return null;
+    const proxy = new URL(value);
+    const host = proxy.hostname.replace(/\.+$/, '');
+    const stale = ['127.0.0.1', 'localhost', '[::1]'].includes(host)
+      && proxy.pathname === '/api/cors-proxy';
+    if (!['http:', 'https:'].includes(proxy.protocol) || proxy.username || proxy.password
+      || stale || host === 'corsproxy.io' || host.endsWith('.corsproxy.io')) return null;
+    return value;
   } catch {
-    return false;
+    return null;
   }
 };
 
-/**
- * 获取代理列表 — 自建代理始终排第一位。
- * 若用户未配置代理或配置了自建代理，直接返回默认列表；
- * 若用户配置了第三方代理，自建代理仍排第一，自定义代理作为备用。
- */
-export const getProxies = (): string[] => {
-  const stored =
-    typeof window === "undefined"
-      ? null
-      : localStorage.getItem("tunefree_cors_proxy");
-  if (!stored) return DEFAULT_PROXIES;
-  if (stored === SELF_HOSTED_PROXY || isLocalServerProxy(stored)) {
-    return DEFAULT_PROXIES;
-  }
-  if (stored.includes('corsproxy.io')) return DEFAULT_PROXIES;
-  return [SELF_HOSTED_PROXY, stored];
-};
-
-// ==============================
-// 代理请求核心工具
-// ==============================
-
-/** 把调用方 signal 与超时合并成一个请求级 signal，cleanup 负责解绑。 */
 export const createLinkedAbort = (
   signal: AbortSignal | undefined,
   timeoutMs: number,
@@ -64,7 +43,6 @@ export const createLinkedAbort = (
   };
 };
 
-/** 调用方主动取消时把 abort 原因往上抛，避免被当作"代理失败"吞掉。 */
 export const throwIfAborted = (signal?: AbortSignal): void => {
   if (!signal?.aborted) return;
   throw signal.reason instanceof Error
@@ -72,199 +50,100 @@ export const throwIfAborted = (signal?: AbortSignal): void => {
     : new DOMException('The operation was aborted', 'AbortError');
 };
 
-const describeTargetHost = (url: string): string => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-};
-
-/**
- * 403（代理白名单拒绝/平台风控）与 429（限流）必须可观测，
- * 否则与"平台不可用"完全不可区分。
- */
-const warnDegradedResponse = (targetUrl: string, status: number): void => {
+const classifyStatus = (url: string, status: number): ProxyFailure => {
   if (status === 403 || status === 429 || status >= 500) {
-    console.warn(
-      `[Proxy] 目标 ${describeTargetHost(targetUrl)} 响应 HTTP ${status}` +
-        '（403=代理白名单拒绝或平台风控，429=限流）',
-    );
+    let host: string;
+    try { host = new URL(url).host; } catch { host = '未知主机'; }
+    console.warn(`[Proxy] 目标 ${host} 响应 HTTP ${status}`);
   }
+  if (status === 429) return 'limited';
+  return status >= 500 || status === 408 ? 'upstream' : 'rejected';
 };
 
-const buildProxyRequestInit = (
-  isSelfProxy: boolean,
-  options: RequestInit,
-  signal: AbortSignal,
-): RequestInit => {
-  const init: RequestInit = {
-    ...options,
-    credentials: "omit",
-    signal,
-  };
-  if (isSelfProxy) {
-    const headers = new Headers(options.headers);
-    for (const [key, value] of Object.entries(buildLocalServerHeaders())) {
-      headers.set(key, value);
-    }
-    init.headers = headers;
-    delete init.mode;
-  } else {
-    // 自建代理（同源请求）不设 mode: 'cors'，避免 CF 透传头引发 CORS 预检失败。
-    init.mode = "cors";
-  }
-  return init;
-};
-
-/**
- * 通过代理列表发起 GET 请求，自动解析 JSON（兼容 JSONP 包裹格式）。
- */
-export const proxyFetchJson = async (
-  url: string,
-  timeoutMs = 8000,
-  signal?: AbortSignal,
-): Promise<unknown> => {
-  const proxies = getProxies();
-
-  for (const proxy of proxies) {
+async function request(url: string, options: ProxyOptions, timeoutMs: number): Promise<Response | null>;
+async function request<T>(
+  url: string, options: ProxyOptions, timeoutMs: number, decode: Decoder<T>, onFailure?: FailureHandler,
+): Promise<T | null>;
+async function request<T>(
+  url: string, options: ProxyOptions, timeoutMs: number, decode?: Decoder<T>, onFailure?: FailureHandler,
+): Promise<Response | T | null> {
+  const signal = options.signal ?? undefined;
+  const method = options.method?.toUpperCase() ?? 'GET';
+  const backup = method === 'GET' || method === 'HEAD' ? backupProxy() : null;
+  const target = encodeURIComponent(url);
+  let failure: ProxyFailure = 'network';
+  for (const proxy of backup ? [null, backup] : [null]) {
+    throwIfAborted(signal);
     const linked = createLinkedAbort(signal, timeoutMs);
+    let bounded: Response | undefined;
     try {
-      const finalUrl = `${proxy}${encodeURIComponent(url)}`;
-      const isSelfProxy = proxy === SELF_HOSTED_PROXY;
-
-      const resp = await fetch(
-        finalUrl,
-        buildProxyRequestInit(isSelfProxy, {}, linked.signal),
-      );
-      if (!resp.ok) warnDegradedResponse(url, resp.status);
-
-      const text = await resp.text();
-      let data: unknown = null;
-
-      try {
-        data = JSON.parse(text);
-      } catch {
-        // JSONP 兜底：MusicJsonCallback({...}) 或 callback({...})
-        const m = text.match(/^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s);
-        if (m?.[1]) {
-          try {
-            data = JSON.parse(m[1]);
-          } catch {
-            /* skip */
-          }
+      const headers = new Headers(options.headers);
+      headers.delete(LOCAL_SERVER_TOKEN_HEADER);
+      if (!proxy) {
+        for (const [key, value] of Object.entries(buildLocalServerHeaders())) headers.set(key, value);
+      }
+      const base = proxy ?? `${getLocalServerBase()}/api/cors-proxy?url=`;
+      const response = await fetch(`${base}${target}`, {
+        ...options, method, credentials: 'omit', signal: linked.signal, headers,
+        ...(proxy ? { mode: 'cors' } : { redirect: 'error' }),
+      });
+      if (!response.ok) {
+        failure = classifyStatus(url, response.status);
+        const retry = failure === 'upstream' && !proxy && backup;
+        if (retry || decode) {
+          void response.body?.cancel().catch(() => {});
+          if (retry) continue;
+          break;
         }
       }
-
-      if (data) return data;
+      bounded = bindResponseLifetime(response, linked, response.ok ? API_LIMIT : ERROR_LIMIT);
+      if (!decode) return bounded;
+      const data = await decode(bounded);
+      throwIfAborted(signal);
+      if (data !== null) return data;
+      failure = 'invalid';
     } catch {
       throwIfAborted(signal);
-      /* 继续下一个代理 */
+      failure = linked.signal.aborted ? 'timeout' : bounded ? 'invalid' : 'network';
     } finally {
-      linked.cleanup();
+      if (!bounded) linked.cleanup();
+      else if (decode && !bounded.bodyUsed) void bounded.body?.cancel().catch(() => {});
     }
   }
-
+  throwIfAborted(signal);
+  onFailure?.(failure);
   return null;
+}
+
+export const proxyFetch = (
+  url: string, options: ProxyOptions = {}, timeoutMs = 8000,
+): Promise<Response | null> => request(url, options, timeoutMs);
+
+export const proxyFetchDecoded = <T>(
+  url: string, decode: Decoder<T>, signal?: AbortSignal, timeoutMs = 8000,
+): Promise<T | null> => request(url, { signal }, timeoutMs, decode);
+
+const readJson = async (response: Response): Promise<unknown> => {
+  const text = await response.text();
+  const wrapped = /^\s*[\w.]+\s*\((.*)\)\s*;?\s*$/s.exec(text);
+  return JSON.parse(wrapped?.[1] ?? text);
 };
 
-/**
- * 通过代理列表发起请求（支持 GET / POST），返回原始 Response 对象。
- * 调用方负责读取 response.text() / response.json()。
- * 成功时返回第一个可用代理的 Response；全部失败时返回 null。
- */
-export const proxyFetch = async (
-  url: string,
-  options: Omit<RequestInit, "credentials" | "mode"> = {},
-  timeoutMs = 8000,
-): Promise<Response | null> => {
-  const proxies = getProxies();
-  let lastResp: Response | null = null;
+export const proxyFetchJson = (
+  url: string, timeoutMs = 8000, signal?: AbortSignal, onFailure?: FailureHandler,
+): Promise<unknown> => request(url, { signal }, timeoutMs, readJson, onFailure);
 
-  for (const proxy of proxies) {
-    const linked = createLinkedAbort(options.signal ?? undefined, timeoutMs);
-    let transferred = false;
-    try {
-      const finalUrl = `${proxy}${encodeURIComponent(url)}`;
-      const isSelfProxy = proxy === SELF_HOSTED_PROXY;
-
-      const resp = await fetch(
-        finalUrl,
-        buildProxyRequestInit(isSelfProxy, options, linked.signal),
-      );
-
-      if (resp.ok) {
-        transferred = true;
-        return bindResponseLifetime(resp, linked);
-      }
-
-      warnDegradedResponse(url, resp.status);
-      const body = await resp.arrayBuffer();
-      lastResp = new Response(body.byteLength ? body : null, {
-        status: resp.status, statusText: resp.statusText, headers: resp.headers,
-      });
-    } catch {
-      throwIfAborted(options.signal ?? undefined);
-      /* 继续下一个代理 */
-    } finally {
-      if (!transferred) linked.cleanup();
-    }
-  }
-
-  return lastResp;
-};
-
-/**
- * 通过代理列表发起请求，遍历所有代理，对每个代理的响应执行 validator 校验，
- * 返回第一个校验通过的 JSON 数据。适用于 QQ 音乐等需要 POST 且需结构校验的场景。
- */
 export async function proxyFetchJsonWithValidator<T>(
-  url: string,
-  options: Omit<RequestInit, "credentials" | "mode">,
-  validator: (data: unknown) => data is T,
-  timeoutMs?: number,
+  url: string, options: ProxyOptions, validator: (data: unknown) => data is T, timeoutMs?: number,
 ): Promise<T | null>;
 export async function proxyFetchJsonWithValidator(
-  url: string,
-  options?: Omit<RequestInit, "credentials" | "mode">,
-  validator?: (data: unknown) => boolean,
-  timeoutMs?: number,
+  url: string, options?: ProxyOptions, validator?: (data: unknown) => boolean, timeoutMs?: number,
 ): Promise<unknown>;
 export async function proxyFetchJsonWithValidator(
-  url: string,
-  options: Omit<RequestInit, "credentials" | "mode"> = {},
-  validator: (data: unknown) => boolean = () => true,
-  timeoutMs = 8000,
+  url: string, options: ProxyOptions = {}, validator: (data: unknown) => boolean = () => true, timeoutMs = 8000,
 ): Promise<unknown> {
-  const proxies = getProxies();
-
-  for (const proxy of proxies) {
-    const linked = createLinkedAbort(options.signal ?? undefined, timeoutMs);
-    try {
-      const finalUrl = `${proxy}${encodeURIComponent(url)}`;
-      const isSelfProxy = proxy === SELF_HOSTED_PROXY;
-
-      const resp = await fetch(
-        finalUrl,
-        buildProxyRequestInit(isSelfProxy, options, linked.signal),
-      );
-      if (!resp.ok) warnDegradedResponse(url, resp.status);
-
-      let data: unknown = null;
-      try {
-        data = await resp.json();
-      } catch {
-        throwIfAborted(options.signal ?? undefined);
-      }
-
-      if (data && validator(data)) return data;
-    } catch {
-      throwIfAborted(options.signal ?? undefined);
-      /* 继续下一个代理 */
-    } finally {
-      linked.cleanup();
-    }
-  }
-
-  return null;
+  return request(url, options, timeoutMs, async (response) => {
+    const data = await readJson(response);
+    return validator(data) ? data : null;
+  });
 }

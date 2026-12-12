@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { FolderIcon } from '../../../core/components/Icons';
 import { getImgReferrerPolicy } from '../../../core/services/utils';
 import type { Playlist, Song } from '../../../core/types';
@@ -6,7 +7,9 @@ import DesktopModal from '../../components/DesktopModal';
 import SongTable from '../../components/SongTable';
 import CustomSelect from './components/CustomSelect';
 import PlayAllButtons from './PlayAllButtons';
-import { PLAYLIST_IMPORT_SOURCES } from '../../../core/services/playlistImport';
+import { useToast } from '../../components/ToastHost';
+import { getPlaylistImportErrorMessage, importPlaylist, PLAYLIST_IMPORT_SOURCES,
+  type ImportedPlaylistPayload } from '../../../core/services/playlistImport';
 
 interface PlaylistDetailProps {
   playlist: Playlist;
@@ -61,33 +64,59 @@ export function PlaylistDetail({ playlist, currentSong, isPlaying, onBack, onRen
 }
 
 interface ImportModalProps {
-  importSource: string;
-  onImportSourceChange: (value: string) => void;
-  importInput: string;
-  onImportInputChange: (value: string) => void;
-  isImporting: boolean;
-  onImport: () => void;
+  onSave: (name: string, songs: Song[]) => boolean;
   onClose: () => void;
 }
 
-export function PlaylistImportModal(props: ImportModalProps) {
+export function PlaylistImportModal({ onSave, onClose }: ImportModalProps) {
+  const { showToast } = useToast();
+  const [source, setSource] = useState<string>(PLAYLIST_IMPORT_SOURCES[0].value);
+  const [input, setInput] = useState('');
+  const [pending, setPending] = useState(false);
+  const [partial, setPartial] = useState<ImportedPlaylistPayload>();
+  const gaps = partial?.gaps;
+  const active = useRef(false);
+  useEffect(() => () => { active.current = false; }, []);
+  const save = ({ name, songs }: ImportedPlaylistPayload) => {
+    if (!onSave(name, songs)) return;
+    onClose();
+    showToast(`已导入「${name}」共 ${songs.length} 首`, 'success');
+  };
+  const load = async () => {
+    if (active.current || !input.trim()) return;
+    active.current = true;
+    setPending(true);
+    try {
+      const payload = await (gaps?.retry ? gaps.retry() : importPlaylist(source, input));
+      if (!active.current) return;
+      setPartial(payload.gaps ? payload : undefined);
+      if (!payload.gaps) save(payload);
+    } catch (error) {
+      if (active.current) showToast(getPlaylistImportErrorMessage(error), 'error');
+    } finally {
+      active.current = false;
+      setPending(false);
+    }
+  };
   return (
     <DesktopModal
       title="导入在线歌单"
       description="支持网易云、QQ 音乐、酷我歌单链接或 ID"
       className="playlist-import-dialog"
-      onClose={props.onClose}
+      onClose={() => { if (!pending) onClose(); }}
       actions={(
         <>
-          <button type="button" className="soft-button" disabled={props.isImporting} onClick={props.onClose}>取消</button>
-          <button
-            type="button"
-            className="primary-button"
-            disabled={props.isImporting || !props.importInput.trim()}
-            onClick={props.onImport}
-          >
-            {props.isImporting ? '导入中…' : '导入'}
-          </button>
+          <button type="button" className="soft-button" disabled={pending} onClick={onClose}>取消</button>
+          {partial && partial.songs.length > 0 && (
+            <button type="button" className="soft-button" disabled={pending} onClick={() => save(partial)}>
+              仅导入这 {partial.songs.length} 首
+            </button>
+          )}
+          {(!gaps || gaps.retry) && (
+            <button type="button" className="primary-button" disabled={pending || !input.trim()} onClick={() => void load()}>
+              {pending ? '导入中…' : gaps ? '重试缺失曲目' : '导入'}
+            </button>
+          )}
         </>
       )}
     >
@@ -95,9 +124,10 @@ export function PlaylistImportModal(props: ImportModalProps) {
         <label htmlFor="playlist-import-source">音乐平台</label>
         <CustomSelect
           id="playlist-import-source"
-          value={props.importSource}
+          value={source}
+          disabled={pending}
           options={PLAYLIST_IMPORT_SOURCES}
-          onChange={props.onImportSourceChange}
+          onChange={(value) => { setSource(value); setPartial(undefined); }}
         />
       </div>
       <div className="panel-field">
@@ -105,14 +135,23 @@ export function PlaylistImportModal(props: ImportModalProps) {
         <input
           id="playlist-import-input"
           className="panel-input"
-          value={props.importInput}
-          onChange={(event) => props.onImportInputChange(event.target.value)}
+          value={input}
+          disabled={pending}
+          onChange={(event) => { setInput(event.target.value); setPartial(undefined); }}
           placeholder="歌单链接或 ID"
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) props.onImport();
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && !gaps) void load();
           }}
         />
       </div>
+      {partial && gaps && (
+        <div role="status" className="muted-text">
+          「{partial.name}」已读取 {partial.songs.length} 首，尚未保存。
+          {gaps.missing === null ? '无法核对总数。' : gaps.missing > 0 && `缺失 ${gaps.missing} 首。`}
+          {gaps.unavailable > 0 && `${gaps.unavailable} 首不可用。`}
+          {gaps.duplicates > 0 && `已排除 ${gaps.duplicates} 首重复歌曲。`}
+        </div>
+      )}
     </DesktopModal>
   );
 }

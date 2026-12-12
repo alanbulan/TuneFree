@@ -73,27 +73,63 @@ pub(crate) fn set_desktop_lyric_lock(
     set_desktop_lyric_lock_inner(&app_handle, lock)
 }
 
+fn hide_after_bounds_save(
+    saved: Result<(), String>,
+    hide_and_check_visibility: impl FnOnce() -> tauri::Result<bool>,
+) -> CommandResult<()> {
+    if let Err(error) = saved {
+        log::warn!("{error}");
+    }
+    let still_visible = hide_and_check_visibility()
+        .map_err(|error| lyric_window_error("隐藏桌面歌词失败", error))?;
+    if still_visible {
+        return Err(CommandError::window_unavailable("桌面歌词窗口仍然可见"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn hide_desktop_lyric_window_inner<R: Runtime>(
     app_handle: &tauri::AppHandle<R>,
 ) -> CommandResult<()> {
-    let lyric_window = app_handle
-        .get_webview_window("desktop-lyric")
-        .ok_or_else(|| CommandError::window_unavailable("找不到桌面歌词窗口"))?;
-
-    persist_desktop_lyric_webview_bounds(&lyric_window)
-        .await
-        .map_err(|error| {
-            log::warn!("{}", error);
-            CommandError::io("保存桌面歌词窗口位置失败")
-        })?;
-
-    lyric_window
-        .hide()
-        .map_err(|error| lyric_window_error("隐藏桌面歌词失败", error))?;
-    Ok(())
+    let Some(lyric_window) = app_handle.get_webview_window("desktop-lyric") else {
+        return Ok(());
+    };
+    let saved = persist_desktop_lyric_webview_bounds(&lyric_window).await;
+    hide_after_bounds_save(saved, || {
+        lyric_window.hide()?;
+        lyric_window.is_visible()
+    })
 }
 
 #[tauri::command]
 pub(crate) async fn hide_desktop_lyric_window(app_handle: tauri::AppHandle) -> CommandResult<()> {
     hide_desktop_lyric_window_inner(&app_handle).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::error::ErrorCode;
+
+    #[test]
+    fn unwritable_bounds_do_not_prevent_hiding() {
+        let directory = tempfile::tempdir().unwrap();
+        let saved = std::fs::write(directory.path(), "{}").map_err(|error| error.to_string());
+        assert!(saved.is_err());
+        let mut visible = true;
+        hide_after_bounds_save(saved, || {
+            visible = false;
+            Ok(visible)
+        })
+        .unwrap();
+        assert!(!visible);
+    }
+
+    #[test]
+    fn rejected_hide_and_still_visible_window_are_failures() {
+        for outcome in [Err(tauri::Error::WindowNotFound), Ok(true)] {
+            let error = hide_after_bounds_save(Ok(()), || outcome).unwrap_err();
+            assert_eq!(error.code, ErrorCode::WindowUnavailable);
+        }
+    }
 }

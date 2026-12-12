@@ -195,17 +195,13 @@ pub struct PlaylistSnapshot {
     pub songs: Vec<RecSong>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySnapshot {
     #[serde(default)]
     pub favorites: Vec<RecSong>,
     #[serde(default)]
     pub playlists: Vec<PlaylistSnapshot>,
-    #[serde(default)]
-    pub queue: Vec<RecSong>,
-    #[serde(default)]
-    pub current_song: Option<RecSong>,
     #[serde(default)]
     pub delta: Option<LibraryDelta>,
 }
@@ -218,7 +214,7 @@ pub struct LibraryMembershipChange {
     pub track_key: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryDelta {
     #[serde(default)]
@@ -258,8 +254,6 @@ pub struct Candidate {
     pub profile_score: f64,
     pub artist_match: f64,
     pub source_preference: f64,
-    pub recent_penalty: f64,
-    pub dismiss_penalty: f64,
     pub quality_bonus: f64,
     pub freshness_bonus: f64,
     pub diversity_seed_score: f64,
