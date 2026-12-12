@@ -3,6 +3,7 @@ use crate::recommendation::credential_store::test_fixture::Credentials;
 use crate::recommendation::service::tests::{mock_app, LlmServer};
 use crate::test_support::{config_input, TempDir};
 use serde_json::json;
+use std::time::Duration;
 
 fn open(app: &tauri::App<tauri::test::MockRuntime>, directory: &TempDir) -> RecommendationService {
     let service =
@@ -16,6 +17,23 @@ fn open(app: &tauri::App<tauri::test::MockRuntime>, directory: &TempDir) -> Reco
         })
         .is_ok());
     service
+}
+
+async fn close(service: RecommendationService) {
+    let mut conn = service.conn_handle().unwrap();
+    service
+        .recommendation_generation
+        .fetch_add(1, Ordering::SeqCst);
+    service.cancel_inflight_cloud_job();
+    drop(service);
+    let deadline = Duration::from_millis(DYNAMIC_REFRESH_DEBOUNCE_MS + 5_000);
+    tokio::time::timeout(deadline, async {
+        while Arc::get_mut(&mut conn).is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("重开或删除测试库前，后台推荐任务必须释放 SQLite 连接");
 }
 
 fn play(name: &str) -> RecommendationEvent {
@@ -62,7 +80,7 @@ async fn clear_and_reconcile_excludes_play_only_history_from_real_model_payloads
     service
         .sync_library(favorites(), "test".into(), 0, None)
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         while matches!(
             service
                 .get_latest_recommendation_job()
@@ -71,7 +89,7 @@ async fn clear_and_reconcile_excludes_play_only_history_from_real_model_payloads
                 .status,
             RecommendationJobStatus::Running
         ) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -79,14 +97,16 @@ async fn clear_and_reconcile_excludes_play_only_history_from_real_model_payloads
     let job = service.get_latest_recommendation_job().unwrap().unwrap();
     assert_eq!(job.items.len(), 1);
     assert_eq!(job.items[0].song.name, "favorite");
-    let calls = server.calls.lock();
-    assert_eq!(calls.len(), 2);
-    for call in calls.iter() {
-        let body = call.to_string();
-        assert!(body.contains("favorite"));
-        assert!(!body.contains("private-history"));
+    {
+        let calls = server.calls.lock();
+        assert_eq!(calls.len(), 2);
+        for call in calls.iter() {
+            let body = call.to_string();
+            assert!(body.contains("favorite"));
+            assert!(!body.contains("private-history"));
+        }
     }
-    drop(service);
+    close(service).await;
     let reopened = open(&app, &directory);
     let conn = reopened.conn_handle().unwrap();
     let guard = conn.lock();
@@ -127,7 +147,7 @@ async fn config_save_preserves_the_library_until_disabled_and_stays_disabled_aft
     service.save_llm_config(config.clone()).unwrap();
     assert!(!service.initial_library_synced.load(Ordering::SeqCst));
     drop(conn);
-    drop(service);
+    close(service).await;
     let reopened = open(&app, &directory);
     assert!(
         !reopened
@@ -152,4 +172,6 @@ async fn config_save_preserves_the_library_until_disabled_and_stays_disabled_aft
     assert!(catalog::get_track(&conn.lock(), "qq:allowed")
         .unwrap()
         .is_some());
+    drop(conn);
+    close(reopened).await;
 }

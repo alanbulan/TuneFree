@@ -1,6 +1,6 @@
+import { deflateSync } from 'node:zlib';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { deflate } from 'pako';
 import { useLibraryStore } from '../useLibraryStore';
 import { parseLibraryImport } from '../libraryData';
 import { getLibraryStorageBytes, LIBRARY_KEY, OVERFLOW_KEY } from '../libraryStorage';
@@ -111,8 +111,9 @@ it.each(['{', '{}', '{"version":3}', '', 'broken-block', 'bad-base64', 'bad-list
     if (kind === 'bad-base64') raw = JSON.stringify({ ...stored, favorites: false });
     if (kind === 'bad-list') raw = JSON.stringify({ ...stored, playlists: [playlist] });
     if (kind === 'oversize') {
-      const bomb = deflate(new Uint8Array(33 * 1024 * 1024));
-      raw = JSON.stringify({ ...stored, favorites: btoa(String.fromCharCode(...bomb)) });
+      const oversizedList = '[]'.padEnd(32 * 1024 * 1024 + 1, ' ');
+      const favorites = deflateSync(oversizedList, { level: 1 }).toString('base64');
+      raw = JSON.stringify({ ...stored, favorites });
     }
     store.setItem(OVERFLOW_KEY, raw);
     const { result } = renderHook(useLibraryStore);
