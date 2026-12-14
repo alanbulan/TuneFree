@@ -1,28 +1,83 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
   <title id="title">TuneFree Desktop</title>
-  <desc id="desc">React interface, typed IPC, Rust services and local SQLite storage.</desc>
+  <desc id="desc">Windows 和 macOS 开源音乐播放器。珊瑚红音符与黑胶唱片之间穿过一束声波。</desc>
   <defs>
-    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#101827"/><stop offset="1" stop-color="#182c39"/></linearGradient>
-    <linearGradient id="wave"><stop stop-color="#fb7185"/><stop offset="1" stop-color="#5eead4"/></linearGradient>
-    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#8da5ba" stroke-opacity=".08"/></pattern>
+    <clipPath id="frame"><rect width="1200" height="320" rx="24"/></clipPath>
+    <radialGradient id="backdrop" cx="82%" cy="30%" r="84%">
+      <stop stop-color="#b33759"/>
+      <stop offset=".33" stop-color="#59233f"/>
+      <stop offset=".68" stop-color="#23182e"/>
+      <stop offset="1" stop-color="#11121f"/>
+    </radialGradient>
+    <linearGradient id="coral" x2="1" y2="1">
+      <stop stop-color="#fa233b"/><stop offset="1" stop-color="#ff5e74"/>
+    </linearGradient>
+    <linearGradient id="sound" gradientUnits="userSpaceOnUse" x1="400" x2="1200">
+      <stop stop-color="#ff466b" stop-opacity="0"/>
+      <stop offset=".27" stop-color="#ff466b"/>
+      <stop offset=".5" stop-color="#ffb197"/>
+      <stop offset="1" stop-color="#ff638e"/>
+    </linearGradient>
+    <linearGradient id="vinyl" x1=".05" y1=".24" x2=".95" y2=".76">
+      <stop stop-color="#14121e"/>
+      <stop offset=".22" stop-color="#080913"/>
+      <stop offset=".48" stop-color="#38354b"/>
+      <stop offset=".72" stop-color="#0a0912"/>
+      <stop offset="1" stop-color="#191524"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".35" y2="1">
+      <stop stop-color="#ffcca9"/>
+      <stop offset=".47" stop-color="#bb627f"/>
+      <stop offset="1" stop-color="#2a1f35"/>
+    </linearGradient>
+    <path id="ribbon" d="M380 253C610 253 643 325 744 172S900 100 1010 137S1144 194 1250 74"/>
+    <g id="strand" fill="none" stroke="url(#sound)" stroke-width="1.5">
+      <use href="#ribbon"/>
+      <use href="#ribbon" transform="rotate(1.6 746 170)"/>
+      <use href="#ribbon" transform="rotate(3.2 746 170)"/>
+      <use href="#ribbon" transform="rotate(4.8 746 170)"/>
+    </g>
+    <g id="grooves" fill="none" stroke="#e0c3dd" stroke-width=".8">
+      <circle r="80"/><circle r="84"/><circle r="88"/><circle r="92"/>
+      <circle r="96"/><circle r="100"/><circle r="104"/><circle r="108"/>
+      <circle r="112"/><circle r="116"/><circle r="120"/><circle r="124"/>
+      <circle r="128"/><circle r="132"/>
+    </g>
   </defs>
-  <rect width="1200" height="360" rx="20" fill="url(#bg)"/>
-  <rect width="1200" height="360" rx="20" fill="url(#grid)"/>
-  <path d="M56 46h32" stroke="#fb7185" stroke-width="3"/>
-  <text x="104" y="51" fill="#a8bacb" font-family="Segoe UI,Arial,sans-serif" font-size="13" letter-spacing="3">DESKTOP MUSIC WORKSPACE</text>
-  <text x="54" y="134" fill="#f0f5fa" font-family="Segoe UI,Arial,sans-serif" font-size="66" font-weight="700" letter-spacing="-2">TuneFree</text>
-  <text x="58" y="177" fill="#a8bacb" font-family="Segoe UI,Arial,sans-serif" font-size="20">One library. Multiple sources. Your listening space.</text>
-  <g transform="translate(745 66)" fill="none" stroke="url(#wave)" stroke-width="5" stroke-linecap="round">
-    <path d="M0 64v12m18-34v56m18-76v96m18-116v136m18-92v48m18-30v12m18-60v108m18-135v162m18-124v86m18-70v54m18-33v12m18-56v100m18-129v158m18-122v86m18-67v48m18-31v14m18-21v28m18-20v12"/>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="320" fill="url(#backdrop)"/>
+    <use href="#strand" transform="rotate(-16 746 170)" opacity=".22"/>
+    <use href="#strand" transform="rotate(-9.6 746 170)" opacity=".38"/>
+    <use href="#strand" transform="rotate(-3.2 746 170)" opacity=".72"/>
+    <use href="#strand" transform="rotate(3.2 746 170)" opacity=".5"/>
+    <use href="#strand" transform="rotate(9.6 746 170)" opacity=".32"/>
+    <use href="#strand" transform="rotate(16 746 170)" opacity=".16"/>
+    <g transform="translate(945 160)">
+      <circle r="149" cy="8" fill="#120919" opacity=".32"/>
+      <circle r="143" fill="#080914" stroke="url(#edge)" stroke-width="2"/>
+      <circle r="137" fill="url(#vinyl)"/>
+      <path d="M0 0L16 -136A137 137 0 0 1 99 -95ZM0 0L-16 136A137 137 0 0 1 -99 95Z" fill="#fff3ef" opacity=".055"/>
+      <use href="#grooves" opacity=".22"/>
+      <use href="#grooves" transform="scale(.98)" opacity=".08"/>
+      <circle r="107" fill="none" stroke="#090914" stroke-width="3"/>
+      <circle r="70" fill="#11101d" stroke="#494154"/>
+      <circle r="58" fill="url(#coral)"/>
+      <circle r="52" fill="none" stroke="#ffdfc6" opacity=".5"/>
+      <g fill="#fff4e8" font-family="Arial, sans-serif" text-anchor="middle" font-weight="700">
+        <text y="-19" font-size="10" letter-spacing="1.4">TUNEFREE</text>
+        <text y="32" font-size="9" letter-spacing="2">STEREO</text>
+      </g>
+      <circle r="7" fill="#18131d" stroke="#ffb5a8" stroke-width="2"/>
+    </g>
+    <g transform="translate(70 106) scale(.172)">
+      <rect width="512" height="512" rx="120" fill="url(#coral)"/>
+      <circle cx="256" cy="350" r="60" fill="white"/>
+      <path d="M256 350V160H356" fill="none" stroke="white" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g font-family="Arial, Helvetica, sans-serif">
+      <text x="182" y="185" font-size="100" font-weight="700" letter-spacing="-5" fill="#fff9f5">TuneFree</text>
+      <text x="73" y="247" fill="#f1dce5" font-size="22" letter-spacing="1">Windows<tspan fill="#ff6683">　/　</tspan>macOS</text>
+      <text x="73" y="73" fill="#ff91a5" font-size="19" font-weight="700" letter-spacing="5">DESKTOP MUSIC PLAYER</text>
+    </g>
   </g>
-  <path d="M56 224H1144" stroke="#344657"/>
-  <g font-family="Segoe UI,Arial,sans-serif">
-    <g transform="translate(56 249)"><text fill="#6f899e" font-size="11" letter-spacing="2">01 / INTERFACE</text><text y="32" fill="#e0e9f0" font-size="20">React + TypeScript</text></g>
-    <g transform="translate(348 249)"><text fill="#6f899e" font-size="11" letter-spacing="2">02 / CONTRACT</text><text y="32" fill="#e0e9f0" font-size="20">Typed Tauri IPC</text></g>
-    <g transform="translate(639 249)"><text fill="#6f899e" font-size="11" letter-spacing="2">03 / RUNTIME</text><text y="32" fill="#e0e9f0" font-size="20">Rust + Tokio</text></g>
-    <g transform="translate(930 249)"><text fill="#6f899e" font-size="11" letter-spacing="2">04 / STORAGE</text><text y="32" fill="#e0e9f0" font-size="20">Local SQLite</text></g>
-  </g>
-  <g fill="none" stroke="#5a7388" stroke-width="1.5"><path d="M296 269h22m-6-5 6 5-6 5M585 269h22m-6-5 6 5-6 5M873 269h22m-6-5 6 5-6 5"/></g>
-  <text x="56" y="331" fill="#829bb0" font-family="Segoe UI,Arial,sans-serif" font-size="11" letter-spacing="2">WINDOWS / macOS</text>
-  <text x="1144" y="331" text-anchor="end" fill="#829bb0" font-family="Segoe UI,Arial,sans-serif" font-size="11" letter-spacing="2">OPEN SOURCE · MIT</text>
 </svg>

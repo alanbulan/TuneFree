@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="./src-tauri/icons/128x128@2x.png" width="76" height="76" alt="TuneFree 应用图标" />
-
-# TuneFree Desktop
+# <img src="./docs/assets/readme-hero.svg" width="100%" alt="TuneFree Desktop" />
 
 **把不同平台的歌单和本地音乐放进同一个曲库。**
 
@@ -111,14 +109,14 @@ macOS 版本尚未经过 Apple 公证。若首次打开时系统拦截，请先�
 
 ## 技术栈
 
-![TuneFree 桌面端技术概览，从 React 界面、类型化 IPC 到 Rust 服务和本地 SQLite 存储](./docs/assets/readme-hero.svg)
-
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8d8?style=flat-square&logo=tauri&logoColor=white)
 ![React 19](https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white)
 ![TypeScript 7](https://img.shields.io/badge/TypeScript-7-3178c6?style=flat-square&logo=typescript&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-Tokio-ce9178?style=flat-square&logo=rust&logoColor=white)
 ![Vite 8](https://img.shields.io/badge/Vite-8-646cff?style=flat-square&logo=vite&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-local-3872a4?style=flat-square&logo=sqlite&logoColor=white)
+
+[React + TypeScript](./src/desktop) → [类型化 Tauri IPC](./src/core/ipc) → [Rust + Tokio](./src-tauri/src/app) → [SQLite](./src-tauri/src/recommendation/migrations)
 
 TuneFree 通过 Tauri 复用系统 WebView。React 管理界面，TypeScript 负责播放队列和音源调度，Rust 处理系统集成、账号会话和本地推荐。
 
