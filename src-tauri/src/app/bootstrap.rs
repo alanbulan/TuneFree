@@ -415,6 +415,7 @@ fn build_application(context: BootstrapContext) -> tauri::App {
             downloads::commands::scan_download_dir,
             downloads::commands::get_download_summary,
             downloads::commands::delete_download_file,
+            downloads::matching::match_download_song,
             downloads::commands::resolve_local_playback,
             system_commands::relay_player_control,
             system_commands::open_external_url,

@@ -187,6 +187,7 @@ where
                         id: row.get(0)?,
                         track_key: row.get(1)?,
                         session_id: row.get(2)?,
+                        song: None,
                     })
                 })
                 .map_err(|error| CommandError::from_sqlite("读取尾部共现事件失败", error))?;

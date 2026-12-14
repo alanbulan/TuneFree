@@ -21,6 +21,7 @@
     "allow-scan-download-dir",
     "allow-get-download-summary",
     "allow-delete-download-file",
+    "allow-match-download-song",
     "allow-resolve-local-playback",
     "allow-open-download-dir",
     "allow-get-download-dir",

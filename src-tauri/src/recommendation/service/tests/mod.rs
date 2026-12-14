@@ -17,6 +17,10 @@ pub(crate) fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
     tauri::test::mock_app()
 }
 
+pub(crate) fn test_connection(service: &RecommendationService) -> Arc<Mutex<Connection>> {
+    service.conn_handle().unwrap()
+}
+
 pub(crate) fn initialized_service(
     app: &tauri::App<tauri::test::MockRuntime>,
 ) -> RecommendationService {

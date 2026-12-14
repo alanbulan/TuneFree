@@ -86,7 +86,7 @@ fn scan_download_dir_blocking<R: Runtime>(
     Ok(summary)
 }
 
-async fn scan_download_dir_inner<R: Runtime>(
+pub(super) async fn scan_download_dir_inner<R: Runtime>(
     app_handle: tauri::AppHandle<R>,
 ) -> CommandResult<Vec<DownloadMetaEntry>> {
     let store = DownloadMetaStore::resolve(&app_handle);

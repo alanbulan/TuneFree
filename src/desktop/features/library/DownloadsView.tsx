@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { FolderOpen, Link2, Undo2 } from 'lucide-react';
 import { PlayIcon, TrashIcon } from '../../../core/components/Icons';
 import { invokeCommand } from '../../../core/ipc';
+import { saveDownloadMatch } from '../../../core/services/downloadMatch';
 import { usePlayerActions } from '../../../core/contexts/PlayerContext';
 import { getMusicSourceLabel } from '../../../core/utils/musicSource';
 import { useDesktopDialog } from '../../components/DialogHost';
@@ -19,6 +20,7 @@ import {
 } from '../../../core/services/offlineDownloads';
 import { changeDownloadDirectory, useDownloadDirectory } from '../../hooks/useDownloadDirectory';
 import { describeIpcFailure } from './ipcErrorFeedback';
+import DownloadSongMatcher from './DownloadSongMatcher';
 
 const itemsPerPage = 10;
 const emptyDownloads: OfflineDownloadMeta[] = [];
@@ -33,6 +35,9 @@ export default function DownloadsView() {
   const { downloadPath, snapshot, error: scanError, revision } = useDownloadDirectory(listOfflineDownloads);
   const offlineDownloads = snapshot ?? emptyDownloads;
   const [page, setDownloadsPage] = useState(1);
+  const [matchingItems, setMatchingItems] = useState<OfflineDownloadMeta[]>([]);
+  const localItems = useMemo(() => offlineDownloads.filter((item) =>
+    item.song.source === 'local' && !item.originalSong), [offlineDownloads]);
   const downloadsPage = Math.min(page, Math.max(1, Math.ceil(offlineDownloads.length / itemsPerPage)));
 
   const paginatedDownloads = useMemo(() => {
@@ -80,6 +85,26 @@ export default function DownloadsView() {
     }
   };
 
+  const handleUndoMatch = async (item: OfflineDownloadMeta) => {
+    const confirmedRevision = revision.current;
+    const confirmed = await confirmDialog({
+      title: '撤销歌曲匹配',
+      message: `将 ${item.filename} 恢复为本地曲目《${item.originalSong?.name}》？原音频不变，平台歌曲自己的播放记录会保留。`,
+      confirmLabel: '撤销匹配',
+    });
+    if (!confirmed) return;
+    if (confirmedRevision !== revision.current) {
+      showToast('下载列表已更新，请重新确认', 'warning');
+      return;
+    }
+    try {
+      await saveDownloadMatch(item, null);
+      showToast('已撤销歌曲匹配', 'success');
+    } catch (error) {
+      reportFailure(error, '撤销匹配失败，请重新扫描后重试');
+    }
+  };
+
   const handleDeleteOfflineDownload = async (item: OfflineDownloadMeta) => {
     const confirmedRevision = revision.current;
     const confirmed = await confirmDialog({
@@ -118,6 +143,11 @@ export default function DownloadsView() {
           )}
         </div>
         <div className="inline-actions library-header-actions">
+          <button type="button" className="soft-button" disabled={!localItems.length}
+            title={localItems.length ? '逐首匹配平台歌曲' : '当前目录没有待匹配的本地歌曲'}
+            onClick={() => setMatchingItems(localItems)}>
+            <Link2 size={15} aria-hidden="true" /> 回填歌曲信息（{localItems.length}）
+          </button>
           {downloadPath && (
             <button
               type="button"
@@ -132,7 +162,8 @@ export default function DownloadsView() {
       </div>
       {offlineDownloads.length === 0 ? (
         <div className="empty-state">
-          <p>{snapshot || scanError ? '暂无离线条目' : '正在读取下载记录…'}</p>
+          <div><p>{snapshot || scanError ? '暂无离线条目' : '正在读取下载记录…'}</p>
+            {snapshot && <p className="muted-text">当前目录有本地歌曲记录后，即可回填平台歌曲信息。</p>}</div>
         </div>
       ) : (
         <>
@@ -178,6 +209,22 @@ export default function DownloadsView() {
                               <PlayIcon size={16} />
                             </button>
                           </Tooltip>
+                          {item.song.source === 'local' && !item.originalSong && (
+                            <Tooltip label="匹配平台歌曲">
+                              <button type="button" className="table-action" aria-label={`匹配平台歌曲 ${item.song.name}`}
+                                onClick={() => setMatchingItems([item])}>
+                                <Link2 size={16} aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                          )}
+                          {item.originalSong && (
+                            <Tooltip label="撤销平台匹配">
+                              <button type="button" className="table-action" aria-label={`撤销匹配 ${item.song.name}`}
+                                onClick={() => void handleUndoMatch(item)}>
+                                <Undo2 size={16} aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                          )}
                           <Tooltip label="删除本地文件">
                             <button
                               type="button"
@@ -206,6 +253,7 @@ export default function DownloadsView() {
           />
         </>
       )}
+      {matchingItems.length > 0 && <DownloadSongMatcher items={matchingItems} onClose={() => setMatchingItems([])} />}
     </section>
   );
 }

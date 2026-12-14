@@ -7,6 +7,7 @@ const APP_COMMANDS: &[&str] = &[
     "scan_download_dir",
     "get_download_summary",
     "delete_download_file",
+    "match_download_song",
     "resolve_local_playback",
     "open_download_dir",
     "get_download_dir",

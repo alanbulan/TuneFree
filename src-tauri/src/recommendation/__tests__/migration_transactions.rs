@@ -6,7 +6,8 @@ use super::*;
 
 type Migration = (i64, fn(&Connection) -> rusqlite::Result<()>);
 
-const MIGRATIONS: [Migration; 8] = [
+const MIGRATIONS: [Migration; 9] = [
+    (LOCAL_MATCH_MIGRATION_VERSION, run_local_match_migration_v10),
     (
         LIBRARY_PROFILE_MIGRATION_VERSION,
         run_library_profile_migration_v9,
@@ -42,6 +43,15 @@ fn seed_previous_data(conn: &Connection, version: i64) {
         [version],
     )
     .unwrap();
+    if version == LOCAL_MATCH_MIGRATION_VERSION {
+        conn.execute_batch(
+            "DROP INDEX idx_play_events_original_local;
+             ALTER TABLE play_events DROP COLUMN original_local_id;
+             DROP INDEX idx_local_track_matches_platform;
+             DROP TABLE local_track_matches;",
+        )
+        .unwrap();
+    }
     conn.execute_batch(
         "DELETE FROM recommendation_pending_rebuilds;
          INSERT INTO library_profile (key, value, updated_at) VALUES ('artist:test', 7, 1);
@@ -147,5 +157,5 @@ fn already_applied_versions_leave_saved_values_and_timestamps_unchanged() {
             },
         )
         .unwrap();
-    assert_eq!(unchanged, (8, 1, 1, "similar_click".into(), 99.0, 8000, 0));
+    assert_eq!(unchanged, (9, 1, 1, "similar_click".into(), 99.0, 8000, 0));
 }

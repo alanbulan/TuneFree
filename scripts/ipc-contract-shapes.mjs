@@ -57,7 +57,7 @@ const rustType = (raw, context) => {
   if (value === 'bool') return 'boolean';
   if (/^(u|i|f)(8|16|32|64|128|size)$/.test(value)) return 'number';
   // 下载记录保留完整 Song JSON（含离线歌词），身份由 Rust validate() 验证。
-  if (value === 'serde_json::Value') return context.endsWith('.song') ? 'Song' : 'unknown';
+  if (value === 'serde_json::Value') return /\.(?:song|originalSong)$/.test(context) ? 'Song' : 'unknown';
   if (!/^\w+$/.test(value)) throw new Error(`无法解析 Rust IPC 类型: ${raw}`);
   return aliases[value] ?? value;
 };

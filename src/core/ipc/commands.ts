@@ -47,6 +47,7 @@ export interface CommandMap {
   scan_download_dir: { args: void; result: OfflineDownloadMeta[] };
   get_download_summary: { args: void; result: DownloadSummary };
   delete_download_file: { args: { filename: string; entryId: string }; result: void };
+  match_download_song: { args: { filename: string; entryId: string; song: Song | null }; result: void };
   resolve_local_playback: {
     args: { songId: string; source: string; quality?: string; excludedPaths?: string[] };
     result: ResolvedPlayback | null;

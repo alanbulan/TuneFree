@@ -23,6 +23,8 @@ pub(crate) struct DownloadMetaEntry {
     #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
     pub(super) entry_id: String,
     pub(crate) song: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) original_song: Option<serde_json::Value>,
     pub(crate) quality: String,
     #[serde(alias = "create_time")]
     pub(crate) create_time: f64,
@@ -106,18 +108,16 @@ impl DownloadMetaStore {
             let entries = read_downloads_json(dir)?;
             let mut songs: HashMap<(String, String), Vec<usize>> = HashMap::new();
             for (position, entry) in entries.iter().enumerate() {
-                let Some(source) = entry.song.get("source").and_then(|value| value.as_str()) else {
-                    continue;
-                };
-                let id = match entry.song.get("id") {
-                    Some(serde_json::Value::String(id)) => id.clone(),
-                    Some(serde_json::Value::Number(id)) => id.to_string(),
-                    _ => continue,
-                };
-                songs
-                    .entry((source.to_owned(), id))
-                    .or_default()
-                    .push(position);
+                for song in std::iter::once(&entry.song).chain(
+                    entry
+                        .original_song
+                        .iter()
+                        .filter(|song| song["source"] == "local"),
+                ) {
+                    if let Some(key) = song_key(song) {
+                        songs.entry(key).or_default().push(position);
+                    }
+                }
             }
             let index = Arc::new(DownloadIndex {
                 dir: dir.to_owned(),
@@ -172,6 +172,16 @@ impl DownloadMetaStore {
             .map(|&position| index.entries[position].clone())
             .collect())
     }
+}
+
+pub(super) fn song_key(song: &serde_json::Value) -> Option<(String, String)> {
+    let source = song.get("source")?.as_str()?;
+    let id = match song.get("id")? {
+        serde_json::Value::String(id) => id.clone(),
+        serde_json::Value::Number(id) => id.to_string(),
+        _ => return None,
+    };
+    Some((source.to_owned(), id))
 }
 
 /// 缺失记录表示空曲库；读取或解析失败必须上报，不能覆盖为一个空列表。
@@ -229,6 +239,7 @@ pub(super) fn save_download_metadata(
             filename,
             entry_id: String::new(),
             song: metadata.song,
+            original_song: None,
             quality: metadata.quality,
             create_time: now_millis() as f64,
             size: stamp.size,
@@ -244,7 +255,7 @@ pub(crate) fn write_downloads_json(dir: &Path, entries: &[DownloadMetaEntry]) ->
     write_sidecar(dir, entries)
 }
 
-fn write_sidecar(dir: &Path, entries: &[impl serde::Serialize]) -> CommandResult<()> {
+pub(super) fn write_sidecar(dir: &Path, entries: &[impl serde::Serialize]) -> CommandResult<()> {
     std::fs::create_dir_all(dir)
         .map_err(|e| CommandError::io(format!("创建下载目录失败: {}", e)))?;
     let path = dir.join("downloads.json");

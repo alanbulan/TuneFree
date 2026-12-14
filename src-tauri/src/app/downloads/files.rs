@@ -117,8 +117,8 @@ pub(super) fn entry_id(root: u64, entry: &DownloadMetaEntry, stamp: FileStamp) -
         &entry.filename,
         entry.create_time.to_bits(),
         &entry.quality,
-        entry.song.get("id"),
-        entry.song.get("source"),
+        &entry.song,
+        &entry.original_song,
         stamp,
     )
         .hash(&mut hash);

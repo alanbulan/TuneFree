@@ -181,6 +181,7 @@ fn apply_tail_events_and_replace(
                         id: row.get(0)?,
                         track_key: row.get(2)?,
                         session_id: row.get(3)?,
+                        song: None,
                     },
                     row.get::<_, String>(1)?,
                     row.get::<_, f64>(4)?,
@@ -302,6 +303,9 @@ fn prune_orphan_tracks(conn: &Connection, cutoff: i64) -> Result<(), String> {
           )
           AND NOT EXISTS (
             SELECT 1 FROM dismissed_recommendations d WHERE d.track_key = tracks.track_key
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM local_track_matches m WHERE m.platform_track_key = tracks.track_key
           )
         "#,
         [cutoff],

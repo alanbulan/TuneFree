@@ -13,7 +13,7 @@ import DesktopLibrary from '../DesktopLibrary';
 
 const mocks = vi.hoisted(() => ({ play: vi.fn(), toast: vi.fn(), prompt: vi.fn(), confirm: vi.fn(), list: vi.fn(),
   remove: vi.fn(), invoke: vi.fn(), tauri: true, changed: null as null | ((path?: string) => void), unsubscribe: vi.fn(),
-  toggleMode: vi.fn(), playMode: 'sequence' as PlayMode }));
+  toggleMode: vi.fn(), playMode: 'sequence' as PlayMode, saveMatch: vi.fn() }));
 vi.mock('../../../../core/contexts/PlayerContext', () => ({
   usePlayerActions: () => ({ playQueue: mocks.play, playSong: mocks.play, togglePlayMode: mocks.toggleMode }),
   usePlayerNowPlaying: () => ({ currentSong: null, isPlaying: false }),
@@ -26,6 +26,9 @@ vi.mock('../../../../core/services/offlineDownloads', async (original) => ({ ...
   listOfflineDownloads: mocks.list, deleteOfflineDownload: mocks.remove,
   notifyOfflineChanged: (path?: string) => mocks.changed?.(path),
   subscribeOfflineDownloads: (callback: (path?: string) => void) => { mocks.changed = callback; return mocks.unsubscribe; } }));
+vi.mock('../../../../core/services/downloadMatch', () => ({ saveDownloadMatch: mocks.saveMatch }));
+vi.mock('../DownloadSongMatcher', () => ({ default: ({ items, onClose }: { items: OfflineDownloadMeta[]; onClose: () => void }) =>
+  <div role="dialog"><span>{items.length} 条待匹配</span><button onClick={onClose}>关闭模拟匹配</button></div> }));
 vi.mock('../../../components/ToastHost', () => ({ useToast: () => ({ showToast: mocks.toast }) }));
 vi.mock('../../../components/DialogHost', () => ({ useDesktopDialog: () => ({ confirmDialog: mocks.confirm, promptDialog: mocks.prompt }) }));
 
@@ -64,12 +67,19 @@ beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); mocks.tauri = true; mocks.changed = null; mocks.playMode = 'sequence';
   mocks.invoke.mockReset().mockResolvedValue('C:/Music'); mocks.list.mockReset().mockResolvedValue([]);
   mocks.remove.mockReset().mockResolvedValue(undefined); mocks.confirm.mockReset().mockResolvedValue(true);
+  mocks.saveMatch.mockReset().mockResolvedValue(undefined);
   mocks.prompt.mockReset().mockResolvedValue('新名字');
   vi.mocked(importPlaylist).mockReset().mockResolvedValue({ name: '导入歌单', songs: [song] });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('歌单与收藏页面', () => {
+  it('空目录保留回填入口并说明需要本地记录', async () => {
+    render(<DownloadsView />); await ready();
+    expect(screen.getByRole('button', { name: '回填歌曲信息（0）' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText('当前目录有本地歌曲记录后，即可回填平台歌曲信息。')).toBeTruthy();
+  });
+
   it('创建、打开、播放、收藏、移除歌曲和返回列表都更新真实曲库', async () => {
     setLibrary(); renderPlaylists();
     mocks.prompt.mockResolvedValueOnce(null).mockResolvedValueOnce('   ');
@@ -219,6 +229,40 @@ const download = (i: number): OfflineDownloadMeta => ({ filename: `${i}.mp3`, en
   quality: i === 1 ? 'flac24bit' : i === 2 ? 'flac' : '320k', createTime: 1000, size: 1024 * i });
 
 describe('下载页面', () => {
+  it('从批量或单曲入口匹配，并保护撤销确认与列表版本', async () => {
+    const local: OfflineDownloadMeta = { ...download(20), song: { ...song, id: 'local-20', name: '本地测试', source: 'local' } };
+    const matched: OfflineDownloadMeta = { ...download(21), song: { ...song, id: 'platform-21', name: '平台测试', source: 'netease' },
+      originalSong: { ...song, id: 'local-21', name: '平台测试', source: 'local' } };
+    mocks.list.mockResolvedValue([local, matched]);
+    render(<DownloadsView />); await ready();
+
+    fireEvent.click(screen.getByRole('button', { name: '回填歌曲信息（1）' }));
+    expect(screen.getByText('1 条待匹配')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '关闭模拟匹配' }));
+    fireEvent.click(screen.getByRole('button', { name: '匹配平台歌曲 本地测试' }));
+    expect(screen.getByText('1 条待匹配')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '关闭模拟匹配' }));
+
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: '撤销匹配 平台测试' })); await ready();
+    expect(mocks.saveMatch).not.toHaveBeenCalled();
+
+    const pending = deferred<boolean>(); mocks.confirm.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole('button', { name: '撤销匹配 平台测试' }));
+    act(() => mocks.changed?.()); await ready();
+    await act(async () => pending.resolve(true));
+    expect(mocks.saveMatch).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenLastCalledWith('下载列表已更新，请重新确认', 'warning');
+
+    fireEvent.click(screen.getByRole('button', { name: '撤销匹配 平台测试' })); await ready();
+    expect(mocks.saveMatch).toHaveBeenCalledWith(matched, null);
+    expect(mocks.toast).toHaveBeenLastCalledWith('已撤销歌曲匹配', 'success');
+
+    mocks.saveMatch.mockRejectedValueOnce(new IpcError('IO', '撤销失败'));
+    fireEvent.click(screen.getByRole('button', { name: '撤销匹配 平台测试' })); await ready();
+    expect(mocks.toast).toHaveBeenLastCalledWith('撤销失败', 'error', undefined);
+  });
+
   it('分页、播放和确认删除后收敛页码，目录以后端读取结果为准', async () => {
     const items = Array.from({ length: 11 }, (_, i) => download(i)); mocks.list.mockResolvedValue(items);
     render(<DownloadsView />); await ready();

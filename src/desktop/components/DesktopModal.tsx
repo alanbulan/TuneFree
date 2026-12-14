@@ -34,7 +34,7 @@ export default function DesktopModal({ title, description, className = '', child
         event.preventDefault(); event.stopPropagation(); close.current();
       } else if (event.key === 'Tab') {
         const items = Array.from(card.current!.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), input:not(:disabled), [href], [tabindex="0"]'));
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex="0"]'));
         const first = items[0], last = items[items.length - 1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }

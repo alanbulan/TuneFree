@@ -1,5 +1,6 @@
 pub(crate) mod commands;
 mod files;
+pub(crate) mod matching;
 mod meta;
 mod path;
 mod staging;

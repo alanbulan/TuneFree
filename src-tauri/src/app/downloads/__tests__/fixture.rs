@@ -40,6 +40,7 @@ impl Downloads {
             filename: filename.into(),
             entry_id: String::new(),
             song: json!({"id":"1","source":"qq","name":"歌曲"}),
+            original_song: None,
             quality: quality.into(),
             create_time: time,
             size: 0,

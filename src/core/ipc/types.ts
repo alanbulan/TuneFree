@@ -43,6 +43,7 @@ export interface OfflineDownloadMeta {
   entryId: string;
   filename: string;
   song: Song;
+  originalSong?: Song | null;
   quality: string;
   createTime: number;
   size: number;

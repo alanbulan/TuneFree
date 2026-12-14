@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{
     catalog,
@@ -15,6 +15,7 @@ pub struct InsertedRecommendationEvent {
     pub id: i64,
     pub track_key: Option<String>,
     pub session_id: String,
+    pub song: Option<super::model::RecSong>,
 }
 
 pub fn event_weight(event_type: &str) -> f64 {
@@ -42,24 +43,51 @@ pub fn insert_event(
 ) -> rusqlite::Result<InsertedRecommendationEvent> {
     let now = catalog::now_ms();
     let weight = event_weight(&event.event_type);
-    let (track_key, source, source_id) = if let Some(song) = &event.song {
-        let key = catalog::upsert_track(conn, song)?;
-        (
-            Some(key),
-            Some(song.source.clone()),
-            Some(catalog::id_to_string(&song.id)),
-        )
-    } else {
-        (None, None, None)
-    };
+    let (track_key, source, source_id, original_local_id, canonical_song) =
+        if let Some(song) = &event.song {
+            let local_key = catalog::track_key(song);
+            let matched_song = if song.source == "local" {
+                conn.query_row(
+                    "SELECT platform_song_json FROM local_track_matches WHERE local_track_key = ?1",
+                    [&local_key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .map(|json| {
+                    serde_json::from_str(&json).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })
+                })
+                .transpose()?
+            } else {
+                None
+            };
+            let canonical_song = matched_song.as_ref().unwrap_or(song);
+            let key = catalog::upsert_track(conn, canonical_song)?;
+            (
+                Some(key),
+                Some(canonical_song.source.clone()),
+                Some(catalog::id_to_string(&canonical_song.id)),
+                matched_song
+                    .as_ref()
+                    .map(|_| catalog::id_to_string(&song.id)),
+                Some(canonical_song.clone()),
+            )
+        } else {
+            (None, None, None, None, None)
+        };
     let session_id = normalized_session_id(event);
 
     let mut stmt = conn.prepare_cached(
         r#"
         INSERT INTO play_events (
           event_type, track_key, source, source_id, session_id, position_seconds,
-          duration_seconds, quality, context, weight, created_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+          duration_seconds, quality, context, weight, created_at, original_local_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
         "#,
     )?;
     stmt.execute(params![
@@ -74,12 +102,14 @@ pub fn insert_event(
         event.context,
         weight,
         now,
+        original_local_id,
     ])?;
 
     Ok(InsertedRecommendationEvent {
         id: conn.last_insert_rowid(),
         track_key,
         session_id,
+        song: canonical_song,
     })
 }
 

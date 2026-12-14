@@ -3,6 +3,7 @@ mod feedback;
 mod jobs;
 mod library;
 mod llm_flight;
+mod local_match;
 mod maintenance;
 mod portrait;
 mod storage;
@@ -305,7 +306,7 @@ impl RecommendationService {
             }
             let inserted = events::insert_event(&tx, &event)
                 .map_err(|error| CommandError::from_sqlite("写入推荐事件失败", error))?;
-            if let Some(song) = &event.song {
+            if let Some(song) = &inserted.song {
                 profile::update_profile_for_song(&tx, song, weight, event.quality.as_deref())
                     .map_err(|error| CommandError::from_sqlite("更新推荐画像失败", error))?;
             }

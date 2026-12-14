@@ -6,6 +6,7 @@ const DERIVED_DATA_MIGRATION_VERSION: i64 = 2;
 const EVENT_WEIGHT_MIGRATION_VERSION: i64 = 3;
 const RECOMMENDATION_CLICK_MIGRATION_VERSION: i64 = 4;
 const LIBRARY_PROFILE_MIGRATION_VERSION: i64 = 9;
+const LOCAL_MATCH_MIGRATION_VERSION: i64 = 10;
 #[path = "migration_api_key_origin.rs"]
 mod api_key_origin;
 #[path = "migration_timeout.rs"]
@@ -75,8 +76,26 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     api_key_origin::run_api_key_origin_migration_v7(conn)?;
     track_keys::run_track_key_migration_v8(conn)?;
     run_library_profile_migration_v9(conn)?;
+    run_local_match_migration_v10(conn)?;
 
     Ok(())
+}
+
+fn run_local_match_migration_v10(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let applied: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM recommendation_schema_migrations WHERE version = ?1)",
+        [LOCAL_MATCH_MIGRATION_VERSION],
+        |row| row.get(0),
+    )?;
+    if !applied {
+        tx.execute_batch(include_str!("migrations/2026-12-14_010_local_matches.sql"))?;
+        tx.execute(
+            "INSERT INTO recommendation_schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            [LOCAL_MATCH_MIGRATION_VERSION, catalog::now_ms()],
+        )?;
+    }
+    tx.commit()
 }
 
 fn run_library_profile_migration_v9(conn: &Connection) -> rusqlite::Result<()> {

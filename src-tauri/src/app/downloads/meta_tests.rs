@@ -5,6 +5,7 @@ fn sample_entry() -> DownloadMetaEntry {
         filename: "Artist - Song.mp3".to_string(),
         entry_id: String::new(),
         song: serde_json::json!({ "id": "1", "source": "netease" }),
+        original_song: None,
         quality: "320k".to_string(),
         create_time: 1_700_000_000_000.0,
         size: 42,

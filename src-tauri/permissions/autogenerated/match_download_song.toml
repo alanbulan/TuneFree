@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-match-download-song"
+description = "Enables the match_download_song command without any pre-configured scope."
+commands.allow = ["match_download_song"]
+
+[[permission]]
+identifier = "deny-match-download-song"
+description = "Denies the match_download_song command without any pre-configured scope."
+commands.deny = ["match_download_song"]
