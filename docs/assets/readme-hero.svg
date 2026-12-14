@@ -1,83 +1,102 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 424" width="1440" height="424" role="img" aria-labelledby="title desc">
   <title id="title">TuneFree Desktop</title>
-  <desc id="desc">Windows 和 macOS 开源音乐播放器。珊瑚红音符与黑胶唱片之间穿过一束声波。</desc>
+  <desc id="desc">左侧是 TuneFree 的红底白音符图标和字标，右侧的红色玻璃唱片起伏成一道声波。</desc>
   <defs>
-    <clipPath id="frame"><rect width="1200" height="320" rx="24"/></clipPath>
-    <radialGradient id="backdrop" cx="82%" cy="30%" r="84%">
-      <stop stop-color="#b33759"/>
-      <stop offset=".33" stop-color="#59233f"/>
-      <stop offset=".68" stop-color="#23182e"/>
-      <stop offset="1" stop-color="#11121f"/>
-    </radialGradient>
-    <linearGradient id="coral" x2="1" y2="1">
+    <clipPath id="frame"><rect width="1440" height="424" rx="26"/></clipPath>
+    <linearGradient id="icon" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop stop-color="#fa233b"/><stop offset="1" stop-color="#ff5e74"/>
     </linearGradient>
-    <linearGradient id="sound" gradientUnits="userSpaceOnUse" x1="400" x2="1200">
-      <stop stop-color="#ff466b" stop-opacity="0"/>
-      <stop offset=".27" stop-color="#ff466b"/>
-      <stop offset=".5" stop-color="#ffb197"/>
-      <stop offset="1" stop-color="#ff638e"/>
+    <radialGradient id="light">
+      <stop stop-color="#fa1d46" stop-opacity=".65"/>
+      <stop offset=".43" stop-color="#c5133f" stop-opacity=".42"/>
+      <stop offset=".76" stop-color="#6e112e" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#6e112e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1=".1" y1=".03" x2=".81" y2=".94">
+      <stop stop-color="#fff4d2"/>
+      <stop offset=".04" stop-color="#ff9677"/>
+      <stop offset=".13" stop-color="#ff3852"/>
+      <stop offset=".29" stop-color="#cc0028" stop-opacity=".76"/>
+      <stop offset=".51" stop-color="#310221" stop-opacity=".47"/>
+      <stop offset=".7" stop-color="#690023" stop-opacity=".69"/>
+      <stop offset=".87" stop-color="#f61854"/>
+      <stop offset=".97" stop-color="#ff745e"/>
+      <stop offset="1" stop-color="#ffdfbc"/>
     </linearGradient>
-    <linearGradient id="vinyl" x1=".05" y1=".24" x2=".95" y2=".76">
-      <stop stop-color="#14121e"/>
-      <stop offset=".22" stop-color="#080913"/>
-      <stop offset=".48" stop-color="#38354b"/>
-      <stop offset=".72" stop-color="#0a0912"/>
-      <stop offset="1" stop-color="#191524"/>
+    <linearGradient id="facet" x2=".95" y2=".14">
+      <stop stop-color="#100415" stop-opacity=".75"/>
+      <stop offset=".23" stop-color="#190219" stop-opacity=".25"/>
+      <stop offset=".58" stop-color="#fc1137" stop-opacity="0"/>
+      <stop offset=".85" stop-color="#ff755d" stop-opacity=".37"/>
+      <stop offset=".96" stop-color="#ff2151" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#ffdb98" stop-opacity=".95"/>
     </linearGradient>
-    <linearGradient id="edge" x2=".35" y2="1">
-      <stop stop-color="#ffcca9"/>
-      <stop offset=".47" stop-color="#bb627f"/>
-      <stop offset="1" stop-color="#2a1f35"/>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff7dc"/>
+      <stop offset=".13" stop-color="#ff9f8b"/>
+      <stop offset=".42" stop-color="#f6165c"/>
+      <stop offset=".64" stop-color="#8e072b"/>
+      <stop offset=".9" stop-color="#ff6a88"/>
+      <stop offset="1" stop-color="#ffdfb9"/>
     </linearGradient>
-    <path id="ribbon" d="M380 253C610 253 643 325 744 172S900 100 1010 137S1144 194 1250 74"/>
-    <g id="strand" fill="none" stroke="url(#sound)" stroke-width="1.5">
-      <use href="#ribbon"/>
-      <use href="#ribbon" transform="rotate(1.6 746 170)"/>
-      <use href="#ribbon" transform="rotate(3.2 746 170)"/>
-      <use href="#ribbon" transform="rotate(4.8 746 170)"/>
+    <g id="disc">
+      <ellipse cx="-6" rx="39" ry="150" fill="url(#glass)" stroke="url(#rim)"/>
+      <ellipse rx="39" ry="150" fill="url(#glass)" stroke="url(#rim)" stroke-width="1.4"/>
+      <ellipse rx="38" ry="149" fill="url(#facet)"/>
+      <ellipse rx="35" ry="145" fill="none" stroke="url(#rim)" stroke-width=".85" opacity=".72"/>
+      <path d="M-34-64Q-24-154 0-149Q19-148 29-99Q15-150 0-144Q-19-144-34-64" fill="#fff2d7" opacity=".94"/>
+      <path d="M-28 104Q-12 153 0 147Q22 142 34 57Q24 147 0 149Q-17 149-28 104" fill="#ffd0c9"/>
     </g>
-    <g id="grooves" fill="none" stroke="#e0c3dd" stroke-width=".8">
-      <circle r="80"/><circle r="84"/><circle r="88"/><circle r="92"/>
-      <circle r="96"/><circle r="100"/><circle r="104"/><circle r="108"/>
-      <circle r="112"/><circle r="116"/><circle r="120"/><circle r="124"/>
-      <circle r="128"/><circle r="132"/>
-    </g>
+    <path id="letter-e" fill-rule="evenodd" d="M77 45H23C24 55 30 61 40 61C48 61 53 58 55 53H77C73 69 59 79 40 79C16 79 0 63 0 40C0 17 16 0 39 0C63 0 78 17 77 45ZM23 31H54C53 22 47 17 39 17C31 17 25 22 23 31Z"/>
   </defs>
   <g clip-path="url(#frame)">
-    <rect width="1200" height="320" fill="url(#backdrop)"/>
-    <use href="#strand" transform="rotate(-16 746 170)" opacity=".22"/>
-    <use href="#strand" transform="rotate(-9.6 746 170)" opacity=".38"/>
-    <use href="#strand" transform="rotate(-3.2 746 170)" opacity=".72"/>
-    <use href="#strand" transform="rotate(3.2 746 170)" opacity=".5"/>
-    <use href="#strand" transform="rotate(9.6 746 170)" opacity=".32"/>
-    <use href="#strand" transform="rotate(16 746 170)" opacity=".16"/>
-    <g transform="translate(945 160)">
-      <circle r="149" cy="8" fill="#120919" opacity=".32"/>
-      <circle r="143" fill="#080914" stroke="url(#edge)" stroke-width="2"/>
-      <circle r="137" fill="url(#vinyl)"/>
-      <path d="M0 0L16 -136A137 137 0 0 1 99 -95ZM0 0L-16 136A137 137 0 0 1 -99 95Z" fill="#fff3ef" opacity=".055"/>
-      <use href="#grooves" opacity=".22"/>
-      <use href="#grooves" transform="scale(.98)" opacity=".08"/>
-      <circle r="107" fill="none" stroke="#090914" stroke-width="3"/>
-      <circle r="70" fill="#11101d" stroke="#494154"/>
-      <circle r="58" fill="url(#coral)"/>
-      <circle r="52" fill="none" stroke="#ffdfc6" opacity=".5"/>
-      <g fill="#fff4e8" font-family="Arial, sans-serif" text-anchor="middle" font-weight="700">
-        <text y="-19" font-size="10" letter-spacing="1.4">TUNEFREE</text>
-        <text y="32" font-size="9" letter-spacing="2">STEREO</text>
-      </g>
-      <circle r="7" fill="#18131d" stroke="#ffb5a8" stroke-width="2"/>
+    <rect width="1440" height="424" fill="#09090f"/>
+    <ellipse cx="1078" cy="172" rx="516" ry="383" fill="url(#light)"/>
+    <ellipse cx="965" cy="336" rx="402" ry="184" fill="url(#light)" opacity=".39"/>
+    <g transform="translate(151 222) scale(.88 .94)">
+      <use href="#disc" transform="translate(774 9) rotate(30) scale(.21 .11)"/>
+      <use href="#disc" transform="translate(799 4) rotate(31) scale(.31 .22)"/>
+      <use href="#disc" transform="translate(824 -4) rotate(32) scale(.43 .37)"/>
+      <use href="#disc" transform="translate(849 -13) rotate(33) scale(.54 .53)"/>
+      <use href="#disc" transform="translate(874 -18) rotate(34) scale(.65 .62)"/>
+      <use href="#disc" transform="translate(899 -13) rotate(34) scale(.73 .59)"/>
+      <use href="#disc" transform="translate(924 4) rotate(33) scale(.8 .49)"/>
+      <use href="#disc" transform="translate(949 21) rotate(32) scale(.86 .43)"/>
+      <use href="#disc" transform="translate(974 32) rotate(30) scale(.91 .49)"/>
+      <use href="#disc" transform="translate(999 34) rotate(28) scale(.96 .65)"/>
+      <use href="#disc" transform="translate(1024 25) rotate(26) scale(1 .88)"/>
+      <use href="#disc" transform="translate(1049 11) rotate(24) scale(1.04 1.12)"/>
+      <use href="#disc" transform="translate(1074 -4) rotate(22) scale(1.09 1.26)"/>
+      <use href="#disc" transform="translate(1099 -14) rotate(20) scale(1.12 1.29)"/>
+      <use href="#disc" transform="translate(1124 -20) rotate(18) scale(1.12 1.21)"/>
+      <use href="#disc" transform="translate(1149 -15) rotate(16) scale(1.11 1.04)"/>
+      <use href="#disc" transform="translate(1174 -2) rotate(14) scale(1.07 .82)"/>
+      <use href="#disc" transform="translate(1199 13) rotate(12) scale(1 .6)"/>
+      <use href="#disc" transform="translate(1224 21) rotate(10) scale(.92 .46)"/>
+      <use href="#disc" transform="translate(1249 21) rotate(8) scale(.82 .42)"/>
+      <use href="#disc" transform="translate(1274 12) rotate(6) scale(.73 .46)"/>
+      <use href="#disc" transform="translate(1299 1) rotate(4) scale(.64 .51)"/>
+      <use href="#disc" transform="translate(1324 -6) rotate(2) scale(.56 .46)"/>
+      <use href="#disc" transform="translate(1349 -9) scale(.46 .34)"/>
+      <use href="#disc" transform="translate(1374 -6) rotate(-2) scale(.34 .21)"/>
+      <use href="#disc" transform="translate(1399 -2) rotate(-4) scale(.22 .1)"/>
     </g>
-    <g transform="translate(70 106) scale(.172)">
-      <rect width="512" height="512" rx="120" fill="url(#coral)"/>
+    <g transform="translate(72 140) scale(.28125)">
+      <rect width="512" height="512" rx="120" fill="url(#icon)"/>
       <circle cx="256" cy="350" r="60" fill="white"/>
-      <path d="M256 350V160H356" fill="none" stroke="white" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="236" y="140" width="40" height="220" rx="20" fill="white"/>
+      <rect x="256" y="140" width="120" height="40" rx="20" fill="white"/>
     </g>
-    <g font-family="Arial, Helvetica, sans-serif">
-      <text x="182" y="185" font-size="100" font-weight="700" letter-spacing="-5" fill="#fff9f5">TuneFree</text>
-      <text x="73" y="247" fill="#f1dce5" font-size="22" letter-spacing="1">Windows<tspan fill="#ff6683">　/　</tspan>macOS</text>
-      <text x="73" y="73" fill="#ff91a5" font-size="19" font-weight="700" letter-spacing="5">DESKTOP MUSIC PLAYER</text>
+    <g transform="translate(250 141) scale(.83)" fill="#fffaf8">
+      <path d="M0 0H82V19H54V100H30V19H0Z"/>
+      <path d="M74 23H98V66Q98 81 110 81Q125 81 125 64V23H149V100H126V90Q118 102 100 102Q74 102 74 72Z"/>
+      <path d="M159 23H182V33Q190 21 208 21Q234 21 234 51V100H210V57Q210 42 198 42Q183 42 183 59V100H159Z"/>
+      <use href="#letter-e" x="240" y="23"/>
+      <path d="M325 100V0H396L390 21H350V42H386V63H350V100Z"/>
+      <path d="M397 100V23H420V37Q427 20 449 22V46Q421 44 421 69V100Z"/>
+      <use href="#letter-e" x="452" y="23"/>
+      <use href="#letter-e" x="535" y="23"/>
     </g>
+    <text x="253" y="281" font-family="Helvetica Neue, Arial, sans-serif" font-size="29" letter-spacing="5" font-weight="500" fill="#ddd6d9">DESKTOP MUSIC PLAYER</text>
   </g>
 </svg>
