@@ -1,6 +1,6 @@
 <div align="center">
 
-# <img src="./docs/assets/readme-hero.svg" width="100%" alt="TuneFree Desktop" />
+# <img src="./docs/assets/readme-hero.svg?v=vinyl" width="100%" alt="TuneFree Desktop" />
 
 **把不同平台的歌单和本地音乐放进同一个曲库。**
 

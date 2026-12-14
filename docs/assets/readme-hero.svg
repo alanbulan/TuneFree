@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 424" width="1440" height="424" role="img" aria-labelledby="title desc">
   <title id="title">TuneFree Desktop</title>
-  <desc id="desc">左侧是 TuneFree 的红底白音符图标和字标，右侧的红色玻璃唱片起伏成一道声波。</desc>
+  <desc id="desc">左侧的黑胶唱片衬托 TuneFree 红底白音符图标与双色字标，右侧的红色玻璃唱片起伏成一道声波。</desc>
   <defs>
     <clipPath id="frame"><rect width="1440" height="424" rx="26"/></clipPath>
     <linearGradient id="icon" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -12,6 +12,38 @@
       <stop offset=".76" stop-color="#6e112e" stop-opacity=".2"/>
       <stop offset="1" stop-color="#6e112e" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="vinyl" x1=".06" y1=".2" x2=".94" y2=".8">
+      <stop stop-color="#200e24"/>
+      <stop offset=".32" stop-color="#100c18"/>
+      <stop offset=".47" stop-color="#402335"/>
+      <stop offset=".54" stop-color="#201320"/>
+      <stop offset=".76" stop-color="#0d0a13"/>
+      <stop offset="1" stop-color="#2f1126"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop offset=".5" stop-color="white"/>
+      <stop offset="1" stop-color="black"/>
+    </linearGradient>
+    <mask id="falloff">
+      <rect x="-305" y="-305" width="610" height="610" fill="url(#fade)"/>
+    </mask>
+    <g id="grooves" fill="none" stroke="#ffb0b7" stroke-width="1">
+      <circle r="119"/><circle r="126"/><circle r="133"/><circle r="140"/>
+      <circle r="147"/><circle r="154"/><circle r="161"/><circle r="168"/>
+    </g>
+    <linearGradient id="bevel" x2=".38" y2="1">
+      <stop stop-color="#fff1d9"/>
+      <stop offset=".28" stop-color="#ff6676"/>
+      <stop offset=".65" stop-color="#971034"/>
+      <stop offset="1" stop-color="#ff928d"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".55" stop-color="#fffafa"/><stop offset="1" stop-color="#ebcfd7"/>
+    </linearGradient>
+    <linearGradient id="cherry" x2="0" y2="1">
+      <stop stop-color="#ffab99"/><stop offset=".45" stop-color="#ff6874"/>
+      <stop offset="1" stop-color="#ff3057"/>
+    </linearGradient>
     <linearGradient id="glass" x1=".1" y1=".03" x2=".81" y2=".94">
       <stop stop-color="#fff4d2"/>
       <stop offset=".04" stop-color="#ff9677"/>
@@ -51,6 +83,20 @@
   </defs>
   <g clip-path="url(#frame)">
     <rect width="1440" height="424" fill="#09090f"/>
+    <ellipse cx="140" cy="210" rx="580" ry="376" fill="url(#light)" opacity=".56"/>
+    <g transform="translate(155 212)" mask="url(#falloff)">
+      <circle r="299" fill="url(#vinyl)" stroke="url(#bevel)" stroke-width="2"/>
+      <path d="M0 0L54-286A291 291 0 0 1 206-205ZM0 0L-54 286A291 291 0 0 1-206 205Z" fill="#ff8484" opacity=".1"/>
+      <path d="M0 0L105-271A291 291 0 0 1 149-250ZM0 0L-105 271A291 291 0 0 1-149 250Z" fill="#ffb3a8" opacity=".09"/>
+      <g opacity=".18">
+        <use href="#grooves"/><use href="#grooves" transform="scale(1.48)"/>
+        <circle r="262" fill="none" stroke="#ffb0b7"/>
+        <circle r="273" fill="none" stroke="#ffb0b7"/>
+        <circle r="286" fill="none" stroke="#ffb0b7"/>
+      </g>
+      <circle r="111" fill="#0b0811" stroke="#d96778" stroke-opacity=".45"/>
+    </g>
+    <circle cx="155" cy="212" r="203" fill="url(#light)"/>
     <ellipse cx="1078" cy="172" rx="516" ry="383" fill="url(#light)"/>
     <ellipse cx="965" cy="336" rx="402" ry="184" fill="url(#light)" opacity=".39"/>
     <g transform="translate(151 222) scale(.88 .94)">
@@ -81,22 +127,27 @@
       <use href="#disc" transform="translate(1374 -6) rotate(-2) scale(.34 .21)"/>
       <use href="#disc" transform="translate(1399 -2) rotate(-4) scale(.22 .1)"/>
     </g>
-    <g transform="translate(72 140) scale(.28125)">
+    <rect x="74" y="133" width="162" height="162" rx="44" fill="#6c0e2c" stroke="url(#bevel)" stroke-width="2"/>
+    <rect x="77" y="134" width="156" height="156" rx="41" fill="url(#icon)" stroke="url(#bevel)" stroke-width="2"/>
+    <g transform="translate(83 140) scale(.28125)">
       <rect width="512" height="512" rx="120" fill="url(#icon)"/>
       <circle cx="256" cy="350" r="60" fill="white"/>
       <rect x="236" y="140" width="40" height="220" rx="20" fill="white"/>
       <rect x="256" y="140" width="120" height="40" rx="20" fill="white"/>
     </g>
-    <g transform="translate(250 141) scale(.83)" fill="#fffaf8">
+    <g transform="translate(277 143) scale(.8)" fill="url(#porcelain)">
       <path d="M0 0H82V19H54V100H30V19H0Z"/>
       <path d="M74 23H98V66Q98 81 110 81Q125 81 125 64V23H149V100H126V90Q118 102 100 102Q74 102 74 72Z"/>
       <path d="M159 23H182V33Q190 21 208 21Q234 21 234 51V100H210V57Q210 42 198 42Q183 42 183 59V100H159Z"/>
       <use href="#letter-e" x="240" y="23"/>
+    </g>
+    <g transform="translate(277 143) scale(.8)" fill="url(#cherry)">
       <path d="M325 100V0H396L390 21H350V42H386V63H350V100Z"/>
       <path d="M397 100V23H420V37Q427 20 449 22V46Q421 44 421 69V100Z"/>
       <use href="#letter-e" x="452" y="23"/>
       <use href="#letter-e" x="535" y="23"/>
     </g>
-    <text x="253" y="281" font-family="Helvetica Neue, Arial, sans-serif" font-size="29" letter-spacing="5" font-weight="500" fill="#ddd6d9">DESKTOP MUSIC PLAYER</text>
+    <path d="M282 265v6m10-12v18m10-26v34m10-24v14m10-19v24m10-16v8" stroke="#ff6071" stroke-linecap="round" stroke-width="5"/>
+    <text x="355" y="277" font-family="Helvetica Neue, Arial, sans-serif" font-size="26" letter-spacing="4" font-weight="500" fill="#f5e5e8">DESKTOP MUSIC PLAYER</text>
   </g>
 </svg>
