@@ -20,17 +20,14 @@
 
 平台账号与自定义模型 API Key 保存到系统凭据存储：Windows 使用凭据管理器，Mac 使用系统钥匙串（Keychain）。Mac 将三平台会话与模型密钥合并为一个条目，首次访问或应用签名变化时仍可能出现系统授权提示，请确认是 TuneFree 后处理。账号可在音乐库中连接或退出，模型密钥可在设置中替换或清除。
 
-通用包包含两种 CPU 架构；CI 启动验收运行在 Apple Silicon runner 上，Intel 实机和其他 macOS 版本的验收范围见 [README](./README.md#工程质量)。
+发布流程会检查通用包是否包含 Apple Silicon 和 Intel 两种架构。自动启动测试只覆盖执行测试的 macOS 环境，详见[发布工作流](./.github/workflows/release.yml)。
 
 同一版本中的 `.sig`、`.app.tar.gz` 和 `latest.json` 供应用自动更新使用，普通安装无需手动下载。Linux 当前没有官方安装包。
 
 ## 开发环境
 
-v1.1.46 的 CI 使用以下版本与平台组件：
-
-- Node.js 26.13.0（与 CI 一致）
-- npm 12.2.1
-- Rust 1.99.1（由 `rust-toolchain.toml` 固定，最低 Rust 版本为 1.95）
+- Node.js 和 npm 版本参见 [CI 配置](./.github/workflows/validate.yml)
+- Rust 版本参见 [rust-toolchain.toml](./rust-toolchain.toml)
 - Git
 - Windows：Visual Studio C++ Build Tools、WebView2 Runtime
 - macOS：Xcode Command Line Tools（`xcode-select --install`）
@@ -47,7 +44,7 @@ cd TuneFree
 在项目根目录执行：
 
 ```powershell
-npm ci
+npm ci --ignore-scripts
 npm run tauri dev
 ```
 
