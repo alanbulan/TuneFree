@@ -205,5 +205,7 @@ jobs:
           api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
+          # Android 11 caps wm size at twice the physical dimensions of the AVD.
+          profile: pixel_2
           emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash scripts/smoke-android.sh ${{ matrix.abi }}

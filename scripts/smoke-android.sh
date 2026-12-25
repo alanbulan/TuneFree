@@ -7,8 +7,11 @@ abi=${1:?Missing Android ABI}
 package=com.alanbulan.tunefree.car
 adb shell getprop ro.product.cpu.abilist
 adb shell dumpsys webviewupdate | sed -n '1,4p'
+adb shell settings put system accelerometer_rotation 0
+adb shell settings put system user_rotation 0
 adb shell wm size 1920x1080
 adb shell wm density 160
+adb shell wm size
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 
@@ -47,16 +50,34 @@ import xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1])
 webview = root.find(".//node[@class='android.webkit.WebView']")
 if webview is None:
-    sys.exit(0)
+    sys.exit('Missing TuneFree WebView')
 
-def center_x(node):
-    left, _, right, _ = map(int, re.findall(r'-?\d+', node.get('bounds')))
-    return (left + right) / 2
+def bounds(node):
+    return tuple(map(int, re.findall(r'-?\d+', node.get('bounds'))))
 
-center = center_x(webview)
+left, top, right, bottom = bounds(webview)
+center = (left + right) / 2
 print(f'WebView {webview.get("bounds")}, center x={center}')
+if right - left <= bottom - top:
+    sys.exit('Expected a landscape viewport')
+
+controls = {}
 for node in webview.iter('node'):
-    label = node.get('content-desc') or node.get('text')
-    if label in ('搜索音乐', '搜索歌曲、歌手或专辑', '播放或暂停'):
-        print(f'{label} {node.get("bounds")}, offset={center_x(node) - center}px')
+    label = ' '.join([node.get('content-desc', ''), node.get('text', '')])
+    if node.get('class') == 'android.widget.EditText' or '搜索音乐' in label or '搜索歌曲、歌手或专辑' in label:
+        controls['搜索框'] = node
+    if '播放或暂停' in label:
+        controls['播放或暂停'] = node
+
+for name in ('搜索框', '播放或暂停'):
+    if name not in controls:
+        for node in list(webview.iter('node'))[:24]:
+            print(node.get('class'), node.get('bounds'), node.get('content-desc'), node.get('text'))
+        sys.exit(f'Missing control: {name}')
+    node = controls[name]
+    x1, y1, x2, y2 = bounds(node)
+    offset = (x1 + x2) / 2 - center
+    print(f'{name} {node.get("bounds")}, offset={offset}px')
+    if x2 <= x1 or y2 <= y1 or abs(offset) > 1:
+        sys.exit(f'{name} must be visible and centered')
 PY
