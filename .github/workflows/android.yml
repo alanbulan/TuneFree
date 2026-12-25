@@ -183,8 +183,10 @@ jobs:
           # API 31+ x86_64 images only translate 64-bit ARM apps.
           - abi: armeabi-v7a
             api: 30
+            size: 1920x1080
           - abi: arm64-v8a
             api: 34
+            size: 1280x720
     permissions:
       contents: read
     steps:
@@ -207,5 +209,7 @@ jobs:
           arch: x86_64
           # Android 11 caps wm size at twice the physical dimensions of the AVD.
           profile: pixel_2
+          ram-size: 4096M
           emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: bash scripts/smoke-android.sh ${{ matrix.abi }}
+          # ADB can wait indefinitely for an emulator that disconnected during a UI dump.
+          script: timeout --kill-after=10s 180s bash scripts/smoke-android.sh ${{ matrix.abi }} ${{ matrix.size }}

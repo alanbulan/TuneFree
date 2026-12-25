@@ -4,12 +4,13 @@ set -euo pipefail
 
 [[ ${GITHUB_ACTIONS:-} == true && $(adb get-serialno) == emulator-* ]]
 abi=${1:?Missing Android ABI}
+size=${2:?Missing landscape size}
 package=com.alanbulan.tunefree.car
 adb shell getprop ro.product.cpu.abilist
 adb shell dumpsys webviewupdate | sed -n '1,4p'
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 0
-adb shell wm size 1920x1080
+adb shell wm size "$size"
 adb shell wm density 160
 adb shell wm size
 adb shell input keyevent KEYCODE_WAKEUP
@@ -23,6 +24,10 @@ check_home() {
       if grep -Fq "$package" "$RUNNER_TEMP/window.xml" && grep -Fq '首页' "$RUNNER_TEMP/window.xml" && grep -Fq '搜索' "$RUNNER_TEMP/window.xml"; then
         return 0
       fi
+    fi
+    if ! timeout 5 adb get-state | grep -qx device; then
+      echo 'Android emulator disconnected during startup' >&2
+      return 1
     fi
     adb shell pidof "$package" >/dev/null || break
     sleep 2
