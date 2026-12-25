@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { FolderOpen, Link2, Undo2 } from 'lucide-react';
 import { PlayIcon, TrashIcon } from '../../../core/components/Icons';
 import { invokeCommand } from '../../../core/ipc';
+import { isAndroid } from '../../../core/ipc/env';
 import { saveDownloadMatch } from '../../../core/services/downloadMatch';
 import { usePlayerActions } from '../../../core/contexts/PlayerContext';
 import { getMusicSourceLabel } from '../../../core/utils/musicSource';
@@ -136,7 +137,7 @@ export default function DownloadsView() {
             {offlineDownloads.length} 首离线歌曲
             {offlineDownloads.length > 0 && ` · 共 ${formatOfflineSize(totalBytes)}`}
           </p>
-          {downloadPath && (
+          {!isAndroid && downloadPath && (
             <p className="download-path-text">
               目录：<strong>{downloadPath}</strong>
             </p>
@@ -148,7 +149,7 @@ export default function DownloadsView() {
             onClick={() => setMatchingItems(localItems)}>
             <Link2 size={15} aria-hidden="true" /> 回填歌曲信息（{localItems.length}）
           </button>
-          {downloadPath && (
+          {!isAndroid && downloadPath && (
             <button
               type="button"
               className="soft-button"

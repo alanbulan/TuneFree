@@ -483,11 +483,9 @@
 }
 
 @media (max-width: 1100px) {
-  .desktop-shell { grid-template-columns: 188px minmax(0, 1fr); }
-  .desktop-shell.sidebar-collapsed { grid-template-columns: 64px minmax(0, 1fr); }
-  .desktop-shell.is-windows { --windows-sidebar-width: 188px; }
-  .desktop-shell.is-windows.sidebar-collapsed { --windows-sidebar-width: 64px; }
-  .transport { padding: 6px 18px 14px; }
+  .desktop-shell { --sidebar-width: 188px; }
+  .desktop-shell.sidebar-collapsed { --sidebar-width: 64px; }
+  .transport { --transport-side: minmax(min(38%, 400px), 1fr); padding: 6px 18px 14px; }
   .transport-tools { gap: 4px 5px; }
   .transport-tools .icon-button { width: 26px; height: 26px; }
   .transport-tools .quality-button { min-height: 26px; padding: 0 7px; font-size: var(--fs-xs); }
@@ -517,27 +515,21 @@
   .hero-grid { padding: 24px; gap: 18px; }
   .hero-card { min-height: 0; }
   .home-library-stats { padding: 18px 0 0; border-left: 0; border-top: 1px solid var(--line); }
-  .sidebar-topline { padding-left: 0; justify-content: center; }
-  .desktop-shell,
-  .desktop-shell.sidebar-collapsed { grid-template-columns: 64px minmax(0, 1fr); }
-  .desktop-shell.is-windows { --windows-sidebar-width: 64px; }
+  .desktop-shell:not(.is-android) { --sidebar-width: 64px; }
+  .desktop-shell:not(.is-android) .sidebar-topline { padding-left: 0; justify-content: center; }
   .bloub-companion { display: none; }
-  .window-bar { grid-template-columns: 64px minmax(0, 1fr) auto; }
-  .window-bar.is-macos { grid-template-columns: 80px minmax(0, 1fr) auto; }
-  .window-bar.has-caption-controls { grid-template-columns: 64px minmax(0, 1fr) auto; }
-  .sidebar-brand { display: none; }
+  .desktop-shell:not(.is-android) .sidebar-brand { display: none; }
   .brand-mini span:last-child { display: none; }
-  .sidebar { align-items: center; padding: 14px 10px; }
-  .sidebar-title,
-  .sidebar-section-title,
-  .nav-button span,
-  .playlist-pill span { width: 0; opacity: 0; pointer-events: none; }
-  .nav-button,
-  .playlist-pill { display: grid; place-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
+  .desktop-shell:not(.is-android) .sidebar { align-items: center; padding: 14px 10px; }
+  .desktop-shell:not(.is-android) .sidebar-section-title,
+  .desktop-shell:not(.is-android) .nav-button span:not(.selection-indicator),
+  .desktop-shell:not(.is-android) .playlist-pill span { display: none; }
+  .desktop-shell:not(.is-android) .nav-button,
+  .desktop-shell:not(.is-android) .playlist-pill { display: grid; place-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
   .workspace { grid-column: 2; }
   .view-scroll { --view-scroll-padding-top: 24px; padding: var(--view-scroll-padding-top) 20px 28px; }
   .view-scroll:has(.is-viewport-fill) { padding: var(--view-scroll-padding-top) 20px 18px; }
-  .transport { grid-template-columns: minmax(120px, 0.7fr) minmax(0, 1.3fr); height: auto; }
+  .transport { --transport-side: minmax(28%, 1fr); height: auto; }
   .transport-tools { display: none; }
   .hero-grid, .search-layout, .settings-grid, .playlist-grid { grid-template-columns: 1fr; }
   .playlist-action-card, .playlist-grid .library-card { min-height: auto; }
@@ -562,6 +554,19 @@
   .about-source-list > div { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
   .about-section-note { margin-left: 0; }
   .about-notice { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+}
+
+/* 手机或车机小窗：展开的菜单覆盖内容，搜索框与播放栏保持原位。 */
+@media (max-width: 600px) {
+  .desktop-shell.is-android { --sidebar-width: 64px; }
+  .is-android .sidebar-brand { display: none; }
+  .is-android .window-bar .sidebar-topline { justify-content: center; }
+  .is-android:not(.sidebar-collapsed) .sidebar {
+    width: 188px;
+    z-index: var(--z-sticky);
+    background: var(--card-solid);
+    box-shadow: var(--elevation-2);
+  }
 }
 
 @media (max-width: 560px) {

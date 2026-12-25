@@ -16,31 +16,28 @@
 
 /* 侧栏收展不再动画化 grid-template-columns，避免整页逐帧重排；动效收敛在侧栏内部合成层。 */
 .desktop-shell {
+  --sidebar-width: 216px;
   position: relative;
   width: 100%;
   height: 100%;
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-rows: 44px minmax(0, 1fr) 96px;
   overflow: hidden;
   background: var(--ios-bg);
 }
-.desktop-shell.sidebar-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
-.desktop-shell.is-windows {
-  --windows-sidebar-width: 216px;
-  grid-template-columns: var(--windows-sidebar-width) minmax(0, 1fr);
-}
-.desktop-shell.is-windows.sidebar-collapsed { --windows-sidebar-width: 72px; }
+.desktop-shell.sidebar-collapsed { --sidebar-width: 72px; }
 
 .window-bar {
+  /* 两侧保留相同空间，窗口按钮和侧栏收展都不会移动搜索框。 */
+  --window-side: minmax(44px, 1fr);
   grid-column: 1 / -1;
   position: relative;
   z-index: var(--z-sticky);
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr) auto;
+  grid-template-columns: var(--window-side) minmax(0, 360px) var(--window-side);
   align-items: center;
   gap: 16px;
-  padding: 0 14px 0 16px;
   border-bottom: 1px solid var(--line);
   background: var(--glass-bg);
   backdrop-filter: blur(20px);
@@ -48,18 +45,14 @@
   user-select: none;
   cursor: default;
 }
-/* macOS 原生 Overlay 标题栏：左列承接系统红绿灯并与侧栏等宽，右列放置主题切换按钮。 */
-.window-bar.is-macos {
-  grid-template-columns: 216px minmax(0, 1fr) auto;
-  padding: 0 14px 0 16px;
-}
-/* Windows / Linux 自定义标题栏按钮贴齐窗口右上边缘。 */
-.window-bar.has-caption-controls {
-  grid-template-columns: 216px minmax(0, 1fr) auto;
-  padding-right: 0;
-}
+/* macOS 为红绿灯让位，Windows / Linux 为主题和三个窗口按钮让位。 */
+.window-bar.is-macos { --window-side: minmax(80px, 1fr); }
+.window-bar.has-caption-controls { --window-side: minmax(184px, 1fr); }
+.is-android .window-bar { --window-side: minmax(var(--sidebar-width), 1fr); }
+.window-bar:not(.has-caption-controls) .window-bar-trailing { padding-right: 14px; }
 .window-bar-leading { height: 100%; min-width: 0; }
 .window-bar-trailing {
+  grid-column: 3;
   display: inline-flex;
   align-items: center;
   justify-self: end;
@@ -85,7 +78,7 @@
 }
 .brand-mini span { overflow: hidden; text-overflow: ellipsis; }
 
-.command-search { position: relative; max-width: 360px; justify-self: center; width: 100%; pointer-events: auto; }
+.command-search { position: relative; min-width: 0; width: 100%; pointer-events: auto; }
 .command-search > svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .command-search input,
 .search-input-xl,
@@ -301,11 +294,13 @@
 }
 
 .transport {
+  /* 左右等宽，给完整工具栏预留空间，窄屏允许工具换行。 */
+  --transport-side: minmax(min(40%, 420px), 1fr);
   grid-column: 1 / -1;
   grid-row: 3;
   position: relative;
   display: grid;
-  grid-template-columns: minmax(180px, 0.9fr) minmax(200px, 1.1fr) fit-content(46%);
+  grid-template-columns: var(--transport-side) minmax(0, 640px) var(--transport-side);
   align-items: center;
   gap: 16px;
   height: 96px;

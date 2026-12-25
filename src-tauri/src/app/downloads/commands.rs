@@ -1,14 +1,18 @@
+#[cfg(desktop)]
 use std::path::PathBuf;
 use tauri::{Manager, Runtime};
+#[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
 
 use crate::app::error::{CommandError, CommandResult, ErrorCode};
 
 use super::files::{audio_file, changed, directory_id, entry_id};
 use super::meta::{read_downloads_json, write_downloads_json, DownloadMetaEntry};
+#[cfg(desktop)]
+use super::path::{canonicalize_dir, save_approved_download_dir};
 use super::path::{
-    canonicalize_dir, clear_approved_download_dir, display_path, resolve_default_download_dir,
-    resolve_safe_download_dir, save_approved_download_dir,
+    clear_approved_download_dir, display_path, resolve_default_download_dir,
+    resolve_safe_download_dir,
 };
 use super::DownloadMetaStore;
 
@@ -246,6 +250,7 @@ pub(crate) async fn resolve_local_playback(
 }
 
 /// Opens the effective download directory in the OS file explorer.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn open_download_dir(app_handle: tauri::AppHandle) -> CommandResult<()> {
     run_downloads_blocking(move || {
@@ -305,6 +310,7 @@ pub(crate) async fn reset_download_dir(app_handle: tauri::AppHandle) -> CommandR
 ///
 /// Wraps the dialog callback in a 5-minute timeout to prevent indefinite
 /// blocking if the user never responds. Returns `None` when cancelled.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn select_download_dir(
     app_handle: tauri::AppHandle,

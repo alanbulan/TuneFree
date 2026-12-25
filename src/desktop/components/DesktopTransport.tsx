@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isAndroid } from '../../core/ipc/env';
 import {
   CloseIcon,
   DownloadIcon,
@@ -164,7 +165,7 @@ export default function DesktopTransport({ onExpand, similar, suspended = false 
           {modeIcon}
         </button>
         <QualitySelector audioQuality={playbackOrigin?.quality ?? audioQuality} onQualityChange={setAudioQuality} />
-        <DesktopLyricToggle />
+        {!isAndroid && <DesktopLyricToggle />}
       </div>
     </div>
   );

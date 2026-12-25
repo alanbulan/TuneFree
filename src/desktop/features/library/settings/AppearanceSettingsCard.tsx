@@ -1,3 +1,4 @@
+import { isAndroid } from '../../../../core/ipc/env';
 import { useId, type CSSProperties } from 'react';
 import {
   LYRIC_FONT_OPTIONS,
@@ -54,7 +55,7 @@ export default function AppearanceSettingsCard({ model }: { model: SettingsViewM
       </div>
 
       <div className="settings-group">
-        <div className="settings-group-label">歌词排版与桌面歌词</div>
+        <div className="settings-group-label">{isAndroid ? '歌词排版' : '歌词排版与桌面歌词'}</div>
         <div className="settings-group-card">
           <div className="settings-row is-stacked">
             <div className="settings-row-head">
@@ -79,55 +80,59 @@ export default function AppearanceSettingsCard({ model }: { model: SettingsViewM
           <div className="settings-row">
             <div className="settings-row-info">
               <span className="settings-row-title">歌词字体</span>
-              <p className="settings-row-desc">同时应用于全屏歌词与桌面悬浮歌词。</p>
+              {!isAndroid && <p className="settings-row-desc">同时应用于全屏歌词与桌面悬浮歌词。</p>}
             </div>
             <div className="settings-row-control settings-select-slot">
               <CustomSelect value={model.lyricFont} options={[...LYRIC_FONT_OPTIONS]} onChange={model.setLyricFont} />
             </div>
           </div>
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <label htmlFor="show-lyric-toggle" className="settings-row-title">启用桌面歌词</label>
-              <p className="settings-row-desc">在桌面悬浮显示当前播放歌词。</p>
-            </div>
-            <input
-              type="checkbox"
-              id="show-lyric-toggle"
-              className="settings-switch"
-              checked={model.showDesktopLyric}
-              onChange={(event) => model.setShowDesktopLyric(event.target.checked)}
-            />
-          </div>
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <label htmlFor="lock-lyric-toggle" className="settings-row-title">锁定桌面歌词</label>
-              <p className="settings-row-desc">锁定后鼠标将 100% 穿透悬浮窗，右击底部「LRC」可解锁。</p>
-            </div>
-            <input
-              type="checkbox"
-              id="lock-lyric-toggle"
-              className="settings-switch"
-              checked={model.lockDesktopLyric}
-              onChange={(event) => {
-                const locked = event.target.checked;
-                model.setLockDesktopLyric(locked);
-                model.showToast(locked ? '桌面歌词已锁定（鼠标穿透）' : '桌面歌词已解锁', 'success');
-              }}
-            />
-          </div>
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <label htmlFor="stroke-lyric-toggle" className="settings-row-title">歌词描边</label>
-              <p className="settings-row-desc">为透明窗口字幕增加细描边，提升亮色桌面下的可读性。</p>
-            </div>
-            <input
-              type="checkbox"
-              id="stroke-lyric-toggle"
-              className="settings-switch"
-              checked={model.desktopLyricStroke}
-              onChange={(event) => model.setDesktopLyricStroke(event.target.checked)}
-            />
-          </div>
+          {!isAndroid && (
+            <>
+              <div className="settings-row">
+                <div className="settings-row-info">
+                  <label htmlFor="show-lyric-toggle" className="settings-row-title">启用桌面歌词</label>
+                  <p className="settings-row-desc">在桌面悬浮显示当前播放歌词。</p>
+                </div>
+                <input
+                  type="checkbox"
+                  id="show-lyric-toggle"
+                  className="settings-switch"
+                  checked={model.showDesktopLyric}
+                  onChange={(event) => model.setShowDesktopLyric(event.target.checked)}
+                />
+              </div>
+              <div className="settings-row">
+                <div className="settings-row-info">
+                  <label htmlFor="lock-lyric-toggle" className="settings-row-title">锁定桌面歌词</label>
+                  <p className="settings-row-desc">锁定后鼠标将 100% 穿透悬浮窗，右击底部「LRC」可解锁。</p>
+                </div>
+                <input
+                  type="checkbox"
+                  id="lock-lyric-toggle"
+                  className="settings-switch"
+                  checked={model.lockDesktopLyric}
+                  onChange={(event) => {
+                    const locked = event.target.checked;
+                    model.setLockDesktopLyric(locked);
+                    model.showToast(locked ? '桌面歌词已锁定（鼠标穿透）' : '桌面歌词已解锁', 'success');
+                  }}
+                />
+              </div>
+              <div className="settings-row">
+                <div className="settings-row-info">
+                  <label htmlFor="stroke-lyric-toggle" className="settings-row-title">歌词描边</label>
+                  <p className="settings-row-desc">为透明窗口字幕增加细描边，提升亮色桌面下的可读性。</p>
+                </div>
+                <input
+                  type="checkbox"
+                  id="stroke-lyric-toggle"
+                  className="settings-switch"
+                  checked={model.desktopLyricStroke}
+                  onChange={(event) => model.setDesktopLyricStroke(event.target.checked)}
+                />
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

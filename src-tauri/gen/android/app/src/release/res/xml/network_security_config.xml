@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- TuneFree serves its API and media over loopback. Tauri intercepts the local WebView hosts. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">tauri.localhost</domain>
+        <domain includeSubdomains="false">ipc.localhost</domain>
+        <domain includeSubdomains="false">asset.localhost</domain>
+    </domain-config>
+</network-security-config>

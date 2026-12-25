@@ -1,0 +1,201 @@
+name: Android car app
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build car APKs (ARMv7 and ARM64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.0'
+
+      - name: Read pinned versions
+        id: versions
+        run: |
+          npm run version:check
+          version=$(node -p "require('./package.json').version")
+          rust=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$rust"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 2026-10-16
+        with:
+          toolchain: ${{ steps.versions.outputs.rust }}
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Prepare the Android SDK and frontend
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --install 'ndk;28.2.13676358'
+          test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          npm install --global npm@12.2.1
+          npm ci --ignore-scripts
+
+      - name: Build both unsigned APKs from the same frontend
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+        run: |
+          npm run tauri -- android build --ci --apk --split-per-abi --target aarch64 armv7
+          git diff --exit-code
+
+      - name: Check Android package, version, ABI and alignment
+        env:
+          VERSION: ${{ steps.versions.outputs.version }}
+        run: |
+          set -euo pipefail
+          IFS=. read -r major minor patch <<< "$VERSION"
+          code=$((major * 1000000 + minor * 1000 + patch))
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          mkdir "$RUNNER_TEMP/unsigned"
+          for flavor in arm arm64; do
+            abi=armeabi-v7a
+            if [[ "$flavor" == arm64 ]]; then abi=arm64-v8a; fi
+            apk="src-tauri/gen/android/app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
+            "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+            grep -F "package: name='com.alanbulan.tunefree.car' versionCode='$code' versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
+            grep -Fx "sdkVersion:'24'" "$RUNNER_TEMP/badging.txt"
+            grep -Fx "targetSdkVersion:'37'" "$RUNNER_TEMP/badging.txt"
+            grep -E "^native-code: '$abi'[[:space:]]*$" "$RUNNER_TEMP/badging.txt"
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            cp "$apk" "$RUNNER_TEMP/unsigned/TuneFree-Car-$VERSION-$abi.apk"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/unsigned/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  # No checkout, project dependencies or repository write token in the signing job.
+  sign:
+    name: ${{ inputs.release && 'Sign with the official Android certificate' || 'Sign for the emulator only' }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Sign both APKs
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          RELEASE: ${{ inputs.release }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore="$RUNNER_TEMP/signing.jks"
+          trap 'rm -f "$keystore"' EXIT
+          if [[ "$RELEASE" == true ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
+            test -n "$ANDROID_KEYSTORE_BASE64"
+            test -n "$ANDROID_KEYSTORE_PASSWORD"
+            test -n "$ANDROID_KEY_ALIAS"
+            test -n "$ANDROID_KEY_PASSWORD"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            unset ANDROID_KEYSTORE_BASE64
+          else
+            export ANDROID_KEYSTORE_PASSWORD=android ANDROID_KEY_PASSWORD=android ANDROID_KEY_ALIAS=androiddebugkey
+            keytool -genkeypair -keystore "$keystore" -alias "$ANDROID_KEY_ALIAS" -keyalg RSA \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD \
+              -dname 'CN=TuneFree CI' -validity 1
+          fi
+          mkdir "$RUNNER_TEMP/signed"
+          for abi in armeabi-v7a arm64-v8a; do
+            file="TuneFree-Car-$VERSION-$abi.apk"
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks "$keystore" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_KEY_PASSWORD --v4-signing-enabled false \
+              --out "$RUNNER_TEMP/signed/$file" "$RUNNER_TEMP/unsigned/$file"
+          done
+
+      - name: Verify signatures and the release certificate
+        env:
+          RELEASE: ${{ inputs.release }}
+          # Public certificate used for TuneFree's official Android builds.
+          CERT_SHA256: 5794243c2c473cc2860c1bd56865261e0a404e67ba719244475c732fb34dfdc3
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          for apk in "$RUNNER_TEMP"/signed/*.apk; do
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/signature.txt"
+            if [[ "$RELEASE" == true ]]; then
+              grep -Fx "Signer #1 certificate SHA-256 digest: $CERT_SHA256" "$RUNNER_TEMP/signature.txt"
+            fi
+            sha256sum "$apk"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.release && 'release-android-signed' || 'ci-android-test' }}
+          path: ${{ runner.temp }}/signed/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    name: Launch both car APKs in Android
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.release && 'release-android-signed' || 'ci-android-test' }}
+          path: apks
+
+      - name: Enable KVM for the emulator
+        run: sudo chgrp "$(id -gn)" /dev/kvm
+
+      # This Google APIs image includes the ARM native bridge for both ABIs.
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/smoke-android.sh

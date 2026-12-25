@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { emitEventTo, invokeCommand, isTauri, toIpcError } from '../ipc';
+import { isAndroid } from '../ipc/env';
 import {
   applyThemeClasses,
   applyThemeVariables,
@@ -32,7 +33,7 @@ const saveLyricSwitch = (key: string, value: boolean) => {
 
 /** 主题变化后同步给歌词窗口；窗口未开启时静默失败即可。 */
 const notifyDesktopLyricTheme = (isDark: boolean, tokens: ThemeTokens, lyricFont: string) => {
-  if (!isTauri()) return;
+  if (isAndroid || !isTauri()) return;
   emitEventTo(DESKTOP_LYRIC_WINDOW, 'theme-changed', {
     isDark,
     accent: tokens.accent,
@@ -72,7 +73,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [lyricFont, setLyricFontState] = useState<string>(initialPreferences.lyricFont);
   const [showDesktopLyric, setShowDesktopLyricState] = useState(() => !isTauri() && initialPreferences.showDesktopLyric);
   const [pendingDesktopLyric, requestDesktopLyric] = useState<boolean | null>(() => (
-    isTauri() ? initialPreferences.showDesktopLyric : null
+    !isAndroid && isTauri() ? initialPreferences.showDesktopLyric : null
   ));
   const [lockDesktopLyric, setLockDesktopLyricState] = useState<boolean>(initialPreferences.lockDesktopLyric);
   const [desktopLyricStroke, setDesktopLyricStrokeState] = useState<boolean>(initialPreferences.desktopLyricStroke);
@@ -113,6 +114,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setShowDesktopLyric = useCallback((show: boolean) => {
+    if (isAndroid) return;
     setDesktopLyricError('');
     if (isTauri()) requestDesktopLyric(show);
     else confirmDesktopLyric(show);
@@ -204,7 +206,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   // 锁定变化只更新焦点和鼠标穿透，不触发布局恢复或窗口显隐。
   useEffect(() => {
-    if (!isTauri()) return;
+    if (isAndroid || !isTauri()) return;
 
     desktopLyricCommandQueue.current = desktopLyricCommandQueue.current.catch(() => {}).then(async () => {
       try {

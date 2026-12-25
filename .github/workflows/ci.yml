@@ -16,3 +16,6 @@ concurrency:
 jobs:
   validate:
     uses: ./.github/workflows/validate.yml
+
+  android:
+    uses: ./.github/workflows/android.yml

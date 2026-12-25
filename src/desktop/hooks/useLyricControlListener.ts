@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import { usePlayerActions } from '../../core/contexts/PlayerContext';
 import { useTheme } from '../../core/contexts/ThemeContext';
 import { isTauri, listenEvent, type EventMap, type UnlistenFn } from '../../core/ipc';
+import { isAndroid } from '../../core/ipc/env';
 import { useToast, type ToastTone } from '../components/ToastHost';
 import type { CloseBehavior } from '../../core/contexts/DesktopPreferencesContext';
 import { clampLyricSize } from '../../core/utils/theme';
@@ -119,7 +120,7 @@ export function useLyricControlListener({
   // Uses refs for all callbacks so the listener is registered exactly once
   // and never needs to be torn down / re-registered.
   useEffect(() => {
-    if (!isTauri()) return;
+    if (isAndroid || !isTauri()) return;
 
     const lifecycle = { cancelled: false,
       controlUnlisten: null as UnlistenFn | null, lyricCloseUnlisten: null as UnlistenFn | null };

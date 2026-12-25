@@ -63,7 +63,11 @@ pub(crate) fn resolve_default_download_dir<R: Runtime>(
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    #[cfg(desktop)]
     let os_download_dir = app_handle.path().download_dir().ok();
+    // 在 Android 上使用应用私有目录，不需要共享存储权限。
+    #[cfg(mobile)]
+    let os_download_dir = app_handle.path().app_local_data_dir().ok();
     choose_default_download_dir(exe_dir, os_download_dir)
 }
 
@@ -119,6 +123,7 @@ pub(crate) fn download_dir_config_path<R: Runtime>(
 }
 
 /// Writes the approved directory into the given config file.
+#[cfg(desktop)]
 pub(crate) fn write_download_dir_config(config_path: &Path, dir: &Path) -> CommandResult<()> {
     std::fs::write(config_path, dir.to_string_lossy().as_ref())
         .map_err(|e| CommandError::io(format!("保存下载目录配置失败: {}", e)))
@@ -148,6 +153,7 @@ fn read_download_dir_config(config_path: &Path) -> CommandResult<Option<PathBuf>
     Ok(Some(PathBuf::from(trimmed)))
 }
 
+#[cfg(desktop)]
 pub(crate) fn save_approved_download_dir<R: Runtime>(
     app_handle: &tauri::AppHandle<R>,
     dir: &Path,

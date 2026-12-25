@@ -57,7 +57,31 @@ const APP_COMMANDS: &[&str] = &[
     "resolve_platform_account_url",
 ];
 
+fn link_android_runtime() {
+    println!("cargo:rustc-cdylib-link-arg=-Wl,--no-undefined");
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64") {
+        return;
+    }
+
+    // Rust 使用 -nodefaultlibs。显式链接 NDK 的 compiler-rt，供 C 依赖调用 ARM64 原子操作。
+    let clang = std::env::var_os("RUSTC_LINKER").expect("Android 构建需要 NDK Clang 链接器");
+    let output = std::process::Command::new(clang)
+        .arg("-print-libgcc-file-name")
+        .output()
+        .expect("查询 Android NDK compiler-rt 失败");
+    let path = String::from_utf8(output.stdout).expect("NDK 路径必须为 UTF-8");
+    let path = path.trim();
+    assert!(
+        output.status.success() && std::path::Path::new(path).is_file(),
+        "未找到 NDK compiler-rt: {path}"
+    );
+    println!("cargo:rustc-cdylib-link-arg={path}");
+}
+
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        link_android_runtime();
+    }
     // tauri-build 2.8 会为应用和测试宿主统一链接 Windows 清单与版本资源，并启用应用命令 ACL。
     tauri_build::try_build(
         tauri_build::Attributes::new()

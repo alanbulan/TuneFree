@@ -1,4 +1,5 @@
 import { IpcError, toIpcError } from '../../../core/ipc';
+import { isAndroid } from '../../../core/ipc/env';
 
 export type FeedbackTone = 'error' | 'warning' | 'info';
 
@@ -40,6 +41,7 @@ export const describeIpcFailure = (error: unknown, fallback: string): IpcFeedbac
       return feedback(null, 'info');
     case 'DOWNLOAD_DIR_UNAUTHORIZED':
     case 'DOWNLOAD_DIR_INVALID':
+      if (isAndroid) return feedback(message, 'error');
       return feedback(`${message}，请重新选择下载目录`, 'error', { needsDirectoryReselect: true });
     case 'NETWORK':
     case 'TIMEOUT':

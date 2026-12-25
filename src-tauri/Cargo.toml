@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "1.1.55"
+version = "1.1.56"
 description = "TuneFree Desktop - Modern desktop music player"
 authors = ["AlanBulan"]
 license = "MIT"
@@ -40,8 +40,6 @@ serde = { version = "1.0.230", features = ["derive"] }
 log = "0.4.35"
 tauri = { version = "2.13.1", features = ["macos-private-api", "protocol-asset", "tray-icon", "image-png"] }
 tauri-plugin-log = "2.10.2"
-tauri-plugin-dialog = "2.9.0"
-tauri-plugin-updater = "2.14.1"
 tauri-plugin-opener = "2.7.3"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
 axum = "0.8.9"
@@ -65,7 +63,12 @@ tempfile = "3.27.0"
 same-file = "1.0.6"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-dialog = "2.9.0"
 tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-updater = "2.14.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = "1.0.12"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # 保留 Windows 凭据管理器与 macOS 旧记录的读取协议。

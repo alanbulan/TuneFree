@@ -1,3 +1,4 @@
+import { isAndroid } from '../../../core/ipc/env';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { Smile, Sparkles } from 'lucide-react';
 import { invokeCommand, isTauri } from '../../../core/ipc';
@@ -26,16 +27,16 @@ const desktopTechStack = [
   { name: 'Tower HTTP', version: versions.towerHttp, detail: 'HTTP 中间件', icon: <SettingsIcon size={17} /> },
   { name: 'Reqwest', version: versions.reqwest, detail: '网络请求', icon: <CloudIcon size={17} /> },
   { name: 'rusqlite', version: versions.rusqlite, detail: '本地推荐数据库', icon: <DatabaseIcon size={17} /> },
-  { name: 'keyring', version: versions.keyring, detail: '系统凭据保存', icon: <SettingsIcon size={17} /> },
+  { desktopOnly: true, name: 'keyring', version: versions.keyring, detail: '系统凭据保存', icon: <SettingsIcon size={17} /> },
 ];
 
 const aboutFeatures = [
   { title: '多音源聆听', desc: '聚合网易云、QQ 音乐与酷我，支持扩展音源和多种音质。', icon: <MusicIcon size={20} /> },
   { title: '推荐与 AI 搜歌', desc: '从播放与收藏中发现好音乐，也能用心情和场景寻找下一首。', icon: <Sparkles size={20} /> },
-  { title: '沉浸播放', desc: '全屏与桌面歌词、翻译与逐字高亮，搭配随音乐变化的频谱。', icon: <WaveformIcon size={20} /> },
+  { title: '沉浸播放', desc: isAndroid ? '全屏歌词、翻译、逐字高亮与音乐频谱。' : '全屏与桌面歌词、翻译与逐字高亮，搭配随音乐变化的频谱。', icon: <WaveformIcon size={20} /> },
   { title: '我的音乐库', desc: '收藏、歌单、离线下载与备份，让喜欢的音乐各得其所。', icon: <LibraryIcon size={20} /> },
   { title: 'Bloub 音乐伙伴', desc: '可以拖动、记住位置，也会跟随播放和推荐状态回应。', icon: <Smile size={20} /> },
-  { title: '自在的桌面体验', desc: '迷你播放器、系统托盘、主题设置与自动更新，融入日常使用。', icon: <BoxesIcon size={20} /> },
+  { desktopOnly: true, title: '自在的桌面体验', desc: '迷你播放器、系统托盘、主题设置与自动更新，融入日常使用。', icon: <BoxesIcon size={20} /> },
 ];
 
 const aboutDataSources = [
@@ -78,22 +79,24 @@ export default function AboutView() {
       <header className="about-card about-hero-card">
         <img className="about-app-icon" src="/icon.svg" width={76} height={76} alt="" aria-hidden="true" />
         <div className="about-hero-copy">
-          <h2>TuneFree Desktop</h2>
-          <p>轻盈、自在的桌面音乐空间。</p>
+          <h2>{isAndroid ? 'TuneFree' : 'TuneFree Desktop'}</h2>
+          {!isAndroid && <p>轻盈、自在的桌面音乐空间。</p>}
           <div className="about-meta">
             <span className="about-version">v{appVersion || buildInfo.appVersion}</span>
             <span>{runtimePlatform}</span>
           </div>
         </div>
-        <div className="about-hero-actions">
-          <button type="button"
-            className={`update-check-btn ${busy ? 'checking' : ''}`}
-            onClick={handleCheckUpdate} disabled={busy} aria-busy={busy}>
-            <RefreshIcon size={15} />
-            {stage === 'idle' ? '检查更新' : stage === 'checking' ? '正在检查…'
-              : stage === 100 ? '正在安装…' : `正在下载 ${stage}%`}
-          </button>
-        </div>
+        {!isAndroid && (
+          <div className="about-hero-actions">
+            <button type="button"
+              className={`update-check-btn ${busy ? 'checking' : ''}`}
+              onClick={handleCheckUpdate} disabled={busy} aria-busy={busy}>
+              <RefreshIcon size={15} />
+              {stage === 'idle' ? '检查更新' : stage === 'checking' ? '正在检查…'
+                : stage === 100 ? '正在安装…' : `正在下载 ${stage}%`}
+            </button>
+          </div>
+        )}
       </header>
 
       <section className="about-card" aria-labelledby="about-features-title">
@@ -101,7 +104,7 @@ export default function AboutView() {
           <InfoIcon size={19} /><h2 id="about-features-title">功能一览</h2>
         </div>
         <div className="about-feature-list">
-          {aboutFeatures.map((feature) => (
+          {aboutFeatures.filter((feature) => !isAndroid || !feature.desktopOnly).map((feature) => (
             <div className="about-feature-item" key={feature.title}>
               <span className="about-feature-icon" aria-hidden="true">{feature.icon}</span>
               <div><h3>{feature.title}</h3><p>{feature.desc}</p></div>
@@ -116,7 +119,7 @@ export default function AboutView() {
           <span className="about-section-note">当前构建版本</span>
         </div>
         <dl className="about-tech-grid">
-          {desktopTechStack.map((tech) => (
+          {desktopTechStack.filter((tech) => !isAndroid || !tech.desktopOnly).map((tech) => (
             <div className="about-tech-chip" key={tech.name}>
               <dt>
                 <span className="about-tech-icon" aria-hidden="true">{tech.icon}</span>
@@ -126,7 +129,9 @@ export default function AboutView() {
             </div>
           ))}
         </dl>
-        <p className="about-tech-note">音频频谱由 Web Audio API 与 Canvas 驱动；模型 API Key 保存在系统凭据存储中（Windows 凭据管理器 / macOS 钥匙串）。</p>
+        <p className="about-tech-note">{isAndroid
+          ? 'Android 版支持本地推荐，暂不保存音乐平台登录信息和模型 API Key。'
+          : '音频频谱由 Web Audio API 与 Canvas 驱动；模型 API Key 保存在系统凭据存储中（Windows 凭据管理器 / macOS 钥匙串）。'}</p>
       </section>
 
       <div className="about-details-grid">

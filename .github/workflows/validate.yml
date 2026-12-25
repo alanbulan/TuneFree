@@ -43,6 +43,10 @@ jobs:
       # 真实 Chromium 布局回归：happy-dom 无法验证 sticky 导航与滚动区域。
       - run: npx playwright install chromium
       - run: npm run test:e2e
+      - name: Check the Android title bar and playback controls
+        env:
+          TUNEFREE_E2E_ANDROID: '1'
+        run: npm run test:e2e
 
       - name: Upload coverage report
         if: always()

@@ -3,6 +3,7 @@ import { useDesktopPreferences } from '../../core/contexts/DesktopPreferencesCon
 import { usePlayerActions, usePlayerNotice } from '../../core/contexts/PlayerContext';
 import { useTheme } from '../../core/contexts/ThemeContext';
 import { getCurrentWindow, invokeCommand, isTauri } from '../../core/ipc';
+import { isAndroid } from '../../core/ipc/env';
 import DesktopHome from '../features/home/DesktopHome';
 import type { DesktopView, LibraryView } from '../types';
 import DesktopPlayers from './DesktopPlayers';
@@ -12,7 +13,7 @@ import { useToast } from './ToastHost';
 import { useLyricControlListener } from '../hooks/useLyricControlListener';
 import ClosePrompt from './ClosePrompt';
 import { FOCUS_SEARCH_EVENT } from './DesktopShortcuts';
-import { DesktopSidebar, WindowBar } from './DesktopShellChrome';
+import { DesktopSidebar, SidebarTopline, WindowBar } from './DesktopShellChrome';
 import MotionPanel from './MotionPanel';
 import { detectDesktopPlatform } from '../utils/platform';
 
@@ -58,7 +59,8 @@ function useViewScrollMemory(view: DesktopView) {
 }
 
 export default function DesktopShell({ view, onViewChange }: DesktopShellProps) {
-  const isWindows = detectDesktopPlatform() === 'windows';
+  const platform = isAndroid ? 'android' : detectDesktopPlatform();
+  const brandInTitlebar = platform === 'windows' || platform === 'android';
   const { closeBehavior, setCloseBehavior } = useDesktopPreferences();
   const { playerNotice } = usePlayerNotice();
   const { playNext } = usePlayerActions();
@@ -67,7 +69,7 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
   const [commandQuery, setCommandQuery] = useState('');
   const [searchRequest, setSearchRequest] = useState({ query: '', nonce: 0 });
   const [fullPlayerOpen, setFullPlayerOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => isAndroid && window.innerWidth <= 600);
   const [aiBusy, setAiBusy] = useState(false);
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [rememberCloseChoice, setRememberCloseChoice] = useState(false);
@@ -104,7 +106,7 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
   }, [showToast]);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (isAndroid || !isTauri()) return;
 
     const lifecycle = { disposed: false, unlisten: null as (() => void) | null };
 
@@ -207,6 +209,10 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
   const openFullPlayer = useCallback(() => setFullPlayerOpen(true), []);
   const closeFullPlayer = useCallback(() => setFullPlayerOpen(false), []);
   const toggleSidebar = useCallback(() => setSidebarCollapsed((previous) => !previous), []);
+  const navigateFromSidebar = (next: DesktopView) => {
+    if (isAndroid && window.innerWidth <= 600) setSidebarCollapsed(true);
+    onViewChange(next);
+  };
 
   useEffect(() => {
     const handleFocusSearch = () => setFullPlayerOpen(false);
@@ -219,13 +225,16 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
     submitSearch(commandQuery);
   };
 
+  const topline = <SidebarTopline collapsed={sidebarCollapsed} onToggle={toggleSidebar} draggable={platform === 'windows'} />;
   return (
-    <div className={`desktop-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}${isWindows ? ' is-windows' : ''}`}>
-      <WindowBar view={view} commandQuery={commandQuery}
-        onCommandQueryChange={setCommandQuery} onCommandSearch={handleCommandSearch}
-        sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
-      <DesktopSidebar view={view} collapsed={sidebarCollapsed}
-        onToggle={toggleSidebar} onViewChange={onViewChange} showTopline={!isWindows} />
+    <div className={`desktop-shell is-${platform}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
+      <WindowBar view={view} platform={platform} commandQuery={commandQuery}
+        onCommandQueryChange={setCommandQuery} onCommandSearch={handleCommandSearch}>
+        {brandInTitlebar && topline}
+      </WindowBar>
+      <DesktopSidebar view={view} collapsed={sidebarCollapsed} onViewChange={navigateFromSidebar}>
+        {!brandInTitlebar && topline}
+      </DesktopSidebar>
 
       <main className="workspace">
         <div className="view-scroll" ref={containerRef} onScroll={handleScroll}>
@@ -246,7 +255,7 @@ export default function DesktopShell({ view, onViewChange }: DesktopShellProps) 
       </main>
 
       {!fullPlayerOpen && <BloubCompanion aiBusy={aiBusy} />}
-      <LyricSyncBridge />
+      {!isAndroid && <LyricSyncBridge />}
       <DesktopPlayers expanded={fullPlayerOpen} onExpand={openFullPlayer} onClose={closeFullPlayer} onSearch={submitSearch} />
 
       <ClosePrompt open={closePromptOpen} rememberChoice={rememberCloseChoice}

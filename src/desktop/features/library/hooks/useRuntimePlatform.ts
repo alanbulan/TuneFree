@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { invokeCommand, isTauri } from '../../../../core/ipc';
 
-const osNames: Record<string, string> = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
-const archNames: Record<string, string> = { aarch64: 'arm64', x86_64: 'x64', x86: 'x86' };
+const osNames: Record<string, string> = { macos: 'macOS', windows: 'Windows', linux: 'Linux', android: 'Android' };
+const archNames: Record<string, string> = { aarch64: 'arm64', arm: 'armv7', x86_64: 'x64', x86: 'x86' };
 
 export function useRuntimePlatform(): string {
   const [platform, setPlatform] = useState(() => isTauri() ? '正在识别系统…' : '浏览器预览');

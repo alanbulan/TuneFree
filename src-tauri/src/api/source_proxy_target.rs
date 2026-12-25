@@ -174,7 +174,7 @@ pub(crate) struct PublicDnsResolver {
 impl Default for PublicDnsResolver {
     fn default() -> Self {
         Self {
-            dns_client: reqwest::Client::builder()
+            dns_client: crate::api::http_client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(5))

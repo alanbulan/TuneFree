@@ -11,6 +11,7 @@ node_modules
 
 # Frontend build
 .next
+.vite/
 out
 
 # Test coverage (produced by `npm run test:coverage`, uploaded as a CI artifact)

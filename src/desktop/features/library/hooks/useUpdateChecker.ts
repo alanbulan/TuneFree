@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getVersion, invokeCommand, isTauri, listenEvent } from '../../../../core/ipc';
+import { isAndroid } from '../../../../core/ipc/env';
 import { useToast } from '../../../components/ToastHost';
 import { describeIpcFailure } from '../ipcErrorFeedback';
 
@@ -83,7 +84,7 @@ export function useUpdateChecker() {
   useEffect(() => {
     if (!isTauri()) return;
     void getVersion().then(setAppVersion).catch(() => {});
-    if (active) return;
+    if (isAndroid || active) return;
     timer.current = window.setTimeout(() => { void checkUpdate(showToast); }, 2000);
     return () => window.clearTimeout(timer.current);
   }, [showToast]);

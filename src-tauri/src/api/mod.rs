@@ -6,6 +6,17 @@ pub mod source_proxy;
 
 use async_trait::async_trait;
 
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    // Android 的 Rust 服务早于 WebView 初始化，使用随包的 Mozilla 根证书校验 HTTPS。
+    #[cfg(target_os = "android")]
+    let builder =
+        builder.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|cert| {
+            reqwest::Certificate::from_der(cert.as_ref()).expect("invalid bundled root")
+        }));
+    builder
+}
+
 /// 平台元信息与音频地址接口的单次响应体上限（8 MiB）。
 pub(crate) const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 

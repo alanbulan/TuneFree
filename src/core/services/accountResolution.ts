@@ -1,11 +1,12 @@
 import { invokeCommand, isTauri, toIpcError, type PlatformAccountPlayback } from '../ipc';
+import { isAndroid } from '../ipc/env';
 import { ACCOUNT_PLATFORMS } from './platformAccounts';
 import { createLinkedAbort, throwIfAborted } from './proxy';
 import type { SourceResolveRequest } from './sources/types';
 
 export async function resolveAccountUrl(request: SourceResolveRequest): Promise<PlatformAccountPlayback | null> {
   throwIfAborted(request.signal);
-  if (!isTauri() || !ACCOUNT_PLATFORMS.some((platform) => platform.id === request.platform)) return null;
+  if (isAndroid || !isTauri() || !ACCOUNT_PLATFORMS.some((platform) => platform.id === request.platform)) return null;
   // Includes vault/IPC wait as well as the native resolver's 12s network budget.
   const linked = createLinkedAbort(request.signal, 14_000);
   let detach = () => {};

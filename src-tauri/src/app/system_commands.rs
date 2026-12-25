@@ -1,8 +1,11 @@
+#[cfg(desktop)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use tauri::{Emitter, Manager, State};
+use tauri::State;
+#[cfg(desktop)]
+use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 use super::error::{CommandError, CommandResult};
@@ -45,6 +48,7 @@ pub(crate) fn get_runtime_info() -> RuntimeInfo {
 /// gracefully stopping the local HTTP server.
 #[derive(Clone)]
 pub(crate) struct AppLifecycleState {
+    #[cfg(desktop)]
     pub(crate) is_quitting: Arc<AtomicBool>,
     pub(crate) shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
@@ -88,6 +92,7 @@ pub(crate) fn generate_local_server_token() -> CommandResult<String> {
 }
 
 /// Shows and focuses the main application window.
+#[cfg(desktop)]
 pub(crate) fn show_main_window(app_handle: &tauri::AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
         // Cmd-H 隐藏的是整个 NSApplication，单独 show 窗口不足以恢复它。
@@ -105,6 +110,7 @@ pub(crate) fn show_main_window(app_handle: &tauri::AppHandle) {
 ///
 /// Sets the quitting flag, sends the server shutdown signal, hides/closes
 /// the desktop-lyric window, and exits the app.
+#[cfg(desktop)]
 pub(crate) fn quit_app_inner(app_handle: &tauri::AppHandle) {
     super::desktop_lyric_bounds::persist_visible_desktop_lyric_bounds(app_handle);
 
@@ -122,6 +128,7 @@ pub(crate) fn quit_app_inner(app_handle: &tauri::AppHandle) {
 }
 
 /// Tauri command to quit the application.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) fn quit_app(
     window: tauri::WebviewWindow,
@@ -134,6 +141,7 @@ pub(crate) fn quit_app(
     Ok(())
 }
 /// Payload for player control events relayed from the desktop-lyric window.
+#[cfg(desktop)]
 #[derive(Clone, serde::Serialize)]
 struct PlayerControlPayload {
     action: String,
@@ -146,6 +154,7 @@ struct PlayerControlPayload {
 /// grants `core:event:allow-emit-to`), but routing through this command keeps
 /// a single choke point in the main process for validation, throttling and
 /// future extension.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn relay_player_control(
     window: tauri::WebviewWindow,

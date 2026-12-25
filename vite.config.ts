@@ -6,7 +6,7 @@ import { readBuildInfo } from './scripts/build-info.ts';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [react()],
   define: { __TUNEFREE_BUILD_INFO__: JSON.stringify(readBuildInfo()) },
@@ -29,12 +29,13 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: 'out',
+    ...(mode === 'android' && { target: 'chrome85' }),
+    outDir: mode === 'android' ? 'src-tauri/target/android-frontend' : 'out',
     emptyOutDir: true,
     rolldownOptions: {
       input: {
         main: path.resolve(rootDir, 'index.html'),
-        desktopLyric: path.resolve(rootDir, 'desktop-lyric/index.html'),
+        ...(mode !== 'android' && { desktopLyric: path.resolve(rootDir, 'desktop-lyric/index.html') }),
       },
       output: {
         codeSplitting: {
@@ -54,4 +55,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

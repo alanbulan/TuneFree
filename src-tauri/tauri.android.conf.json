@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "com.alanbulan.tunefree.car",
+  "build": {
+    "frontendDist": "target/android-frontend",
+    "beforeDevCommand": "npm run dev -- --mode android",
+    "beforeBuildCommand": "npm run build -- --mode android"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "TuneFree",
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "capabilities": ["main"]
+    }
+  },
+  "plugins": {
+    "updater": null
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false
+  }
+}
