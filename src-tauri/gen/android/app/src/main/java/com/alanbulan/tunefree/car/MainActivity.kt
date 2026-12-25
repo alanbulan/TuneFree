@@ -9,19 +9,21 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 
+// Keep the minimum in sync with the Android build target in vite.config.ts.
+private const val MIN_WEBVIEW_VERSION = 83
+
 class MainActivity : TauriActivity() {
   override val handleBackNavigation = true
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
-    // Keep the minimum in sync with the Android build target in vite.config.ts.
     val version = WebViewCompat.getCurrentWebViewPackage(this)?.versionName ?: return
     val major = version.substringBefore('.').toIntOrNull() ?: return
-    if (major >= 85) return
+    if (major >= MIN_WEBVIEW_VERSION) return
 
     AlertDialog.Builder(this)
       .setTitle(R.string.webview_update_title)
-      .setMessage(getString(R.string.webview_update_message, major))
+      .setMessage(getString(R.string.webview_update_message, major, MIN_WEBVIEW_VERSION))
       .setPositiveButton(android.R.string.ok, null)
       .setOnDismissListener { finish() }
       .show()

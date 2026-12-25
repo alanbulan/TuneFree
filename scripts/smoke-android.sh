@@ -37,3 +37,26 @@ adb shell dumpsys package "$package" | grep -F "primaryCpuAbi=$abi"
 adb shell am start -W -n "$package/.MainActivity"
 check_home
 echo "$abi loaded the TuneFree home screen."
+
+# WebView accessibility bounds show the real viewport after Android's system bar insets.
+python3 - "$RUNNER_TEMP/window.xml" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1])
+webview = root.find(".//node[@class='android.webkit.WebView']")
+if webview is None:
+    sys.exit(0)
+
+def center_x(node):
+    left, _, right, _ = map(int, re.findall(r'-?\d+', node.get('bounds')))
+    return (left + right) / 2
+
+center = center_x(webview)
+print(f'WebView {webview.get("bounds")}, center x={center}')
+for node in webview.iter('node'):
+    label = node.get('content-desc') or node.get('text')
+    if label in ('搜索音乐', '搜索歌曲、歌手或专辑', '播放或暂停'):
+        print(f'{label} {node.get("bounds")}, offset={center_x(node) - center}px')
+PY

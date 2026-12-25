@@ -2,5 +2,5 @@
     <string name="app_name">"TuneFree"</string>
     <string name="main_activity_title">"TuneFree"</string>
     <string name="webview_update_title">请更新系统 WebView</string>
-    <string name="webview_update_message">当前 WebView 版本为 %1$d。请将系统 WebView 更新到 85 或更高版本后重新打开 TuneFree。使用小鹏 X-Pad 时，请先检查 X-Pad 和车机系统更新。</string>
+    <string name="webview_update_message">当前 WebView 版本为 %1$d。请将系统 WebView 更新到 %2$d 或更高版本后重新打开 TuneFree。使用小鹏 X-Pad 时，请先检查 X-Pad 和车机系统更新。</string>
 </resources>

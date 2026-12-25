@@ -29,7 +29,7 @@ export default defineConfig(({ mode }) => ({
     },
   },
   build: {
-    ...(mode === 'android' && { target: 'chrome85' }),
+    ...(mode === 'android' && { target: 'chrome83' }),
     outDir: mode === 'android' ? 'src-tauri/target/android-frontend' : 'out',
     emptyOutDir: true,
     rolldownOptions: {

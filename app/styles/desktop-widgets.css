@@ -105,10 +105,21 @@
 }
 .desktop-shell.is-windows .sidebar,
 .desktop-shell.is-android .sidebar { padding-top: 16px; }
-.is-android .window-bar-leading { padding-inline: 10px; }
+.is-android .window-bar-leading { padding: 0 10px; }
 .is-android .window-bar .window-bar-trailing { padding-right: 6px; }
 .is-android .sidebar-toggle,
 .is-android .theme-toggle-btn { width: 44px; height: 44px; }
+
+/* WebView 83 支持网格间距，尚未支持 Flex 间距。 */
+.is-android .sidebar-navigation { display: grid; }
+.is-android .nav-group { display: grid; justify-items: center; }
+.is-android .transport-controls { display: grid; grid-auto-flow: column; }
+.is-android .sidebar-brand,
+.is-android .nav-button,
+.is-android .mini-player-summary { gap: 0; }
+.is-android .sidebar-title { margin-left: 8px; }
+.is-android .nav-button > svg + span,
+.is-android .mini-player-summary .transport-info { margin-left: 10px; }
 
 /* ── 底栏迷你歌词 ───────────────────────────────────────────── */
 .transport-mini-lyric {

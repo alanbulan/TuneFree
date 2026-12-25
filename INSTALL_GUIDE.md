@@ -26,7 +26,7 @@
 
 ### Android 车机
 
-车机版需要 Android 7.0 或更高版本、系统 WebView 85 或更高版本。请在停车后操作。以支持 X-Pad 的小鹏车机为例，安装和运行都在 X-Pad 内完成。
+车机版需要 Android 7.0 或更高版本、系统 WebView 83 或更高版本。请在停车后操作。以支持 X-Pad 的小鹏车机为例，安装和运行都在 X-Pad 内完成。
 
 1. 从车机应用商店安装并打开 X-Pad。在 X-Pad 桌面进入「搜索下载」，打开 [TuneFree 最新发布页](https://github.com/alanbulan/TuneFree/releases/latest)。
 2. 在 Assets 中优先下载 `TuneFree-Car-{version}-armeabi-v7a.apk`（32 位）。仅支持 64 位应用的环境请选择 `TuneFree-Car-{version}-arm64-v8a.apk`。按车机提示完成安装，在 X-Pad 桌面打开 TuneFree。

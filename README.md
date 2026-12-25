@@ -38,7 +38,7 @@
 | Android 车机 · ARM 32 位 | `TuneFree-Car-…-armeabi-v7a.apk` | 小鹏 X-Pad 优先选用，见[安装指南](./INSTALL_GUIDE.md#android-车机) |
 | Android 车机 · ARM 64 位 | `TuneFree-Car-…-arm64-v8a.apk` | 用于支持 ARM64 应用的车机环境 |
 
-手动安装只需下载上表中的一个文件。`.sig`、`.app.tar.gz` 和 `latest.json` 供桌面端自动更新使用。车机版需要 Android 7.0 及以上、系统 WebView 85 及以上。平台账号登录、悬浮桌面歌词和自选下载目录仅在桌面端提供。
+手动安装只需下载上表中的一个文件。`.sig`、`.app.tar.gz` 和 `latest.json` 供桌面端自动更新使用。车机版需要 Android 7.0 及以上、系统 WebView 83 及以上。平台账号登录、悬浮桌面歌词和自选下载目录仅在桌面端提供。
 
 macOS 版本尚未经过 Apple 公证。若首次打开时系统拦截，请先确认下载来源，再按 [macOS 安装指南](./INSTALL_GUIDE.md#macos) 操作。Linux 暂无官方安装包。
 
