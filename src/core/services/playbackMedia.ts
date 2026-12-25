@@ -1,4 +1,5 @@
 import type { AudioQuality } from '../types';
+import { throwIfAborted } from './proxy';
 
 export interface PreparedPlaybackMedia {
   url: string;
@@ -13,7 +14,7 @@ export const isMacWebKit = (): boolean => /Macintosh/.test(navigator.userAgent)
 export const preparePlaybackMedia = async (
   url: string, quality: AudioQuality, signal: AbortSignal,
 ): Promise<PreparedPlaybackMedia> => {
-  signal.throwIfAborted();
+  throwIfAborted(signal);
   const nativeFlac = isMacWebKit()
     && (quality === 'flac' || quality === 'flac24bit' || /\.flac(?:[?#]|%3f|%23|$)/i.test(url));
   if (!nativeFlac) return { url, dispose: () => {} };
@@ -29,7 +30,7 @@ export const preparePlaybackMedia = async (
     media = await indexFlacForPlayback(file, signal);
     spectrum = (start, request) => flacSpectrumSegments(media, start, request);
   }
-  signal.throwIfAborted();
+  throwIfAborted(signal);
   const objectUrl = URL.createObjectURL(media);
   return { url: objectUrl, spectrum, dispose: () => URL.revokeObjectURL(objectUrl) };
 };

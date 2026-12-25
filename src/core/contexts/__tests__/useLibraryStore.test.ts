@@ -81,6 +81,18 @@ describe('拖拽排序', () => {
 });
 
 describe('曲库原子保存', () => {
+  it('缺少 randomUUID 的安卓 WebView 可以创建并保存不同的歌单', () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    const { result } = renderHook(useLibraryStore);
+    act(() => {
+      expect(result.current.actionsValue.createPlaylist('清晨')).toBe(true);
+      expect(result.current.actionsValue.createPlaylist('傍晚')).toBe(true);
+    });
+    const ids = result.current.dataValue.playlists.slice(1).map(item => item.id);
+    expect(new Set(ids).size).toBe(2);
+    for (const id of ids) expect(id).toMatch(/^[a-f0-9]{32}$/);
+  });
+
   it('歌单和虚拟收藏支持添加、去重、移除及预览后导入', () => {
     const { result } = renderHook(useLibraryStore);
     act(() => { result.current.actionsValue.createPlaylist('夜晚'); });

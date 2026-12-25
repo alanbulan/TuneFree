@@ -39,8 +39,10 @@ it('republishing one platform preserves the other platform and is idempotent', (
       }
       expect(apply(result)).toEqual(result);
       expect(original).toEqual(before);
+      const carApks = rank(parts) >= rank([1, 1, 56])
+        ? [`TuneFree-Car-${value}-armeabi-v7a.apk`, `TuneFree-Car-${value}-arm64-v8a.apk`] : [];
       const assets = [windows.filename, `${windows.filename}.sig`, `TuneFree_${value}_universal.dmg`,
-        macos.filename, `${macos.filename}.sig`, 'latest.json'].map((name, id) => ({ name, size: 1,
+        macos.filename, `${macos.filename}.sig`, 'latest.json', ...carApks].map((name, id) => ({ name, size: 1,
         url: `https://api.github.com/repos/alanbulan/TuneFree/releases/assets/${id}`,
         browser_download_url: `https://github.com/alanbulan/TuneFree/releases/download/${tag(parts)}/${name}` }));
       expect(() => verifyReleaseAssets(tag(parts), assets, result)).not.toThrow();

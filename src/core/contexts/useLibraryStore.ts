@@ -3,7 +3,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { logRecommendationEvent, type LibraryDelta } from '../services/recommendation';
 import { getSongKey, type Playlist, type Song } from '../types';
 import {
-  CORS_PROXY_KEY, DEFAULT_PROXY, FAVORITES_PLAYLIST_ID, exportLibraryData, getStoredValue,
+  CORS_PROXY_KEY, DEFAULT_PROXY, FAVORITES_PLAYLIST_ID, createLibraryId, exportLibraryData, getStoredValue,
   mergePlaylists, mergeSongLists, normalizeSong, parseLibraryImport, setStoredValue, uniqueSongs,
   type LibraryActions, type LibraryApplyImportResult, type LibraryBackup,
   type LibraryData, type LibraryExportResult, type LibraryImportMode,
@@ -101,7 +101,7 @@ export const useLibraryStore = (): LibraryStore => {
 
   const createPlaylist = useCallback((name: string, initialSongs: Song[] = []) => {
     const playlist: Playlist = {
-      id: crypto.randomUUID(), name: String(name), createTime: Date.now(),
+      id: createLibraryId(), name: String(name), createTime: Date.now(),
       songs: uniqueSongs(initialSongs.map(normalizeSong).filter((song): song is Song => Boolean(song))),
     };
     const current = snapshotRef.current;

@@ -1,8 +1,8 @@
-# TuneFree Desktop 安装与运行
+# TuneFree 安装与运行
 
 ## 安装正式版
 
-当前官方发布目标为 Windows x64 和 macOS 11+（Apple Silicon / Intel 通用包）。
+根据系统选择 Windows x64、macOS 11+ 通用包或 Android 车机版。
 
 ### Windows
 
@@ -23,6 +23,16 @@
 发布流程会检查通用包是否包含 Apple Silicon 和 Intel 两种架构。自动启动测试只覆盖执行测试的 macOS 环境，详见[发布工作流](./.github/workflows/release.yml)。
 
 同一版本中的 `.sig`、`.app.tar.gz` 和 `latest.json` 供应用自动更新使用，普通安装无需手动下载。Linux 当前没有官方安装包。
+
+### Android 车机
+
+车机版需要 Android 7.0 或更高版本、系统 WebView 85 或更高版本。请在停车后操作。以支持 X-Pad 的小鹏车机为例，安装和运行都在 X-Pad 内完成。
+
+1. 从车机应用商店安装并打开 X-Pad。在 X-Pad 桌面进入「搜索下载」，打开 [TuneFree 最新发布页](https://github.com/alanbulan/TuneFree/releases/latest)。
+2. 在 Assets 中优先下载 `TuneFree-Car-{version}-armeabi-v7a.apk`（32 位）。仅支持 64 位应用的环境请选择 `TuneFree-Car-{version}-arm64-v8a.apk`。按车机提示完成安装，在 X-Pad 桌面打开 TuneFree。
+3. 如果提示 WebView 版本过低，先检查车机系统、X-Pad 和系统 WebView 更新。应用商店是否提供 X-Pad、下载审核与安装结果以车型和系统实际显示为准。参见[小鹏官方 X-Pad 公告](https://bbs.xiaopeng.com/article/2909229)。
+
+车机版下载的歌曲保存在应用私有目录。升级时选用同一架构的新版正式 APK 覆盖安装，卸载应用或删除 X-Pad 会清除其中的数据。平台账号登录、自选下载目录和桌面悬浮歌词由桌面版提供。
 
 ## 开发环境
 

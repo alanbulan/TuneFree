@@ -37,8 +37,14 @@ it.each(['\n', '\r\n'])('the actual signing and upload conditions handle every d
       }
     }
   }
-  for (const prepared of statuses) for (const signed of statuses) for (const cancelled of [false, true]) {
-    expect(uploads({ 'prepare-release': prepared, 'sign-and-manifest': signed }, 'workflow_dispatch', 'windows', cancelled))
-      .toBe(!cancelled && prepared === 'success' && signed === 'success');
+  for (const prepared of statuses) for (const signed of statuses) for (const android of statuses) {
+    const results = { 'prepare-release': prepared, 'sign-and-manifest': signed, android };
+    for (const cancelled of [false, true]) {
+      const ready = !cancelled && prepared === 'success' && signed === 'success';
+      expect(uploads(results, 'push', undefined, cancelled)).toBe(ready && android === 'success');
+      for (const platform of ['windows', 'macos']) {
+        expect(uploads(results, 'workflow_dispatch', platform, cancelled)).toBe(ready && android === 'skipped');
+      }
+    }
   }
 });

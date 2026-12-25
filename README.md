@@ -4,7 +4,7 @@
 
 **把不同平台的歌单和本地音乐放进同一个曲库。**
 
-适用于 Windows 和 macOS 的开源音乐播放器，支持跨平台搜索、离线播放、桌面歌词和个性化推荐。
+适用于 Windows、macOS 和 Android 横屏车机的开源音乐播放器，支持跨平台搜索、离线播放、同步歌词和个性化推荐。
 
 [![最新版本](https://img.shields.io/github/v/release/alanbulan/TuneFree?style=flat-square&color=e63352&label=release)](https://github.com/alanbulan/TuneFree/releases/latest)
 [![GitHub Stars](https://img.shields.io/github/stars/alanbulan/TuneFree?style=flat-square&label=stars&color=e9a426)](https://github.com/alanbulan/TuneFree/stargazers)
@@ -35,8 +35,10 @@
 | --- | --- | --- |
 | Windows x64 | `…_x64-setup.exe` | 运行安装向导 |
 | macOS 11 及以上 · Apple Silicon 和 Intel | `…_universal.dmg` | 将 TuneFree 拖入「应用程序」 |
+| Android 车机 · ARM 32 位 | `TuneFree-Car-…-armeabi-v7a.apk` | 小鹏 X-Pad 优先选用，见[安装指南](./INSTALL_GUIDE.md#android-车机) |
+| Android 车机 · ARM 64 位 | `TuneFree-Car-…-arm64-v8a.apk` | 用于支持 ARM64 应用的车机环境 |
 
-手动安装只需下载上表中的一个文件。`.sig`、`.app.tar.gz` 和 `latest.json` 供应用内自动更新使用。
+手动安装只需下载上表中的一个文件。`.sig`、`.app.tar.gz` 和 `latest.json` 供桌面端自动更新使用。车机版需要 Android 7.0 及以上、系统 WebView 85 及以上。平台账号登录、悬浮桌面歌词和自选下载目录仅在桌面端提供。
 
 macOS 版本尚未经过 Apple 公证。若首次打开时系统拦截，请先确认下载来源，再按 [macOS 安装指南](./INSTALL_GUIDE.md#macos) 操作。Linux 暂无官方安装包。
 
@@ -246,7 +248,8 @@ Tauri 构建会自动编译前端。`--no-bundle` 生成可执行文件，制作
 | 架构与接口 | [架构检查](./scripts/check-architecture.mjs) 约束模块依赖与文件规模，[IPC 检查](./scripts/check-ipc-contract.mjs) 双向比对 TypeScript 和 Rust 命令定义 |
 | 依赖检查 | npm 审计阻止高危及以上问题，`cargo deny` 按[项目规则](./deny.toml)检查 Rust 依赖的安全公告与许可 |
 | 桌面启动 | Windows 与 macOS 分别构建并[启动应用](./scripts/smoke-test.mjs)，等待界面加载并检查本地服务 |
-| 发布完整性 | [发布脚本](./scripts/publish-release.mjs) 核对两平台安装包、更新签名、清单版本和下载地址 |
+| 车机启动 | [Android 工作流](./.github/workflows/android.yml) 在模拟器中分别安装两个架构的 APK，打开首页并检查搜索入口 |
+| 发布完整性 | [发布脚本](./scripts/publish-release.mjs) 核对三平台安装包、桌面更新签名、清单版本和下载地址 |
 
 ## 构建与发布
 
@@ -256,12 +259,15 @@ flowchart LR
     Validate --> Draft[创建发布草稿]
     Draft --> Win[Windows x64]
     Draft --> Mac[macOS Universal]
+    Draft --> Car[Android ARMv7 和 ARM64]
     Win --> Sign[签名与生成更新清单]
     Mac --> Sign
+    Car --> APK[APK 签名与模拟器启动验证]
+    APK --> Publish
     Sign --> Publish[核验并公开发布]
 ```
 
-推送 `v*` 标签后，[Release 工作流](./.github/workflows/release.yml) 在验证通过后并行构建 Windows 和 macOS 安装包。macOS 构建还会检查 Apple Silicon 和 Intel 两种架构。两个平台的产物就绪后，工作流统一签署更新包、验证签名、生成 `latest.json`，最后上传并核验全部文件。
+推送 `v*` 标签后，[Release 工作流](./.github/workflows/release.yml) 在验证通过后并行构建 Windows、macOS 和 Android 车机安装包。工作流会检查 Mac 通用包的两种架构，为桌面更新包签名并生成 `latest.json`。车机 APK 经独立签名、验签和启动验证后，随桌面安装包一同发布。
 
 客户端安装更新前会再次验证签名。版本升级、单独补发 Windows 或 macOS 安装包的步骤见[发布指南](./RELEASE.md)，历次更新见[版本记录](https://github.com/alanbulan/TuneFree/releases)。
 

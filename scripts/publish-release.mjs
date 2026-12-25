@@ -4,6 +4,13 @@ import { buildReleaseDownloadUrl } from './build-updater-manifest.mjs';
 
 const stableVersion = (tag) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(BigInt);
 
+function isNewer(left, right) {
+  for (let index = 0; index < 3; index++) {
+    if (left[index] !== right[index]) return left[index] > right[index];
+  }
+  return false;
+}
+
 /** 发布完成顺序不保证版本递增；旧标签只能公开，不能覆盖更高版本的 latest。 */
 export function shouldMakeLatest(tag, releases) {
   const current = stableVersion(tag);
@@ -11,25 +18,34 @@ export function shouldMakeLatest(tag, releases) {
   return !releases.some((release) => {
     if (release.draft || release.prerelease) return false;
     const version = stableVersion(release.tag_name);
-    if (!version) return false;
-    for (let index = 0; index < 3; index++) {
-      if (version[index] !== current[index]) return version[index] > current[index];
-    }
-    return false;
+    return version && isNewer(version, current);
   });
+}
+
+/** 旧版补包只核对桌面资产。自 v1.1.56 起，缺任一车机架构均不能公开。 */
+export function releaseAssetNames(version) {
+  const parts = stableVersion(`v${version}`);
+  if (!parts) throw new Error(`不支持的正式版本号：${version}`);
+  const installer = `TuneFree_${version}_x64-setup.exe`;
+  const macUpdater = `TuneFree_${version}_universal.app.tar.gz`;
+  const names = [installer, `${installer}.sig`, `TuneFree_${version}_universal.dmg`,
+    macUpdater, `${macUpdater}.sig`, 'latest.json'];
+  if (!isNewer([1n, 1n, 56n], parts)) {
+    names.push(`TuneFree-Car-${version}-armeabi-v7a.apk`, `TuneFree-Car-${version}-arm64-v8a.apk`);
+  }
+  return names;
 }
 
 export function verifyReleaseAssets(tag, assets, manifest, draftRepository) {
   const version = tag.slice(1);
-  const installer = `TuneFree_${version}_x64-setup.exe`;
-  const macUpdater = `TuneFree_${version}_universal.app.tar.gz`;
-  for (const name of [installer, `${installer}.sig`, `TuneFree_${version}_universal.dmg`,
-    macUpdater, `${macUpdater}.sig`, 'latest.json']) {
+  for (const name of releaseAssetNames(version)) {
     if (!assets.some((asset) => asset.name === name && asset.size > 0)) {
       throw new Error(`发布资产缺失或为空：${name}`);
     }
   }
   if (manifest.version !== version) throw new Error('更新清单版本与标签不一致');
+  const installer = `TuneFree_${version}_x64-setup.exe`;
+  const macUpdater = `TuneFree_${version}_universal.app.tar.gz`;
   for (const [platform, name] of Object.entries({
     'windows-x86_64': installer, 'darwin-aarch64': macUpdater, 'darwin-x86_64': macUpdater,
   })) {
@@ -61,7 +77,7 @@ export function completeRelease({ publish = false, allowPublished = false } = {}
   verifyReleaseAssets(tag, release.assets, manifest, release.draft ? repository : undefined);
   const makeLatest = shouldMakeLatest(tag, releases);
   if (!release.draft) {
-    console.log(`已校验 ${tag} 的 Windows / macOS 资产和更新清单；保留当前公开状态。`);
+    console.log(`已校验 ${tag} 的发布资产和更新清单，保留当前公开状态。`);
     return;
   }
   if (!publish) {

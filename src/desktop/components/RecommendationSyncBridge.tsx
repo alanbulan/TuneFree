@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLibraryData } from '../../core/contexts/LibraryContext';
+import { createLibraryId } from '../../core/contexts/libraryData';
 import { isTauri, listenEvent, toIpcError, type IpcErrorCode } from '../../core/ipc';
 import {
   getLlmConfig, syncRecommendationLibrary, RECOMMENDATION_CHANGED_EVENT, type RecommendationChange,
@@ -27,7 +28,7 @@ export function RecommendationSyncBridge() {
     const activate = (enabled: boolean) => {
       initialized = true;
       clearTimeout(timer);
-      setSession((current) => enabled ? current ?? crypto.randomUUID() : null);
+      setSession((current) => enabled ? current ?? createLibraryId() : null);
     };
     const initialize = (attempt = 0) => {
       if (disposed || initialized) return;
@@ -49,7 +50,7 @@ export function RecommendationSyncBridge() {
     const changed = (event: Event) => {
       const detail = (event as CustomEvent<RecommendationChange>).detail;
       if (detail === 'cleared') {
-        setSession((current) => current && crypto.randomUUID());
+        setSession((current) => current && createLibraryId());
       } else if (detail && detail.version > lastVersion) {
         lastVersion = detail.version;
         activate(detail.localRecommendationEnabled);

@@ -9,6 +9,18 @@ const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.1
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('原生无损播放容器', () => {
+  it('旧版车机 WebView 缺少原生 throwIfAborted 时仍能播放并响应取消', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Android 11; wv Chrome/91.0' });
+    const controller = new AbortController();
+    Object.defineProperty(controller.signal, 'throwIfAborted', { value: undefined });
+    const url = 'https://audio.test/song.mp3';
+    const media = await preparePlaybackMedia(url, '320k', controller.signal);
+    expect(media.url).toBe(url);
+    media.dispose();
+    controller.abort();
+    await expect(preparePlaybackMedia(url, '320k', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it.each([`${mac} Chrome/130.0`, 'Mozilla/5.0 Windows Chrome/130', 'Linux AppleWebKit/605.1.15'])('其它引擎沿用流式播放 %s', async (userAgent) => {
     vi.stubGlobal('navigator', { userAgent });
     const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher);

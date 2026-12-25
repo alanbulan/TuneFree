@@ -1,4 +1,4 @@
-# TuneFree Desktop 发布流程
+# TuneFree 桌面和车机发布流程
 
 正式版本只从 `tauri` 分支发布。公开发布页：<https://github.com/alanbulan/TuneFree/releases>。
 
@@ -26,8 +26,7 @@ npm run version:check
 
 ## 发布前验证
 
-下面这组命令与 `.github/workflows/validate.yml` 一一对应。打标签后 `Release signed desktop app`
-工作流会先复用同一个 `Validate` 工作流，未通过则不会进入构建与签名步骤，所以本地跑通只是提前发现问题。
+推送 `tauri` 分支后，在 GitHub Actions 的 CI 运行中检查 `Validate` 和 `Android car app` 的结果。标签工作流 `Release signed desktop and car apps` 复用验证步骤，构建、签名、模拟器验收和发布均在 GitHub Actions 中完成。以下命令供定位具体检查项时参考。
 
 ```powershell
 npm ci --ignore-scripts
@@ -55,23 +54,23 @@ Clippy 的严格规则固化在 `src-tauri/Cargo.toml` 的 `[lints]` 段（`too_
 
 ## 提交与标签
 
-版本号与标签必须一致。例如当前版本升级为 `1.1.46` 时：
+版本号与标签必须一致。先提交并推送分支，等待该提交的 CI 通过，再将附注标签推送到同一提交。标签标题之后的正文会用于发布页和应用内更新说明。例如发布 `1.1.56` 时：
 
 ```powershell
-git add -A
-git commit -m "release: prepare v1.1.46"
-git tag -a v1.1.46 -m "TuneFree v1.1.46"
 git push origin tauri
-git push origin v1.1.46
+gh run list --branch tauri --workflow ci.yml --limit 1
+git tag -a v1.1.56 -m "TuneFree v1.1.56" -m "新增横屏车机版，调整搜索框与播放栏居中布局。"
+git push origin v1.1.56
 ```
 
-推送 `v*` 标签后，GitHub Actions 的 `Release signed desktop app` 工作流按阶段隔离执行：
+推送 `v*` 标签后，GitHub Actions 的 `Release signed desktop and car apps` 工作流按阶段隔离执行：
 
 1. `validate` 可复用工作流（lint / typecheck / architecture（含 vendor SHA-256）/ vitest / e2e / audit / fmt / clippy / cargo test / cargo deny / tauri build / smoke）。
 2. `prepare-release`（`ubuntu-latest`，无项目依赖安装）：校验标签与 `src-tauri/tauri.conf.json` 的版本号一致，使用 `RELEASE_TOKEN` 创建或复用草稿 Release（已公开则拒绝覆盖）。
-3. `build-windows-x64` 与 `build-macos-universal`（纯构建 job，无签名私钥、无 `RELEASE_TOKEN`、无外部缓存，使用 `npm ci --ignore-scripts` 与 `createUpdaterArtifacts: false`）：
+3. `build-windows-x64`、`build-macos-universal` 与 `android` 并行工作。构建阶段使用 `npm ci --ignore-scripts` 与 `createUpdaterArtifacts: false`。
    - Windows 构建 NSIS 安装包并上传为工作流产物；
    - macOS 构建通用二进制，验证 `arm64` / `x86_64` 架构，执行真实启动、Clippy 与 Rust 测试，打包 `.dmg` 与符合 Tauri 更新器布局的 `.app.tar.gz` 并上传为工作流产物。
+   - Android 用 Tauri v2 在同一批次构建两种 ARM 架构的 APK。独立任务通过 `apksigner` 签名和校验正式证书指纹，再在模拟器逐包安装、启动和确认首页可用。分支 CI 使用一次性测试证书。
 4. `sign-and-manifest`（`ubuntu-latest`，不安装项目依赖，仅从 `package-lock.json` 切片安装锁定的 `@tauri-apps/cli`）：仅在签名步骤注入 `TAURI_SIGNING_PRIVATE_KEY` 执行 `tauri signer sign --app-version`，随后由 `scripts/build-updater-manifest.mjs` 用 `tauri.conf.json` 公钥校验 minisign 签名并生成/合并 `latest.json`。
 5. `upload-and-publish`（`ubuntu-latest`，不接触签名私钥，无项目依赖安装）：单一串行点上传资产并执行 `scripts/publish-release.mjs --publish` 确认资产与清单完整后自动公开，附带：
 
@@ -80,13 +79,14 @@ git push origin v1.1.46
 - `TuneFree_{version}_universal.dmg`
 - `TuneFree_{version}_universal.app.tar.gz`
 - `TuneFree_{version}_universal.app.tar.gz.sig`
+- `TuneFree-Car-{version}-armeabi-v7a.apk`
+- `TuneFree-Car-{version}-arm64-v8a.apk`
 - `latest.json`
-- 自动生成的版本说明
 
 ## 自动发布与质量闸门
 
 推送 `v*` 标签后，工作流自动完成验证、构建、签名、资产检查和公开发布，无需人工审批或点击 Publish。
-构建期间暂存草稿，只有两个平台的安装包、更新签名和 `latest.json` 均存在且非空，且清单版本、Windows / Apple Silicon / Intel 平台条目与对应资产 URL 匹配时才公开。
+构建期间暂存草稿。自 v1.1.56 起，八个附件均须存在、非空、与上传前 SHA-256 一致，并且清单版本、Windows / Apple Silicon / Intel 条目与对应资产 URL 匹配时才公开。单独补发桌面包会核对已有 APK 的 ID、大小与摘要。
 不同标签共用发布互斥组；公开前自动比较已有正式版本，仅更高版本设为 `latest`，避免更新通道回退。
 
 自动构建工作流在最后一步执行 `node scripts/publish-release.mjs --publish`，检查资产后立即公开，并按版本顺序决定是否更新 `latest`。本地排查时可不传 `--publish`，仅检查草稿资产。
@@ -116,7 +116,7 @@ gh workflow run release.yml --ref tauri -f tag=v1.1.31
 
 新版本 Release 公开并设为 `latest` 后，已安装客户端下一次检查更新会获取该版本。
 
-打标签前完成本地发布前验证；推送标签后，工作流通过全部检查即自动公开。
+打标签前核对分支 CI 结果。推送标签后，工作流通过全部检查即自动公开。
 
 ## 为当前版本补发 Windows 包
 
@@ -134,6 +134,8 @@ gh workflow run release.yml --ref tauri -f tag=v1.1.50 -f platform=windows -f re
 再修复并发布新的补丁版本。
 
 ## 签名配置
+
+车机版包名为 `com.alanbulan.tunefree.car`。Android 签名任务使用仓库现有的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 四项 Actions Secrets。公开证书指纹与校验逻辑见 [Android 工作流](./.github/workflows/android.yml)。
 
 Updater 公钥保存在 `src-tauri/tauri.conf.json`。私钥和密码不得提交到仓库：
 
@@ -157,9 +159,9 @@ macOS 的 `tauri.macos.conf.json` 设置 `signingIdentity: "-"`，使用 ad-hoc 
 
 工作流成功后 Release 应已公开。构建或资产检查失败时流程停止，不公开不完整的更新包。
 
-1. 新版本的 `validate`、`prepare-release`、`build-windows-x64`、`build-macos-universal`、`sign-and-manifest` 和 `upload-and-publish` 均成功；补发时 `build-windows-x64` 按设计跳过。
+1. 新版本的 `validate`、`prepare-release`、`build-windows-x64`、`build-macos-universal`、`android`、`sign-and-manifest` 和 `upload-and-publish` 均成功。桌面补发只重建所选平台。
 2. Release 标签和目标提交与本次发布一致。
-3. 六个发布资产均存在且非空。
+3. 八个发布资产均存在且非空，包含两个车机 APK。
 4. `latest.json.version` 与标签一致。
 5. `latest.json` 的 `windows-x86_64` 指向 NSIS 包，`darwin-aarch64` / `darwin-x86_64` 指向通用 `.app.tar.gz`，签名字段非空。
 6. 本地 `tauri` 分支与 `origin/tauri` 同步且工作区干净。

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { completeRelease, shouldMakeLatest, verifyReleaseAssets } from '../publish-release.mjs';
+import { completeRelease, releaseAssetNames, shouldMakeLatest, verifyReleaseAssets } from '../publish-release.mjs';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
 
@@ -20,6 +20,17 @@ describe('正式发布版本顺序', () => {
 });
 
 describe('发布资产验证与手动公开', () => {
+  it('车机首发版本起必须同时具备两个可下载的 APK，旧版按原有资产验收', () => {
+    expect(releaseAssetNames('1.1.55')).toHaveLength(6);
+    const names = releaseAssetNames('1.1.56');
+    expect(names).toHaveLength(8);
+    for (const abi of ['armeabi-v7a', 'arm64-v8a']) {
+      const apk = `TuneFree-Car-1.1.56-${abi}.apk`;
+      const assets = names.map(name => ({ name, size: name === apk ? 0 : 1 }));
+      expect(() => verifyReleaseAssets('v1.1.56', assets, {})).toThrow(`发布资产缺失或为空：${apk}`);
+    }
+  });
+
   const tag = 'v1.1.30';
   const draft = () => released(tag, {
     id: 123,

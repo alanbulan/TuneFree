@@ -1,4 +1,4 @@
-name: Release signed desktop app
+name: Release signed desktop and car apps
 
 on:
   push:
@@ -28,8 +28,8 @@ on:
         default: false
 
 # 顶层零权限，各 job 按最小权限显式声明，并将构建、签名、发布彻底隔离：
-# 1. 构建 job（Windows / macOS）不接触任何密钥，不复用外部缓存；
-# 2. 签名 job 不执行项目 npm ci / 构建代码，仅在隔离目录安装锁定的 @tauri-apps/cli；
+# 1. 构建 job（Windows / macOS / Android）不接触任何密钥，不复用外部缓存；
+# 2. 桌面更新签名与 Android APK 签名分开执行，签名步骤均不安装项目依赖；
 # 3. 发布 job 不接触签名私钥，不执行项目依赖代码，只使用 gh CLI 上传并公开。
 permissions: {}
 
@@ -110,6 +110,11 @@ jobs:
 
           if (event === 'push') {
             if (!release) {
+              // 附注标签可携带面向用户的更新说明，发布页和应用内更新使用同一份正文。
+              const ref = JSON.parse(ghApi([`repos/${repository}/git/ref/tags/${tag}`]));
+              const annotation = ref.object.type === 'tag'
+                ? JSON.parse(ghApi([`repos/${repository}/git/tags/${ref.object.sha}`])).message : '';
+              const notes = annotation.split('\n').slice(1).join('\n').trim();
               release = JSON.parse(ghApi([
                 `repos/${repository}/releases`,
                 '--method', 'POST',
@@ -118,7 +123,7 @@ jobs:
                 '-f', `name=TuneFree ${tag}`,
                 '-F', 'draft=true',
                 '-F', 'prerelease=false',
-                '-F', 'generate_release_notes=true',
+                ...(notes ? ['-f', `body=${notes}`] : ['-F', 'generate_release_notes=true']),
               ]));
               console.log(`Created draft release for ${tag}.`);
             } else if (release.draft) {
@@ -162,7 +167,7 @@ jobs:
             replaceMacos,
             replaceWindows,
             preservedAssets: event === 'push' ? [] : release.assets
-              .filter((asset) => preservedPattern.test(asset.name))
+              .filter((asset) => preservedPattern.test(asset.name) || asset.name.endsWith('.apk'))
               .map(({ id, name, size, digest }) => ({ id, name, size, digest })),
           }, null, 2)}\n`);
           NODE
@@ -174,6 +179,20 @@ jobs:
           path: ${{ runner.temp }}/release-meta
           if-no-files-found: error
           retention-days: 1
+
+  android:
+    if: github.event_name == 'push'
+    needs: prepare-release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android.yml
+    with:
+      release: true
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
   # 纯构建 job：无签名私钥、无 RELEASE_TOKEN、无跨任务缓存。
   build-windows-x64:
@@ -419,10 +438,12 @@ jobs:
 
   # 上传与公开 job：不接触签名私钥，不执行项目依赖代码，单一串行点写入 GitHub Release。
   upload-and-publish:
-    needs: [prepare-release, sign-and-manifest]
+    needs: [prepare-release, sign-and-manifest, android]
     if: >-
       ${{ !cancelled() && needs.prepare-release.result == 'success' &&
-          needs.sign-and-manifest.result == 'success' }}
+          needs.sign-and-manifest.result == 'success' &&
+          ((github.event_name == 'push' && needs.android.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' && needs.android.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -450,6 +471,13 @@ jobs:
           name: release-signed-assets
           path: ${{ runner.temp }}/bundles
 
+      - name: Download signed and launch-tested car APKs
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-android-signed
+          path: ${{ runner.temp }}/bundles
+
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
@@ -459,9 +487,11 @@ jobs:
             exit 1
           fi
           node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
           import { readFileSync } from 'node:fs';
           import { execFileSync } from 'node:child_process';
           import { join } from 'node:path';
+          import { releaseAssetNames } from './scripts/publish-release.mjs';
 
           const meta = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'release-meta/meta.json'), 'utf8'));
           const bundleDir = join(process.env.RUNNER_TEMP, 'bundles');
@@ -488,21 +518,19 @@ jobs:
           };
           verifyPreservedAssets(release);
 
+          const uploaded = new Map();
           const upload = (files, clobber) => {
+            for (const file of files) {
+              const bytes = readFileSync(join(bundleDir, file));
+              uploaded.set(file, `sha256:${createHash('sha256').update(bytes).digest('hex')}`);
+            }
             const args = ['release', 'upload', tag, ...files.map((file) => join(bundleDir, file)), '--repo', repository];
             if (clobber) args.push('--clobber');
             execFileSync('gh', args, { stdio: 'inherit' });
           };
 
           if (event === 'push') {
-            upload([
-              `TuneFree_${version}_x64-setup.exe`,
-              `TuneFree_${version}_x64-setup.exe.sig`,
-              `TuneFree_${version}_universal.dmg`,
-              `TuneFree_${version}_universal.app.tar.gz`,
-              `TuneFree_${version}_universal.app.tar.gz.sig`,
-              'latest.json',
-            ], true);
+            upload(releaseAssetNames(version), true);
           } else if (platform === 'windows') {
             upload([
               `TuneFree_${version}_x64-setup.exe`,
@@ -521,6 +549,13 @@ jobs:
             'api', `repos/${repository}/releases/${release.id}`,
           ], { encoding: 'utf8' }));
           verifyPreservedAssets(updatedRelease);
+          for (const [name, digest] of uploaded) {
+            const asset = updatedRelease.assets.find((item) => item.name === name);
+            if (asset?.state !== 'uploaded' || asset.digest !== digest) {
+              throw new Error(`GitHub asset does not match the signed build: ${name}`);
+            }
+            console.log(`Verified ${name} ${digest}`);
+          }
           NODE
 
       - name: Verify and publish release

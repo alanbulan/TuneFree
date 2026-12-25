@@ -35,6 +35,13 @@ export const FAVORITES_KEY = 'tunefree_favorites';
 export const PLAYLISTS_KEY = 'tunefree_playlists';
 export const CORS_PROXY_KEY = 'tunefree_cors_proxy';
 
+/** 歌单和曲库同步共用的标识。WebView 85–91 只有 getRandomValues。 */
+export function createLibraryId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
